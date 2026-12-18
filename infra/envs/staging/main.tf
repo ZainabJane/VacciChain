@@ -36,6 +36,53 @@ variable "aws_region" {
   }
 }
 
+variable "domain_name" {
+  type        = string
+  description = "Public DNS domain served by the environment ALB (must match the production domain shape)."
+  validation {
+    condition     = length(var.domain_name) > 0 && can(regex("^[a-z0-9.-]+\\.[a-z]{2,}$", var.domain_name))
+    error_message = "domain_name must be a non-empty fully qualified domain name."
+  }
+}
+
+variable "hosted_zone_id" {
+  type        = string
+  description = "Route 53 hosted zone ID used for ACM DNS validation records."
+  validation {
+    condition     = can(regex("^Z[0-9A-Z]{1,32}$", var.hosted_zone_id))
+    error_message = "hosted_zone_id must be a valid Route 53 hosted zone ID."
+  }
+}
+
+variable "tls_policy" {
+  type        = string
+  description = "ALB HTTPS listener security policy. Must match the production security control."
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  validation {
+    condition     = can(regex("^ELBSecurityPolicy-TLS13-", var.tls_policy))
+    error_message = "tls_policy must be a TLS 1.3-capable ELB security policy."
+  }
+}
+
+variable "kms_key_arn" {
+  type        = string
+  description = "KMS key ARN used to encrypt environment data stores (must be customer-managed, not the AWS default key)."
+  validation {
+    condition     = can(regex("^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", var.kms_key_arn))
+    error_message = "kms_key_arn must be a valid customer-managed KMS key ARN."
+  }
+}
+
+variable "secret_scope" {
+  type        = string
+  description = "Secret scoping prefix for this environment. Secrets must be environment-scoped and never shared with production."
+  default     = "vaccichain/staging"
+  validation {
+    condition     = var.secret_scope == "vaccichain/staging"
+    error_message = "secret_scope must be 'vaccichain/staging' so staging secrets never resolve to production values."
+  }
+}
+
 variable "state_bucket" {
   type        = string
   description = "S3 bucket holding Terraform state for this environment (supplied via backend config)."
@@ -186,6 +233,21 @@ locals {
   backend_environment = {
     PERSISTENCE_MODE = var.persistence_mode
     TRUST_PROXY      = local.trust_proxy_setting
+    ENVIRONMENT      = local.env
+    SECRET_SCOPE     = var.secret_scope
+  }
+
+  # Documented, intentional staging-vs-production differences. The parity check
+  # (scripts/env_parity_check.py) reads this allowlist and only tolerates drift
+  # for the keys listed here; anything else is reported as accidental divergence.
+  parity_allowlist = {
+    environment      = "staging"
+    desired_count    = "1"
+    persistence_mode = var.persistence_mode
+    trust_proxy_hops = tostring(var.trust_proxy_hops)
+    domain_name      = var.domain_name
+    vpc_cidr         = "10.1.0.0/16"
+    service_discovery_namespace = "${local.env}.vaccichain.internal"
   }
 }
 
@@ -197,8 +259,10 @@ module "vpc" {
 }
 
 module "secrets" {
-  source = "../../modules/secrets"
-  name   = "vaccichain-${local.env}"
+  source       = "../../modules/secrets"
+  name         = "vaccichain-${local.env}"
+  secret_scope = var.secret_scope
+  kms_key_arn  = var.kms_key_arn
 }
 
 # Private service discovery namespace for internal service-to-service routing.
@@ -284,6 +348,10 @@ module "ecs" {
   # Persistence and trust-proxy configuration for the staging topology.
   backend_environment = local.backend_environment
   trust_proxy_hops    = var.trust_proxy_hops
+
+  # Security controls that must stay in parity with production.
+  kms_key_arn = var.kms_key_arn
+  secret_scope = var.secret_scope
 }
 
 output "alb_dns_name" { value = module.ecs.alb_dns_name }
@@ -291,3 +359,9 @@ output "alb_dns_name" { value = module.ecs.alb_dns_name }
 output "persistence_mode" { value = var.persistence_mode }
 
 output "trust_proxy_hops" { value = var.trust_proxy_hops }
+
+output "tls_policy" { value = var.tls_policy }
+
+output "secret_scope" { value = var.secret_scope }
+
+output "parity_allowlist" { value = local.parity_allowlist }
