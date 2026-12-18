@@ -8,6 +8,7 @@ groups:
         labels:
           severity: critical
           owner: sre-oncall
+          escalation: "sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "VacciChain service down: {{ $labels.instance }}"
           description: >
@@ -87,6 +88,7 @@ groups:
         labels:
           severity: critical
           owner: backend-team
+          escalation: "backend-oncall -> backend-team -> sre-oncall -> cto"
         annotations:
           summary: "Backend latency SLO critical breach (p95 > 2s)"
           description: >
@@ -115,6 +117,7 @@ groups:
         labels:
           severity: critical
           owner: backend-team
+          escalation: "backend-oncall -> backend-team -> sre-oncall -> cto"
         annotations:
           summary: "Backend error rate SLO critical breach (> 5%)"
           description: >
@@ -143,6 +146,7 @@ groups:
         labels:
           severity: critical
           owner: indexer-team
+          escalation: "indexer-oncall -> indexer-team -> sre-oncall -> cto"
         annotations:
           summary: "Poller lag SLO critical breach (> 300s)"
           description: >
@@ -171,6 +175,7 @@ groups:
         labels:
           severity: critical
           owner: indexer-team
+          escalation: "indexer-oncall -> indexer-team -> sre-oncall -> cto"
         annotations:
           summary: "Data freshness SLO critical breach (> 600s)"
           description: >
@@ -266,12 +271,15 @@ groups:
         labels:
           severity: critical
           team: devops
+          owner: devops-oncall
+          escalation: "devops-oncall -> sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "ECS below min tasks: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} is running {{ $value | humanize }} tasks,
             below its configured minimum for more than 5 minutes. Reduced
             redundancy or failed task placements.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # No running tasks at all for a service.
       - alert: ECSServiceNoRunningTasks
@@ -280,11 +288,14 @@ groups:
         labels:
           severity: critical
           team: devops
+          owner: devops-oncall
+          escalation: "devops-oncall -> sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "ECS no running tasks: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} has had zero running tasks for more than
             2 minutes. The service is effectively down.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # Autoscaling activity: frequent scale-in/scale-out churn (flapping).
       - alert: ECSServiceScalingFlapping
@@ -323,12 +334,15 @@ groups:
         labels:
           severity: critical
           team: devops
+          owner: devops-oncall
+          escalation: "devops-oncall -> sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "Database connection saturation: {{ $labels.db }}"
           description: >
             Aggregate database connections are above 80% of the configured
             max_connections budget. Autoscaling may be exceeding safe backend
             concurrency limits; scale-in or raise the DB budget deliberately.
+          runbook_url: "monitoring/runbooks/database-connection-saturation.md"
 
       # Per-service connection pool usage near its cap.
       - alert: ServiceConnectionPoolNearLimit
@@ -354,12 +368,15 @@ groups:
         for: 15m
         labels:
           severity: critical
+          owner: sre-oncall
+          escalation: "sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "Expected backup missing: {{ $labels.job }}"
           description: >
             No successful backup has been recorded for job={{ $labels.job }}
             (env={{ $labels.env }}) within the expected 24h window. The
             recovery plan's retention may be at risk.
+          runbook_url: "monitoring/runbooks/backup-missing.md"
 
       # Alert when the most recent backup exceeds the recovery point objective
       - alert: BackupStale
@@ -367,12 +384,15 @@ groups:
         for: 15m
         labels:
           severity: critical
+          owner: sre-oncall
+          escalation: "sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "Backup stale: {{ $labels.job }}"
           description: >
             The most recent backup for job={{ $labels.job }}
             (env={{ $labels.env }}) is {{ $value | humanizeDuration }} old,
             exceeding the recovery point objective (RPO) of 24h.
+          runbook_url: "monitoring/runbooks/backup-stale.md"
 
       # Alert when a backup job reports failure
       - alert: BackupFailed
@@ -380,12 +400,15 @@ groups:
         for: 5m
         labels:
           severity: critical
+          owner: sre-oncall
+          escalation: "sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "Backup job failed: {{ $labels.job }}"
           description: >
             Backup job={{ $labels.job }} (env={{ $labels.env }}) reported
             failure (backup_success == 0). Investigate the job logs and
             re-run the backup.
+          runbook_url: "monitoring/runbooks/backup-failed.md"
 
       # Alert when a backup archive fails integrity validation
       - alert: BackupInvalid
@@ -393,9 +416,12 @@ groups:
         for: 5m
         labels:
           severity: critical
+          owner: sre-oncall
+          escalation: "sre-oncall -> sre-lead -> cto"
         annotations:
           summary: "Backup archive invalid: {{ $labels.job }}"
           description: >
             Backup job={{ $labels.job }} (env={{ $labels.env }}) produced an
             archive that failed integrity validation (backup_integrity_ok == 0).
             The backup may be incomplete, unreadable, or improperly encrypted.
+          runbook_url: "monitoring/runbooks/backup-invalid.md"
