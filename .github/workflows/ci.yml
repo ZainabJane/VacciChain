@@ -525,13 +525,47 @@ jobs:
             echo "::endgroup::"
           done
 
+  # Backlog #128: environment parity checks between staging and production.
+  # Compares environment variables, routing, task resources, and service
+  # dependencies, allowing only explicitly documented differences.
+  env-parity:
+    name: Environment parity check (staging vs production)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Run environment parity check
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          python scripts/check_env_parity.py --report artifacts/env-parity-report.md
+          cat artifacts/env-parity-report.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload environment parity report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: env-parity-report
+          path: artifacts/env-parity-report.md
+          retention-days: 30
+
   # Gate job: the single stable required status check for branch protection.
   # Configure "ci-required" as the sole required status check in
   # Settings → Branches → Branch protection rules for `main`.
   ci-required:
     name: ci-required
     runs-on: ubuntu-latest
-    needs: [contract, reproducible-wasm, backend, frontend, python]
+    needs: [contract, reproducible-wasm, backend, frontend, python, env-parity]
     if: always()
     permissions:
       contents: read
@@ -542,7 +576,8 @@ jobs:
                 "${{ needs.reproducible-wasm.result }}" != "success" || \
                 "${{ needs.backend.result }}"  != "success" || \
                 "${{ needs.frontend.result }}"  != "success" || \
-                "${{ needs.python.result }}"    != "success" ]]; then
+                "${{ needs.python.result }}"    != "success" || \
+                "${{ needs.env-parity.result }}" != "success" ]]; then
             echo "One or more test jobs failed."
             exit 1
           fi

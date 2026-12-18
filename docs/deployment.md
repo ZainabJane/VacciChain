@@ -34,6 +34,7 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 17. [Terraform Dependency Scanning](#17-terraform-dependency-scanning)
 18. [Canary / Blue-Green Deployment and Rollback Drills](#18-canary--blue-green-deployment-and-rollback-drills)
 19. [Image and Artifact Retention Policy](#19-image-and-artifact-retention-policy)
+20. [Environment Parity Gate](#20-environment-parity-gate)
 
 ---
 
@@ -1581,6 +1582,96 @@ Cleanup jobs run in dry-run mode first and log every candidate for deletion; any
 
 ---
 
+## 20. Environment Parity Gate
+
+Staging and production are expected to differ only where the difference is deliberate and recorded. The environment parity check detects accidental divergence between the two environments in **environment variables, routing, task resources, and service dependencies**, and fails CI when it finds drift that is not explicitly allowed.
+
+### 20.1 When It Runs
+
+The parity check runs:
+
+- on every pull request that touches `infra/`, `backend/`, `frontend/`, `python-service/`, or `.github/workflows/`
+- on every push to `main` and `develop`
+- as a **pre-deploy step** in `.github/workflows/cd.yml`, immediately before the production deploy job
+
+It is part of the required **`ci-required`** aggregate gate (see [section 9.3](#93-configure-github-actions-for-cicd)), so a parity failure blocks merge and blocks production deployment. The production deploy job will not start while the parity check is failing or missing.
+
+### 20.2 What It Compares
+
+| Area | Compared between staging and production |
+|---|---|
+| **Environment variables** | The full set of variable names in each task definition and secret. Every variable required by the service must be present in both environments; values are compared where they are expected to be identical (e.g. `NODE_ENV`, `TRUST_PROXY`, `AUDIT_LOG_HASH_ALGORITHM`) and ignored where they are legitimately environment-specific (URLs, contract IDs, secret names). |
+| **Routing** | ALB listener rules, target group health check paths, host/path rules, redirects, and private service discovery names (`BACKEND_URL`, Cloud Map namespace). |
+| **Task resources** | CPU, memory, `desired_count`, autoscaling bounds, and the single-writer constraint on the backend (see [section 4.10](#410-persistent-storage-and-single-writer-safety)). |
+| **Service dependencies** | Which services are deployed, their dependency ordering, security group ingress/egress rules, and the allowlisted egress destinations (see [section 4.8](#48-network-egress-for-scheduled-tasks-and-polling)). |
+| **Security controls** | Encryption settings, public access blocks, TLS policy, `TRUST_PROXY`, audit log settings, and IAM policy scope. Any drift here is treated as a failure, never a warning. |
+
+### 20.3 Interpreting the Report Artifact
+
+Each run uploads a machine-readable report as a workflow artifact named `env-parity-report` (JSON) plus a human-readable summary in the job log. The report lists every difference found, grouped by area, with a status for each:
+
+| Status | Meaning | Effect on CI |
+|---|---|---|
+| `match` | Values are identical, or differ only in fields marked environment-specific | Pass |
+| `allowed` | Difference is listed in the allowlist with a reason and owner | Pass |
+| `missing-required` | A required variable or resource is absent in one environment | **Fail** |
+| `security-drift` | A security control differs between environments | **Fail** |
+| `unexpected` | Any other difference not covered by the allowlist | **Fail** |
+
+To read the report locally:
+
+```bash
+# Download the artifact from the latest run
+gh run download --name env-parity-report
+
+# Summarize failures
+jq -r '.differences[] | select(.status != "match" and .status != "allowed")
+       | "\(.status)\t\(.area)\t\(.key)\tstaging=\(.staging)\tproduction=\(.production)"' \
+  env-parity-report.json
+```
+
+A non-empty output means the gate failed. Fix the divergence, or — if the difference is intentional — document it in the allowlist (section 20.4).
+
+### 20.4 Documenting an Intentional Difference
+
+Intentional differences are recorded in `infra/env-parity-allowlist.yaml`. Each entry must include the key, the area, the reason, an owner, and an expiry date:
+
+```yaml
+# infra/env-parity-allowlist.yaml
+- key: BACKEND_URL
+  area: routing
+  reason: "Staging uses the staging Cloud Map namespace; production uses the production namespace."
+  owner: "@platform-team"
+  expires: 2026-12-31
+
+- key: ECS_DESIRED_COUNT
+  area: task-resources
+  reason: "Staging runs a single task to control cost; production runs the documented minimum."
+  owner: "@platform-team"
+  expires: 2026-12-31
+```
+
+Rules for the allowlist:
+
+- Every entry requires a **reason**, an **owner**, and an **expiry date**. Entries missing any of these fail CI.
+- Expired entries fail CI until they are renewed with a fresh justification or the divergence is removed.
+- Security-control differences (`security-drift`) **cannot** be allowlisted. They must be fixed.
+- Allowlist changes are reviewed like any other infrastructure change and appear in the PR diff.
+
+### 20.5 Running the Check Locally
+
+```bash
+# Compare the rendered staging and production configurations
+npm run parity:check
+
+# Emit the JSON report to a file for inspection
+npm run parity:check -- --report env-parity-report.json
+```
+
+The local run uses the same comparison logic and allowlist as CI, so a clean local run means the gate will pass.
+
+---
+
 ## 13. Multisig Admin Configuration
 
 On-chain admin operations are protected by a multisignature policy. The authoritative record of the signer set, threshold, key custody, and approval procedures lives in [`docs/admin-multisig.md`](./admin-multisig.md) (issue #83).
@@ -1613,6 +1704,7 @@ If a signer key is lost or a custodian is unavailable, follow the recovery proce
 - [Staging Setup](./staging-setup.md) — Staging environment reference
 - [Staging Smoke Tests](./staging-setup.md#smoke-tests) — Release-level smoke-test gate that blocks production promotion
 - [Infra Security Exceptions](../infra/security-exceptions.md) — Documented scan exceptions
+- [Environment Parity Allowlist](../infra/env-parity-allowlist.yaml) — Documented staging/production differences
 - [Stellar Documentation](https://developers.stellar.org/)
 - [AWS ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [AWS Secrets Manager](https://docs.aws.amazon.com/secretsmanager/)

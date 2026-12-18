@@ -131,6 +131,34 @@
         {
           "name": "AUDIT_LOG_INTEGRITY_ALGORITHM",
           "value": "sha256"
+        },
+        {
+          "name": "AUDIT_LOG_INTEGRITY_KEY_ID",
+          "value": "vaccichain-staging-audit-key"
+        },
+        {
+          "name": "RATE_LIMIT_ENABLED",
+          "value": "true"
+        },
+        {
+          "name": "RATE_LIMIT_WINDOW_MS",
+          "value": "60000"
+        },
+        {
+          "name": "RATE_LIMIT_MAX_REQUESTS",
+          "value": "100"
+        },
+        {
+          "name": "CORS_ALLOWED_ORIGINS",
+          "value": "https://staging.vaccichain.example.com"
+        },
+        {
+          "name": "HELMET_ENABLED",
+          "value": "true"
+        },
+        {
+          "name": "REQUEST_BODY_LIMIT",
+          "value": "1mb"
         }
       ],
       "secrets": [
@@ -157,6 +185,14 @@
         {
           "name": "JWT_SECRET",
           "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:vaccichain/staging/stellar:JWT_SECRET::"
+        },
+        {
+          "name": "AUDIT_LOG_INTEGRITY_KEY",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:vaccichain/staging/stellar:AUDIT_LOG_INTEGRITY_KEY::"
+        },
+        {
+          "name": "SEP10_SERVER_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:vaccichain/staging/stellar:SEP10_SERVER_SECRET::"
         }
       ],
       "healthCheck": {
@@ -198,6 +234,14 @@
         {
           "name": "BACKEND_URL",
           "value": "http://backend.vaccichain-staging.local:4000"
+        },
+        {
+          "name": "PYTHON_ENV",
+          "value": "staging"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "value": "info"
         }
       ],
       "healthCheck": {
@@ -217,7 +261,13 @@
           "awslogs-region": "REGION",
           "awslogs-stream-prefix": "python-service"
         }
-      }
+      },
+      "dependsOn": [
+        {
+          "containerName": "backend",
+          "condition": "START"
+        }
+      ]
     }
   ],
   "volumes": [
@@ -231,5 +281,19 @@
     }
   ],
   "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
-  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/vaccichain-staging-task-role"
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/vaccichain-staging-task-role",
+  "tags": [
+    {
+      "key": "Environment",
+      "value": "staging"
+    },
+    {
+      "key": "Service",
+      "value": "vaccichain"
+    },
+    {
+      "key": "ManagedBy",
+      "value": "env-parity-check"
+    }
+  ]
 }
