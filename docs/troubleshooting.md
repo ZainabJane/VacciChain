@@ -149,6 +149,19 @@ This guide documents common VacciChain setup and runtime errors, with exact symp
 - Cause: Trusted proxy configuration is missing or too permissive, so client identity is derived from untrusted forwarding headers.
 - Solution: Configure the trusted proxy list to match your actual load balancer/reverse proxy addresses and ensure the proxy sets the forwarding headers. Never trust forwarding headers from arbitrary clients. Verify limits return documented retry metadata (`Retry-After`) and test burst behavior behind the proxy.
 
+## Incident Response and Recovery Runbooks
+
+When an incident is in progress, stop troubleshooting ad hoc and follow the runbooks. Each runbook covers detection, mitigation, rollback, escalation, and evidence preservation.
+
+- [Incident Response Runbooks](runbooks/incident-response.md) — procedures for:
+  - Network outage
+  - Compromised keys
+  - Database failure
+  - Bad deployment
+- [Tabletop Exercise Record](runbooks/tabletop-exercise.md) — validation of the runbooks, findings, and recorded follow-up actions.
+
+Operators responding to an incident should open the relevant runbook first, then use the sections above only for the underlying error detail.
+
 ## Quick Hints
 
 - Always run `npm install` in both `backend/` and `frontend/` after pulling updates.

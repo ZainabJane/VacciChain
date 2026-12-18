@@ -129,6 +129,16 @@ Run both integrity checks against the restored drill environment and record the 
 ### Recording Results
 Each drill records: drill date, backup file used, integrity-check outcome, database and indexed-ledger validation results, measured RPO (age of restored backup) and measured RTO (elapsed drill time), and any issues found. Results are recorded in the drill log (e.g. `docs/restore_drills.md` or the team's operations tracker) and reviewed at the next operations sync.
 
+## Database Failure Incidents
+
+If the restore is being performed in response to a database failure incident (corruption, data loss, failed migration, or an unrecoverable backup), follow the incident runbook at [`monitoring/runbooks/database-failure.md`](../monitoring/runbooks/database-failure.md) alongside this procedure. The runbook covers detection, mitigation, rollback, escalation, and evidence preservation.
+
+Key points that apply to any restore done during an incident:
+
+- **Evidence preservation first**: before replacing the database file, preserve the failed database and its logs for post-incident analysis. Copy the current volume contents to a timestamped location (e.g. `docker run --rm -v vaccichain_db:/data -v $(pwd):/evidence alpine cp -a /data /evidence/db_$(date +%Y%m%d_%H%M%S)`) and capture `docker compose logs backend > backend_$(date +%Y%m%d_%H%M%S).log`. Do not delete or overwrite the failed file until the incident is closed.
+- **Escalation path**: if the failure is not resolved within the RTO target (≤ 2 hours), or if the most recent valid backup is older than the RPO target (≤ 24 hours), escalate to the on-call lead and the data owner per the escalation section of the database-failure runbook. Record the incident timeline and decisions in the incident tracker.
+- **Rollback**: if a restore or migration makes things worse, stop the backend and roll back to the previous known-good backup using the steps above, noting the rollback in the incident record.
+
 ## Troubleshooting
 - **Database Locked / Corrupted**: Ensure the backend service is fully stopped before copying the database over. `sql.js` loads the DB entirely into memory, so live replacement will fail or cause corruption when it flushes.
 - **Permissions**: Make sure the replacement database file has appropriate permissions so that the node.js backend user can read/write to it. Running the `docker run alpine cp ...` as shown above ensures it runs as root within the volume, which matches the default Docker volume behaviour.
