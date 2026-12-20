@@ -81,6 +81,33 @@ Owners are responsible for keeping thresholds, severities, and these runbooks cu
 
 ---
 
+## CostBudgetThreshold
+
+- **Meaning:** A per-environment infrastructure cost budget (ECS scaling, EFS, NAT gateways, logging, and monitoring) has crossed a configured threshold (e.g. 80% forecast, 100% actual, or an anomaly alert) for the current billing period.
+- **Severity:** warning (80% forecast / anomaly) · critical (100% actual)
+- **Owner:** Platform Team (`@platform-oncall`) — accountable owner for cost budgets; Finance partner is notified for review.
+- **Investigation:**
+  1. Open the cost explorer filtered by the environment's cost allocation tags (`env`, `service`, `owner`, `cost-center`) and identify which services drove the increase.
+  2. Compare against the previous billing period and the budget forecast; check for new resources, scaling events, or untagged spend.
+  3. Review ECS desired counts / autoscaling activity, EFS throughput and storage, NAT gateway data processing, and log/monitoring retention and ingestion volume.
+  4. Check for runaway jobs, retry storms, or misconfigured retention policies that could inflate usage.
+- **Remediation:**
+  1. At 80% forecast: confirm the spend is expected; if not, right-size ECS tasks, tighten autoscaling limits, and review EFS/NAT usage.
+  2. At 100% actual: apply immediate guardrails (cap autoscaling max counts, reduce log retention, disable non-production NAT egress where possible) and document the actions taken.
+  3. Tag any untagged resources so they roll up to the correct environment budget.
+  4. Record the outcome in the monthly budget review notes.
+- **Escalation:** If the overage is not explained or cannot be bounded within the same business day, escalate to the Platform Team lead (accountable owner) and the Finance partner, and schedule a budget review. Persistent overages trigger a formal review of the environment's budget and cost allocation tags.
+
+## Monthly Budget Review Procedure
+
+1. **Schedule:** The Platform Team lead runs the review in the first week of each month for every environment (dev, staging, production).
+2. **Inputs:** Actual vs. budgeted spend per environment, forecast for the current month, anomaly alerts raised, and any open cost actions from the previous review.
+3. **Review:** Walk through each service category (ECS, EFS, NAT, logging, monitoring), confirm cost allocation tags are complete, and agree on remediation actions with named owners and due dates.
+4. **Output:** Update the budget thresholds if needed, record decisions in the review notes, and confirm the accountable owner and escalation contacts are current.
+5. **Follow-up:** Track actions to completion and re-check at the next review; escalate unresolved items to the Platform Team lead.
+
+---
+
 ## Testing Alerts
 
 All SLO alerts are validated with controlled failure injection in a non-production environment before being promoted. See the failure-injection test plan for the procedures used to trigger each alert and verify routing, severity, and runbook links.

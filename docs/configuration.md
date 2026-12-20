@@ -8,6 +8,21 @@ cp .env.example .env
 
 The backend validates its variables at startup via [Zod](https://zod.dev/). A missing or malformed required variable will print a clear error and exit with code 1 — no cryptic runtime failures.
 
+## Canonical variable inventory
+
+This document is the single source of truth for runtime configuration. Every variable below has exactly one documented **owner** (the service or tooling that reads it), one **default**, one **validation rule**, and one **secret classification**:
+
+- **Secret** — must never be committed, logged, or placed in an example file with a real value. Example files must contain an obvious placeholder or be left empty.
+- **Non-secret** — safe to commit and to display in logs and diagnostics.
+
+`.env.example`, `env.example`, `docker-compose.yml`, and the Terraform variables must agree with this document. CI (`scripts/check-env-examples.mjs`) verifies that:
+
+1. Every variable marked **Required: yes** in the [validation summary](#validation-summary) appears in `.env.example` and `env.example`.
+2. No example file contains a value that looks like a real credential (Stellar secret keys, JWT secrets, database passwords, webhook tokens, private keys).
+3. No variable is documented twice with conflicting defaults or rules.
+
+If you add, rename, or remove a runtime variable, update this document, both example files, Compose, and Terraform in the same change.
+
 ---
 
 ## Startup validation
@@ -90,9 +105,11 @@ ANALYTICS_PORT=4000
 ## Stellar / Soroban
 
 ### `STELLAR_NETWORK`
+- Owner: backend, deployment tooling (`make deploy`, smoke tests)
 - Required: yes for deployment and contract invocation tooling (`make deploy`, smoke tests); no for the backend runtime (defaults to `testnet`)
 - Default: `testnet` (backend only)
 - Allowed values: `testnet` | `mainnet`
+- Secret: no
 - Description: Selects the Stellar network. Controls which network passphrase is used when signing transactions. Must match `HORIZON_URL`, `SOROBAN_RPC_URL`, and `STELLAR_NETWORK_PASSPHRASE`.
 - Deployment rule: deployment commands must receive the network **explicitly** (e.g. `make deploy NETWORK=testnet` or `STELLAR_NETWORK=testnet make deploy`). There is no implicit fallback for deployment — omitting the network aborts the command before any transaction is built or signed.
 - Example: `STELLAR_NETWORK=testnet`
@@ -116,58 +133,74 @@ Validation performed by the deployment tooling:
 =======
 
 ### `HORIZON_URL`
+- Owner: backend, deployment tooling
 - Required: yes
 - Format: valid HTTPS URL
+- Secret: no
 - Description: Horizon REST API endpoint for the chosen network.
 - Example (testnet): `HORIZON_URL=https://horizon-testnet.stellar.org`
 - Example (mainnet): `HORIZON_URL=https://horizon.stellar.org`
 
 ### `SOROBAN_RPC_URL`
+- Owner: backend, deployment tooling
 - Required: yes
 - Format: valid HTTPS URL
+- Secret: no
 - Description: Soroban RPC endpoint used to simulate and submit contract transactions.
 - Example (testnet): `SOROBAN_RPC_URL=https://soroban-testnet.stellar.org`
 - Example (mainnet): `SOROBAN_RPC_URL=https://mainnet.sorobanrpc.com`
 
 ### `STELLAR_NETWORK_PASSPHRASE`
+- Owner: backend, deployment tooling
 - Required: yes
 - Format: non-empty string
+- Secret: no
 - Description: Network passphrase included in every transaction envelope. Must exactly match the target network.
 - Example (testnet): `STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015`
 - Example (mainnet): `STELLAR_NETWORK_PASSPHRASE=Public Global Stellar Network ; September 2015`
 
 ### `HORIZON_TIMEOUT_MS`
+- Owner: backend
 - Required: no
 - Default: `10000`
 - Format: positive integer (milliseconds)
+- Secret: no
 - Description: Per-request timeout applied to every Horizon HTTP call. Prevents workers from blocking indefinitely on a slow or unresponsive Horizon endpoint. Exceeding the timeout aborts the request and surfaces a classified `timeout` error.
 - Example: `HORIZON_TIMEOUT_MS=10000`
 
 ### `SOROBAN_RPC_TIMEOUT_MS`
+- Owner: backend
 - Required: no
 - Default: `15000`
 - Format: positive integer (milliseconds)
+- Secret: no
 - Description: Per-request timeout applied to every Soroban RPC call (simulation, submission, and status polling). Exceeding the timeout aborts the request and surfaces a classified `timeout` error.
 - Example: `SOROBAN_RPC_TIMEOUT_MS=15000`
 
 ### `SOROBAN_RPC_MAX_RETRIES`
+- Owner: backend
 - Required: no
 - Default: `3`
 - Format: non-negative integer
+- Secret: no
 - Description: Maximum number of retries for Soroban RPC calls. Only idempotent, read-only operations (e.g. `simulateTransaction`, `getTransaction`) are retried. Transaction submission is never retried automatically — a submission that times out is reported as `indeterminate` so callers can reconcile via transaction hash instead of risking a duplicate submission. When retries are exhausted the call fails with a classified error and a structured correlation identifier.
 - Example: `SOROBAN_RPC_MAX_RETRIES=3`
 
 ### `SOROBAN_RPC_RETRY_BASE_DELAY_MS`
+- Owner: backend
 - Required: no
 - Default: `250`
 - Format: positive integer (milliseconds)
+- Secret: no
 - Description: Base delay for exponential backoff between Soroban RPC retries. The delay for attempt *n* is `SOROBAN_RPC_RETRY_BASE_DELAY_MS * 2^(n-1)`, capped by `SOROBAN_RPC_RETRY_MAX_DELAY_MS`.
 - Example: `SOROBAN_RPC_RETRY_BASE_DELAY_MS=250`
 
 ### `SOROBAN_RPC_RETRY_MAX_DELAY_MS`
+- Owner: backend
 - Required: no
 - Default: `4000`
 - Format: positive integer (milliseconds)
+- Secret: no
 - Description: Upper bound on the backoff delay between Soroban RPC retries.
 - Example: `SOROBAN_RPC_RETRY_MAX_DELAY_MS=4000`
 
@@ -176,14 +209,18 @@ Validation performed by the deployment tooling:
 ## Contract
 
 ### `VACCINATIONS_CONTRACT_ID`
+- Owner: backend, deployment tooling
 - Required: yes
 - Format: 56-character Stellar contract address (starts with `C`)
+- Secret: no
 - Description: Deployed address of the VacciChain Soroban contract. Obtained from `make deploy` in the `contracts/` directory. The ID is network-specific — a contract deployed on `testnet` does not exist on `mainnet`. The tooling rejects a contract ID that does not belong to the explicitly selected `STELLAR_NETWORK`.
 - Example: `VACCINATIONS_CONTRACT_ID=CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`
 
 ### `CONTRACT_ARTIFACT_HASH`
+- Owner: deployment tooling / smoke tests
 - Required: yes for deployment and smoke tests
 - Format: 64-character lowercase hex string (SHA-256 of the compiled Wasm artifact)
+- Secret: no
 - Description: Hash of the Wasm artifact that was deployed. `make deploy` records the hash of the uploaded artifact; smoke tests recompute the hash of the local build and compare it against this value to confirm the deployed contract matches the expected artifact. A mismatch fails the smoke test.
 - Example: `CONTRACT_ARTIFACT_HASH=9f2c1e7b4a6d8c0e5f3b1a2d4c6e8f0a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e`
 
@@ -192,32 +229,42 @@ Validation performed by the deployment tooling:
 ## Backend auth
 
 ### `ADMIN_SECRET_KEY`
+- Owner: backend
 - Required: yes
 - Format: 56-character Stellar secret key (starts with `S`)
+- Secret: **yes** — never commit; example files must leave this empty or use a placeholder
 - Description: Secret key of the account used to sign admin-level contract invocations (e.g. `add_issuer`, `revoke_issuer`). Keep this secret — never commit it.
 - Example: `ADMIN_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA`
 
 ### `ADMIN_PUBLIC_KEY`
+- Owner: backend
 - Required: yes
 - Format: 56-character Stellar public key (starts with `G`)
+- Secret: no
 - Description: Public key corresponding to `ADMIN_SECRET_KEY`. Used by the auth route to assign the `issuer` role when the admin wallet authenticates via SEP-10.
 - Example: `ADMIN_PUBLIC_KEY=GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGZWM9CQJKR3BSQNEWVZSR`
 
 ### `SEP10_SERVER_KEY`
+- Owner: backend
 - Required: yes
 - Format: 56-character Stellar secret key (starts with `S`)
+- Secret: **yes** — never commit; must differ from `ADMIN_SECRET_KEY`
 - Description: Secret key used to sign SEP-10 challenge transactions. Should be a dedicated key, separate from `ADMIN_SECRET_KEY`.
 - Example: `SEP10_SERVER_KEY=SBPOVRCGGG65T7FQBV5KCBZ7HNZSZQZQZQZQZQZQZQZQZQZQZQZQZQZ`
 
 ### `ISSUER_SECRET_KEY`
+- Owner: backend
 - Required: yes
 - Format: 56-character Stellar secret key (starts with `S`)
+- Secret: **yes** — never commit; must differ from `ADMIN_SECRET_KEY`
 - Description: Secret key used to sign vaccination minting and revocation transactions submitted to the contract. Must correspond to an address authorized as an issuer on-chain.
 - Example: `ISSUER_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA`
 
 ### `JWT_SECRET`
+- Owner: backend
 - Required: yes
 - Format: non-empty string; minimum 32 characters recommended
+- Secret: **yes** — never commit; example files must use a placeholder such as `change-me`
 - Description: Secret used to sign and verify JWTs issued after SEP-10 authentication. Rotate this to invalidate all active sessions.
 - Example: `JWT_SECRET=change-me-to-a-long-random-string-in-production`
 
@@ -226,19 +273,25 @@ Validation performed by the deployment tooling:
 ## Backend server
 
 ### `PORT`
+- Owner: backend
 - Required: no
 - Default: `4000`
 - Format: positive integer
+- Secret: no
 - Description: TCP port the Express backend listens on.
 - Example: `PORT=4000`
 
 ### `TRUST_PROXY`
+- Owner: backend
 - Required: no
 - Default: `false`
 - Allowed values: `false` | `true` | `loopback` | `linklocal` | `uniquelocal` | a comma-separated list of IP addresses/CIDR ranges | a non-negative integer (number of trusted hops)
+- Secret: no
 - Description: Value passed to Express `app.set('trust proxy', ...)`. Controls how the client IP is derived from `X-Forwarded-For` / `X-Real-IP`. Must match the deployed load-balancer topology: set `false` when the backend is directly exposed, `1` (or the LB's CIDR) when exactly one trusted proxy sits in front, and so on. When unset or `false`, forwarded headers are ignored and the socket address is used, preventing spoofed headers from bypassing rate limits or corrupting audit attribution.
 - Example (single load balancer): `TRUST_PROXY=1`
 - Example (known proxy range): `TRUST_PROXY=10.0.0.0/8,192.168.1.10`
+
+> **Note:** `TRUST_PROXY` is documented once, here. The rate-limiting section below refers back to this entry rather than redefining it.
 
 ---
 
@@ -247,44 +300,56 @@ Validation performed by the deployment tooling:
 The backend maintains a local event index (SQLite by default) of on-chain vaccination events. The persistence strategy is documented in `docs/persistence-strategy.md`; the variables below select and tune it.
 
 ### `DATABASE_PATH`
+- Owner: backend
 - Required: no
 - Default: `/data/vaccichain.db`
 - Format: file path; the parent directory must be writable
+- Secret: no
 - Description: Path to the SQLite database file used for the event index. Ignored when `DATABASE_URL` is set.
 - Example: `DATABASE_PATH=/data/vaccichain.db`
 
 ### `DATABASE_URL`
+- Owner: backend
 - Required: no
 - Default: unset (SQLite via `DATABASE_PATH`)
 - Format: PostgreSQL connection URL (`postgres://user:pass@host:5432/db`)
+- Secret: **yes** — contains database credentials; never commit a real value
 - Description: When set, the event index uses the multi-writer PostgreSQL backend instead of SQLite. Required when running more than one backend task against a shared index. See `docs/persistence-strategy.md` for the load and failure analysis and the migration procedure.
 - Example: `DATABASE_URL=postgres://vaccichain:secret@db:5432/vaccichain`
 
 ### `DATABASE_POOL_SIZE`
+- Owner: backend
 - Required: no
 - Default: `10`
 - Format: positive integer
+- Secret: no
 - Description: Maximum number of pooled connections per backend task when `DATABASE_URL` is set. Size so that `DATABASE_POOL_SIZE × backend task count` stays below the database's `max_connections`.
 - Example: `DATABASE_POOL_SIZE=10`
 
 ### `DATABASE_BUSY_TIMEOUT_MS`
+- Owner: backend
 - Required: no
 - Default: `5000`
 - Format: positive integer (milliseconds)
+- Secret: no
 - Description: SQLite busy timeout applied to the event index connection. Longer values reduce `SQLITE_BUSY` errors under write contention at the cost of latency.
 - Example: `DATABASE_BUSY_TIMEOUT_MS=5000`
 
 ### `DATABASE_BACKUP_PATH`
+- Owner: backend
 - Required: no
 - Default: unset (scheduled backups disabled)
 - Format: directory path; must be writable
+- Secret: no
 - Description: Directory where periodic event index backups are written. Backups use SQLite's online backup API (or `pg_dump` for PostgreSQL) and are safe to take while the service is running.
 - Example: `DATABASE_BACKUP_PATH=/var/backups/vaccichain`
 
 ### `DATABASE_BACKUP_INTERVAL_MINUTES`
+- Owner: backend
 - Required: no
 - Default: `60`
 - Format: positive integer
+- Secret: no
 - Description: How often the event index backup job runs. Only used when `DATABASE_BACKUP_PATH` is set.
 - Example: `DATABASE_BACKUP_INTERVAL_MINUTES=60`
 
@@ -295,23 +360,29 @@ The backend maintains a local event index (SQLite by default) of on-chain vaccin
 Public verification endpoints (`GET /verify/:wallet`, batch verification) are bounded to protect memory, CPU, and response bandwidth.
 
 ### `VERIFY_MAX_RECORDS`
+- Owner: backend
 - Required: no
 - Default: `100`
 - Format: positive integer
+- Secret: no
 - Description: Maximum number of vaccination records returned in a single public record response. When a wallet has more records, the response is truncated and includes pagination metadata (`total`, `returned`, `truncated`, `nextCursor`). Clients page through the remainder with the `cursor` query parameter.
 - Example: `VERIFY_MAX_RECORDS=100`
 
 ### `VERIFY_MAX_BATCH_SIZE`
+- Owner: backend
 - Required: no
 - Default: `50`
 - Format: positive integer
+- Secret: no
 - Description: Maximum number of wallets accepted in a single batch verification request. Requests above this limit are rejected with HTTP 413 before any lookup work is performed.
 - Example: `VERIFY_MAX_BATCH_SIZE=50`
 
 ### `VERIFY_MAX_PAGE_SIZE`
+- Owner: backend
 - Required: no
 - Default: `100`
 - Format: positive integer
+- Secret: no
 - Description: Upper bound for the `limit` query parameter on paginated public verification responses. Values above this are clamped to the maximum.
 - Example: `VERIFY_MAX_PAGE_SIZE=100`
 
@@ -322,18 +393,22 @@ Public verification endpoints (`GET /verify/:wallet`, batch verification) are bo
 Controls the size and parallelism of batch verification requests (`POST /verify/batch`). Both values are bounded so a single request cannot overwhelm the backend, the Soroban RPC provider, or the Python worker pool.
 
 ### `BATCH_MAX_SIZE`
+- Owner: backend
 - Required: no
 - Default: `100`
 - Format: integer
 - Allowed range: `1`–`1000` (values outside the range are rejected at startup)
+- Secret: no
 - Description: Maximum number of items accepted in a single batch verification request. Requests exceeding this limit are rejected with `400` and a structured error; they are not silently truncated.
 - Example: `BATCH_MAX_SIZE=100`
 
 ### `BATCH_CONCURRENCY`
+- Owner: backend
 - Required: no
 - Default: `5`
 - Format: integer
 - Allowed range: `1`–`32` (values outside the range are rejected at startup)
+- Secret: no
 - Description: Maximum number of batch items verified in parallel. Items beyond this are queued. Partial failures are reported per item in the response (`{ index, status, error }`) rather than failing the whole batch.
 - Tuning guidance:
   - Keep `BATCH_CONCURRENCY` well below the RPC provider's per-second rate limit.
@@ -347,58 +422,67 @@ Controls the size and parallelism of batch verification requests (`POST /verify/
 
 Sensitive operations are rate limited per client identity. The client identity is derived from the request using the trusted-proxy configuration below — forwarding headers (`X-Forwarded-For`, `X-Real-IP`) are only honoured when the immediate peer is a trusted proxy, so spoofed headers from untrusted clients are ignored.
 
-### `TRUST_PROXY`
-- Required: no
-- Default: `false`
-- Allowed values: `false` | `true` | positive integer (number of trusted hops) | comma-separated list of trusted proxy IPs/CIDRs
-- Description: Controls how the client IP is resolved. When `false`, the socket peer address is always used and forwarding headers are ignored. When set to a number, that many hops from the right of `X-Forwarded-For` are trusted. When set to a list, only requests whose immediate peer matches a listed proxy have forwarding headers honoured.
-- Example: `TRUST_PROXY=10.0.0.0/8,172.16.0.0/12`
+> `TRUST_PROXY` is documented once, in the [Backend server](#trust_proxy) section. Its owner, default, allowed values, and secret classification are defined there.
 
 ### `RATE_LIMIT_SEP10`
+- Owner: backend
 - Required: no
 - Default: `10`
 - Format: positive integer
+- Secret: no
 - Description: Maximum SEP-10 challenge requests per client per minute. Protects the challenge endpoint from enumeration and DoS.
 - Example: `RATE_LIMIT_SEP10=10`
 
 ### `RATE_LIMIT_VERIFY`
+- Owner: backend
 - Required: no
 - Default: `60`
 - Format: positive integer
+- Secret: no
 - Description: Maximum public verification requests (`GET /verify/:wallet`) per client per minute.
 - Example: `RATE_LIMIT_VERIFY=60`
 
 ### `RATE_LIMIT_ONBOARDING`
+- Owner: backend
 - Required: no
 - Default: `20`
 - Format: positive integer
+- Secret: no
 - Description: Maximum onboarding requests per client per minute.
 - Example: `RATE_LIMIT_ONBOARDING=20`
 
 ### `RATE_LIMIT_BATCH_VERIFY`
+- Owner: backend
 - Required: no
 - Default: `10`
 - Format: positive integer
+- Secret: no
 - Description: Maximum batch verification requests per client per minute. Batch endpoints are weighted by batch size where applicable.
 - Example: `RATE_LIMIT_BATCH_VERIFY=10`
 
 ### `RATE_LIMIT_WINDOW_MS`
+- Owner: backend
 - Required: no
 - Default: `60000`
 - Format: positive integer (milliseconds)
+- Secret: no
 - Description: Length of the rate-limit window. All per-operation limits above are expressed per this window.
 - Example: `RATE_LIMIT_WINDOW_MS=60000`
 
 ### `RATE_LIMIT_STORE`
+- Owner: backend
 - Required: no
 - Default: `memory`
 - Allowed values: `memory` | `redis`
+- Secret: no
 - Description: Backing store for rate-limit counters. Use `memory` for single-instance deployments. Use `redis` when running multiple backend replicas behind a load balancer so limits are enforced across the whole deployment rather than per instance.
 - Example: `RATE_LIMIT_STORE=redis`
 
 ### `REDIS_URL`
+- Owner: backend
 - Required: when `RATE_LIMIT_STORE=redis`
 - Format: valid Redis URL (`redis://` or `rediss://`)
+- Secret: **yes** when it embeds a password; never commit a real value
 - Description: Connection string for the shared rate-limit store. All replicas must point at the same Redis instance.
 - Example: `REDIS_URL=redis://redis:6379/0`
 
@@ -424,58 +508,74 @@ A throttled request returns HTTP `429` with a JSON body of the form `{ "error": 
 ## Audit log
 
 ### `AUDIT_LOG_PATH`
+- Owner: backend
 - Required: no
 - Default: `./audit.log` (relative to the backend working directory)
 - Format: valid file path; the parent directory must be writable
+- Secret: no
 - Description: Path to the append-only NDJSON audit log file. Each line is a JSON object with `timestamp`, `requestId`, `actor`, `action`, `target`, `result`, and `meta`. Mint, revoke, consent, and administrative changes are always recorded. Never deleted or updated — only appended.
 - Example: `AUDIT_LOG_PATH=/var/log/vaccichain/audit.log`
 
 ### `AUDIT_LOG_MAX_BYTES`
+- Owner: backend
 - Required: no
 - Default: `10485760` (10 MiB)
 - Format: positive integer (bytes)
+- Secret: no
 - Description: Size at which the current audit log file is rotated. On rotation the active file is renamed with a timestamp suffix and a new file is opened; rotation is atomic with respect to appends.
 - Example: `AUDIT_LOG_MAX_BYTES=10485760`
 
 ### `AUDIT_LOG_MAX_FILES`
+- Owner: backend
 - Required: no
 - Default: `10`
 - Format: positive integer
+- Secret: no
 - Description: Number of rotated audit log files retained. Older files are deleted once this count is exceeded. Set `0` to retain rotated files indefinitely (not recommended in production).
 - Example: `AUDIT_LOG_MAX_FILES=10`
 
 ### `AUDIT_LOG_RETENTION_DAYS`
+- Owner: backend
 - Required: no
 - Default: `90`
 - Format: positive integer
+- Secret: no
 - Description: Maximum age (in days) of rotated audit log files. Files older than this are removed by the retention job regardless of `AUDIT_LOG_MAX_FILES`. Set `0` to disable age-based retention.
 - Example: `AUDIT_LOG_RETENTION_DAYS=90`
 
 ### `AUDIT_LOG_INTEGRITY_KEY`
+- Owner: backend
 - Required: no
 - Default: unset (hash chaining only)
 - Format: non-empty string; minimum 32 characters recommended
+- Secret: **yes** — never commit; example files must use a placeholder
 - Description: Secret used to compute the HMAC that chains each audit entry to its predecessor, making the log tamper-evident. When unset, entries are still hash-chained but the chain cannot be authenticated. Rotate only together with a documented re-seal procedure (see `docs/audit-log.md`).
 - Example: `AUDIT_LOG_INTEGRITY_KEY=change-me-to-a-long-random-string`
 
 ### `AUDIT_LOG_VERIFY_ON_START`
+- Owner: backend
 - Required: no
 - Default: `true`
 - Format: boolean (`true` | `false`)
+- Secret: no
 - Description: When enabled, the backend verifies the integrity chain of the active and rotated audit logs at startup and logs a warning (or fails fast, per `AUDIT_LOG_FAIL_ON_INTEGRITY_ERROR`) if a break is detected.
 - Example: `AUDIT_LOG_VERIFY_ON_START=true`
 
 ### `AUDIT_LOG_FAIL_ON_INTEGRITY_ERROR`
+- Owner: backend
 - Required: no
 - Default: `false`
 - Format: boolean (`true` | `false`)
+- Secret: no
 - Description: When `true`, an integrity verification failure at startup aborts the boot instead of logging a warning. Recommended for production deployments with strict audit requirements.
 - Example: `AUDIT_LOG_FAIL_ON_INTEGRITY_ERROR=true`
 
 ### `AUDIT_LOG_FAILURE_MODE`
+- Owner: backend
 - Required: no
 - Default: `fail-closed`
 - Allowed values: `fail-closed` | `fail-open`
+- Secret: no
 - Description: Behaviour when an audit entry cannot be written (e.g. disk full, permission error). `fail-closed` rejects the originating mint/revoke/consent/admin request so no action goes unrecorded; `fail-open` allows the action and emits a high-severity alert. `fail-closed` is required for production.
 - Example: `AUDIT_LOG_FAILURE_MODE=fail-closed`
 
@@ -486,44 +586,56 @@ A throttled request returns HTTP `429` with a JSON body of the form `{ "error": 
 Retention is enforced by scheduled purge jobs. Each data class has its own retention window; audit and recovery records are protected from deletion.
 
 ### `RETENTION_AUDIT_LOG_DAYS`
+- Owner: backend
 - Required: no
 - Default: `365`
 - Format: positive integer (days)
+- Secret: no
 - Description: Retention window for audit log records. Audit records within this window are never purged. Records older than this window may be archived, but the append-only audit log file itself is never truncated in place — see `AUDIT_LOG_PATH`.
 - Example: `RETENTION_AUDIT_LOG_DAYS=365`
 
 ### `RETENTION_INDEXED_RECORDS_DAYS`
+- Owner: backend
 - Required: no
 - Default: `180`
 - Format: positive integer (days)
+- Secret: no
 - Description: Retention window for off-chain indexed records (e.g. cached vaccination events). Records older than this window are eligible for purge. On-chain data is unaffected.
 - Example: `RETENTION_INDEXED_RECORDS_DAYS=180`
 
 ### `RETENTION_OPERATIONAL_DATA_DAYS`
+- Owner: backend
 - Required: no
 - Default: `30`
 - Format: positive integer (days)
+- Secret: no
 - Description: Retention window for operational data such as request logs, metrics snapshots, and transient job state. Purely diagnostic — safe to purge aggressively.
 - Example: `RETENTION_OPERATIONAL_DATA_DAYS=30`
 
 ### `RETENTION_PURGE_SCHEDULE_MINUTES`
+- Owner: backend
 - Required: no
 - Default: `1440` (once per day)
 - Format: positive integer (minutes)
+- Secret: no
 - Description: How often the retention purge job runs. The job deletes only records past their class-specific retention window and skips any record flagged as required for audit or recovery.
 - Example: `RETENTION_PURGE_SCHEDULE_MINUTES=1440`
 
 ### `RETENTION_PURGE_BATCH_SIZE`
+- Owner: backend
 - Required: no
 - Default: `500`
 - Format: positive integer
+- Secret: no
 - Description: Maximum number of records deleted per batch within a single purge run. Bounds lock time and memory use on large purges.
 - Example: `RETENTION_PURGE_BATCH_SIZE=500`
 
 ### `RETENTION_DRY_RUN`
+- Owner: backend
 - Required: no
 - Default: `false`
 - Format: boolean (`true` | `false`)
+- Secret: no
 - Description: When `true`, the purge job logs what it would delete without deleting anything. Use to validate retention settings before enabling automated deletion.
 - Example: `RETENTION_DRY_RUN=false`
 
@@ -532,16 +644,20 @@ Retention is enforced by scheduled purge jobs. Each data class has its own reten
 ## Python analytics service
 
 ### `ANALYTICS_PORT`
+- Owner: analytics service
 - Required: no
 - Default: `8001`
 - Format: positive integer
+- Secret: no
 - Description: TCP port the FastAPI analytics service listens on.
 - Example: `ANALYTICS_PORT=8001`
 
 ### `BACKEND_URL`
+- Owner: analytics service
 - Required: no (set automatically by Docker Compose)
 - Default: `http://backend:4000`
 - Format: valid HTTP/HTTPS URL, no trailing slash
+- Secret: no
 - Description: Base URL the analytics service uses to call the backend API. When running outside Docker, point this at the backend host.
 - Example: `BACKEND_URL=http://localhost:4000`
 
@@ -552,9 +668,11 @@ Retention is enforced by scheduled purge jobs. Each data class has its own reten
 The Python analytics service runs a periodic job that flags issuers whose mint volume exceeds a configurable threshold and dispatches alerts via webhook.
 
 ### `ANOMALY_THRESHOLD`
+- Owner: analytics service
 - Required: no
 - Default: `50`
 - Format: positive integer
+- Secret: no
 - Description: Number of mints above which an issuer is considered anomalous. The check compares each issuer's total lifetime mint count against this value. Lower values increase sensitivity (more alerts); higher values reduce noise. Start with the default and adjust based on your expected issuer volume.
 - Tuning guidance:
   - Testnet / development: set low (e.g. `5`) to exercise the alert path without real data.
@@ -562,9 +680,11 @@ The Python analytics service runs a periodic job that flags issuers whose mint v
 - Example: `ANOMALY_THRESHOLD=50`
 
 ### `ANOMALY_SCHEDULE_MINUTES`
+- Owner: analytics service
 - Required: no
 - Default: `15`
 - Format: positive integer
+- Secret: no
 - Description: How often (in minutes) the anomaly detection job runs. The scheduler uses APScheduler with an interval trigger. Shorter intervals catch anomalies faster but increase backend load; longer intervals reduce load but delay detection.
 - Tuning guidance:
   - For near-real-time alerting use `5`.
@@ -579,28 +699,36 @@ The Python analytics service runs a periodic job that flags issuers whose mint v
 When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_URL`. Three payload formats are supported, selected by `ALERT_WEBHOOK_TYPE`.
 
 ### `ALERT_WEBHOOK_URL`
+- Owner: analytics service
 - Required: no (alerts are silently skipped when unset)
 - Format: valid HTTPS URL
+- Secret: **yes** — webhook URLs embed a bearer token (e.g. Slack incoming-webhook URLs); never commit a real value
 - Description: Endpoint that receives alert POSTs. Must accept `application/json`. Leave empty to disable alerting.
 - Slack example URL format: `https://hooks.slack.com/services/<TEAM_ID>/<CHANNEL_ID>/<TOKEN>` (obtain from your Slack app's Incoming Webhooks page)
 - Example: `ALERT_WEBHOOK_URL=https://your-webhook-endpoint.example.com/alert`
 
 ### `ALERT_WEBHOOK_TYPE`
+- Owner: analytics service
 - Required: no
 - Default: `slack`
 - Allowed values: `slack` | `pagerduty` | `email`
+- Secret: no
 - Description: Controls the JSON payload shape sent to `ALERT_WEBHOOK_URL`.
 - Example: `ALERT_WEBHOOK_TYPE=slack`
 
 ### `PAGERDUTY_ROUTING_KEY`
+- Owner: analytics service
 - Required: when `ALERT_WEBHOOK_TYPE=pagerduty`
 - Format: 32-character hex string
+- Secret: **yes** — never commit; example files must leave this empty
 - Description: PagerDuty Events API v2 integration key. Obtain from your PagerDuty service's "Integrations" tab. Set `ALERT_WEBHOOK_URL` to `https://events.pagerduty.com/v2/enqueue`.
 - Example: `PAGERDUTY_ROUTING_KEY=abc123def456abc123def456abc123de`
 
 ### `ALERT_EMAIL_TO`
+- Owner: analytics service
 - Required: when `ALERT_WEBHOOK_TYPE=email`
 - Format: valid email address
+- Secret: no
 - Description: Recipient address for email alerts. Your `ALERT_WEBHOOK_URL` must point to an HTTP-to-email relay (e.g. a custom endpoint or a service like Mailgun/SendGrid webhooks).
 - Example: `ALERT_EMAIL_TO=ops@example.com`
 

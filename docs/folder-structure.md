@@ -12,9 +12,9 @@ The repository root contains the following directories. Service directories cont
 
 | Directory | Type | Purpose |
 |---|---|---|
-| `backend/` | Service | Node.js / Express REST API. Handles authentication (SEP-10), vaccination record management, on-chain event indexing, and all Soroban contract invocations on behalf of authenticated users. |
+| `backend/` | Service | Node.js / Express REST API. Handles authentication (SEP-10), vaccination record management, patient consent, issuer onboarding, admin operations (issuer management, API key lifecycle, JWT key rotation, multi-sig proposals), on-chain event indexing, and all Soroban contract invocations on behalf of authenticated users. |
 | `contracts/` | Service | Rust / Soroban smart contract. Contains the on-chain VacciChain contract that enforces soulbound rules, issuer authorization, and vaccination record integrity on the Stellar network. |
-| `frontend/` | Service | React / Vite single-page application. Provides the user-facing web interface for patients, issuers, admins, and public verifiers, including Freighter wallet integration and client-side routing. |
+| `frontend/` | Service | React / Vite single-page application. Provides the user-facing web interface for patients, issuers, admins, and public verifiers, including Freighter wallet integration, consent management, issuer onboarding, and client-side routing. |
 | `python-service/` | Service | Python / FastAPI analytics service. Aggregates vaccination statistics, runs scheduled anomaly detection, and exposes analytics endpoints; reads exclusively from the Backend's data layer. |
 | `infra/` | Infrastructure | Terraform infrastructure-as-code for cloud deployments. Contains two sub-directories with distinct concerns: `infra/envs/` holds per-environment variable definitions (each environment is an independently navigable deployment target), and `infra/modules/` holds reusable Terraform modules shared across environments. |
 | `docs/` | Documentation | Markdown reference documentation, architecture decision records (ADRs), security notes, and operational guides for contributors and maintainers. |
@@ -28,6 +28,8 @@ The repository root contains the following directories. Service directories cont
 | `.github/` | Tooling — CI/CD | GitHub Actions workflow definitions, issue templates, and the pull request template. **Not deployed.** Tooling category: CI/CD pipelines and repository automation. |
 | `.kiro/` | Tooling — AI spec files | Kiro AI specification files, including feature requirements, design documents, and implementation plans. **Not deployed.** Tooling category: AI-assisted development tooling. |
 | `.vscode/` | Tooling — editor configuration | Visual Studio Code workspace settings and recommended extension configuration. **Not deployed.** Tooling category: editor configuration. |
+
+> **Note:** The Backend's data layer (PostgreSQL schema and migrations) lives under `backend/src/db/` and is described in the Backend section below. The observability stack (`monitoring/`, `logging/`) and infrastructure (`infra/`) are cross-cutting tooling directories; they are not application services and are not part of the four-service boundary described in [Separation of Concerns](#separation-of-concerns).
 
 ---
 
@@ -68,6 +70,25 @@ Each route file owns a distinct HTTP domain. Test files follow the co-location c
 | `wallet.js` | Stellar public key format validation for route parameters and body fields. |
 | `apiVersion.js` | API versioning — adds the `API-Version` response header and `Deprecation`/`Sunset` headers for sunset versions. |
 | `requestId.js` | Request ID propagation — generates or forwards the `X-Request-ID` header for distributed tracing. |
+
+#### Database (`backend/src/db/`)
+
+The Backend owns the relational data layer. All persistent state — vaccination records, consent records, issuer onboarding applications, audit log entries, API keys, multi-sig proposals, and indexed on-chain events — is stored here.
+
+| File | Concern |
+|---|---|
+| `index.js` | Database connection pool and query helpers used by routes and the event indexer. |
+| `migrations/` | Ordered SQL migration files that define and evolve the schema. Migrations are applied on startup and are the authoritative definition of the Backend's tables. |
+| `seed.js` | Local development seed data (sample issuers, records, and consent entries). |
+
+#### Indexing (`backend/src/indexer/`)
+
+The Backend is the sole owner of on-chain event indexing. The indexer polls Soroban RPC for contract events emitted by the Smart Contract, persists them to the Backend's data layer, and exposes them through `GET /events` (see `routes/events.js`). The Analytics Service reads indexed events through that endpoint rather than querying the chain directly.
+
+| File | Concern |
+|---|---|
+| `eventIndexer.js` | Polling loop that fetches new contract events, deduplicates them, and writes them to the database. |
+| `eventStore.js` | Read/write helpers for the indexed events table, including pagination used by `GET /events`. |
 
 #### Stellar Integration (`backend/src/stellar/`)
 
@@ -110,7 +131,7 @@ Test files follow the co-location convention `*.test.jsx` — one test file per 
 | `Landing.jsx` | All users — project overview and Freighter wallet connection entry point. |
 | `PatientDashboard.jsx` | Patients — view all vaccination NFTs held in the connected wallet with pagination, QR code generation, and consent management. |
 | `IssuerDashboard.jsx` | Authorized issuers — fill and submit the vaccination issuance form to mint an NFT to a patient wallet. |
-| `AdminDashboard.jsx` | Admins — manage verifier API keys and review/approve issuer onboarding applications. |
+| `AdminDashboard.jsx` | Admins — manage verifier API keys, review/approve issuer onboarding applications, and manage multi-sig proposals for critical admin operations. |
 | `AnalyticsDashboard.jsx` | Authorized issuers — view vaccination rates, issuer activity statistics, and anomaly flags with auto-refresh. |
 | `VerifyPage.jsx` | Public / verifiers — enter any Stellar wallet address and retrieve its on-chain vaccination status. |
 | `IssuerOnboarding.jsx` | Healthcare providers — submit an onboarding application to request issuer authorization. |
@@ -157,7 +178,7 @@ Each of the four services owns a distinct domain of responsibility. Logic must n
 ### Domain Ownership
 
 **Backend (Node.js / Express)**
-The Backend is the sole owner of JWT issuance, SEP-10 challenge handling, Soroban contract invocation on behalf of authenticated users, and on-chain event indexing (polling and storing contract events into the Backend's data layer). All business logic that requires authentication context or contract interaction flows through the Backend.
+The Backend is the sole owner of JWT issuance, SEP-10 challenge handling, Soroban contract invocation on behalf of authenticated users, patient consent records, issuer onboarding applications, admin operations (issuer management, API key lifecycle, JWT key rotation, multi-sig proposals), the relational database (`backend/src/db/`), and on-chain event indexing (`backend/src/indexer/`, polling and storing contract events into the Backend's data layer). All business logic that requires authentication context or contract interaction flows through the Backend.
 
 **Smart Contract (Rust / Soroban)**
 The Smart Contract is the sole enforcer of soulbound rules, issuer authorization, and on-chain record integrity. No other service may bypass the contract to write vaccination records directly to the Stellar ledger. The contract is the single source of truth for what records exist and which issuers are authorized.
@@ -178,6 +199,9 @@ The Frontend is the sole owner of wallet connection (Freighter), user-facing ren
 | Backend → Smart Contract via Soroban SDK | **Permitted** | The Backend is the authorized caller of the Soroban contract for state-changing operations (mint, revoke, add issuer, register patient). |
 | Analytics Service → Backend data layer | **Permitted** | The Analytics Service reads from the Backend's `/events` API to compute statistics and detect anomalies. |
 | Analytics Service → Smart Contract directly | **Prohibited** | The Analytics Service must not invoke Soroban RPC calls directly; it reads only from the Backend's indexed data. |
+| Backend → Database | **Permitted** | The Backend is the sole writer and reader of the relational database; no other service connects to it directly. |
+| Backend → Soroban RPC (event indexing) | **Permitted** | The Backend's indexer polls contract events and persists them for `GET /events`. |
+| Monitoring / Logging stacks → all services | **Permitted** | Prometheus, Grafana, Alertmanager, Loki, and Promtail scrape and collect telemetry from the running services; they do not participate in application logic. |
 
 ---
 
@@ -188,10 +212,14 @@ This guide is maintained manually. It must be updated in the same pull request t
 **File to update:** `docs/folder-structure.md`
 
 **Responsible parties:**
-- Backend maintainers — for changes under `backend/`
+- Backend maintainers — for changes under `backend/` (including `backend/src/db/` and `backend/src/indexer/`)
 - Frontend maintainers — for changes under `frontend/`
 - Smart Contract maintainers — for changes under `contracts/`
 - Analytics Service maintainers — for changes under `python-service/`
+- Infrastructure maintainers — for changes under `infra/`
+- Observability maintainers — for changes under `monitoring/` and `logging/`
 - Any contributor — for changes to top-level directories or cross-cutting tooling directories
+
+**Related documentation:** The top-level `README.md` links to this guide as the authoritative reference for repository layout and service boundaries. When this document changes, verify the README architecture section still matches.
 
 **Last reviewed:** 2025-07-27

@@ -23,7 +23,66 @@ provider "aws" {
       Environment = var.environment
       Project     = "vaccichain"
       ManagedBy   = "terraform"
+      Service     = "vaccichain"
+      CostCenter  = var.cost_center
     }
+  }
+}
+
+variable "cost_center" {
+  description = "Cost allocation tag value used to attribute spend to an accountable owner."
+  type        = string
+  default     = "vaccichain-platform"
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9._-]{1,64}$", var.cost_center))
+    error_message = "cost_center must be 1-64 characters of letters, digits, '.', '_' or '-'."
+  }
+}
+
+variable "budget_owner_email" {
+  description = "Email address of the accountable owner who receives budget threshold alerts."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.budget_owner_email))
+    error_message = "budget_owner_email must be a valid email address."
+  }
+}
+
+variable "monthly_budget_amount" {
+  description = "Monthly USD budget for the production environment."
+  type        = number
+  default     = 1500
+
+  validation {
+    condition     = var.monthly_budget_amount > 0
+    error_message = "monthly_budget_amount must be greater than zero."
+  }
+}
+
+variable "service_budget_amounts" {
+  description = "Monthly USD budget per cost driver (ECS, EFS, NAT, logging, monitoring)."
+  type = object({
+    ecs        = number
+    efs        = number
+    nat        = number
+    logging    = number
+    monitoring = number
+  })
+  default = {
+    ecs        = 800
+    efs        = 150
+    nat        = 200
+    logging    = 150
+    monitoring = 200
+  }
+
+  validation {
+    condition = alltrue([
+      for v in values(var.service_budget_amounts) : v > 0
+    ])
+    error_message = "All service_budget_amounts must be greater than zero."
   }
 }
 
@@ -230,3 +289,107 @@ output "event_index_endpoint" {
 }
 
 output "trust_proxy_hops" { value = var.trust_proxy_hops }
+
+# ---------------------------------------------------------------------------
+# Cost governance (Backlog 129)
+# Per-environment budgets, cost allocation tags and anomaly/threshold alerts.
+# Review procedure: the accountable owner (budget_owner_email) receives every
+# threshold notification, reviews the Cost Explorer breakdown within 2 business
+# days, and records remediation (right-sizing, retention tuning, NAT/EFS
+# cleanup) in the operations runbook.
+# ---------------------------------------------------------------------------
+
+resource "aws_sns_topic" "budget_alerts" {
+  name         = "vaccichain-${local.env}-budget-alerts"
+  display_name = "Vaccichain ${local.env} budget alerts"
+
+  tags = {
+    Environment = local.env
+    Project     = "vaccichain"
+    Service     = "cost-governance"
+    CostCenter  = var.cost_center
+    Owner       = var.budget_owner_email
+  }
+}
+
+resource "aws_sns_topic_subscription" "budget_owner_email" {
+  topic_arn = aws_sns_topic.budget_alerts.arn
+  protocol  = "email"
+  endpoint  = var.budget_owner_email
+}
+
+locals {
+  budget_notifications = [
+    { threshold = 50, type = "ACTUAL" },
+    { threshold = 80, type = "ACTUAL" },
+    { threshold = 100, type = "ACTUAL" },
+    { threshold = 100, type = "FORECASTED" },
+  ]
+
+  budget_cost_filters = {
+    ecs        = { Service = "Amazon Elastic Container Service" }
+    efs        = { Service = "Amazon Elastic File System" }
+    nat        = { Service = "Amazon Virtual Private Cloud" }
+    logging    = { Service = "Amazon CloudWatch" }
+    monitoring = { Service = "Amazon CloudWatch" }
+  }
+}
+
+# Environment-wide monthly budget.
+resource "aws_budgets_budget" "environment" {
+  name         = "vaccichain-${local.env}-monthly"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_budget_amount)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  cost_filter {
+    name   = "TagKeyValue"
+    values = ["user:Environment$${local.env}"]
+  }
+
+  dynamic "notification" {
+    for_each = local.budget_notifications
+    content {
+      comparison_operator        = "GREATER_THAN"
+      threshold                  = notification.value.threshold
+      threshold_type             = "PERCENTAGE"
+      notification_type          = notification.value.type
+      subscriber_sns_topic_arns  = [aws_sns_topic.budget_alerts.arn]
+    }
+  }
+}
+
+# Per cost-driver budgets: ECS scaling, EFS, NAT, logging and monitoring.
+resource "aws_budgets_budget" "service" {
+  for_each = var.service_budget_amounts
+
+  name         = "vaccichain-${local.env}-${each.key}"
+  budget_type  = "COST"
+  limit_amount = tostring(each.value)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  cost_filter {
+    name   = "Service"
+    values = [local.budget_cost_filters[each.key].Service]
+  }
+
+  cost_filter {
+    name   = "TagKeyValue"
+    values = ["user:Environment$${local.env}"]
+  }
+
+  dynamic "notification" {
+    for_each = local.budget_notifications
+    content {
+      comparison_operator        = "GREATER_THAN"
+      threshold                  = notification.value.threshold
+      threshold_type             = "PERCENTAGE"
+      notification_type          = notification.value.type
+      subscriber_sns_topic_arns  = [aws_sns_topic.budget_alerts.arn]
+    }
+  }
+}
+
+output "budget_alerts_topic_arn" { value = aws_sns_topic.budget_alerts.arn }

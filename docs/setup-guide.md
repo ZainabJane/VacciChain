@@ -1,18 +1,87 @@
 # Setup Guide — VacciChain
 
-This guide walks a new developer from zero to a running local stack on macOS, Linux, and Windows (WSL2).
+This guide walks a new developer from a clean machine to a running local stack. It is validated on Ubuntu 22.04/24.04 LTS (x86_64) and includes caveats for macOS and Windows (WSL2).
 
-## Prerequisites
+> **Supported environments**
+> - **Linux (primary):** Ubuntu 22.04+ / Debian 12+ (x86_64). Other distros should work with equivalent package names.
+> - **macOS:** 13+ (Apple Silicon or Intel). Use Homebrew for system packages.
+> - **Windows:** Windows 11 with **WSL2** (Ubuntu 22.04+). Native Windows shells are not supported; run all commands inside WSL2.
 
-- Git (>=2.30)
-- Node.js 18.x (use `nvm` to manage versions)
-- Rust (stable) + `wasm32-unknown-unknown` target
-- `soroban-cli` (see Soroban docs)
-- Python 3.11+
-- Docker 23+ and Docker Compose v2
-- Freighter wallet browser extension for local testing
+## 0. Prerequisites
 
-## 1. Clone
+| Tool | Version | Purpose |
+| --- | --- | --- |
+| Git | >= 2.30 | Source control |
+| Node.js | 18.x (LTS) | Frontend + backend |
+| npm | >= 9 (bundled with Node 18) | Package manager |
+| Python | 3.11+ | Python analytics service |
+| Rust | stable | Contract development |
+| `wasm32-unknown-unknown` target | matching Rust | Contract build |
+| `soroban-cli` | latest | Contract build/deploy |
+| Docker Engine | 23+ | Local stack |
+| Docker Compose | v2 (`docker compose`) | Local stack |
+| Freighter wallet | browser extension | Local testing |
+
+## 1. Install toolchains
+
+### Linux (Ubuntu/Debian)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git curl build-essential pkg-config libssl-dev python3 python3-venv python3-pip
+
+# Node.js 18 via nvm
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+source ~/.nvm/nvm.sh
+nvm install 18
+nvm use 18
+
+# Rust + wasm target
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustup target add wasm32-unknown-unknown
+
+# Soroban CLI (prebuilt binary; see Soroban docs for alternatives)
+cargo install --locked soroban-cli
+
+# Docker Engine + Compose v2 (official convenience script)
+curl -fsSL https://get.docker.com | sh
+sudo usermod -aG docker "$USER"   # log out/in afterwards
+docker compose version
+```
+
+### macOS
+
+```bash
+brew install git nvm python@3.11
+# follow nvm post-install instructions, then:
+nvm install 18 && nvm use 18
+
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustup target add wasm32-unknown-unknown
+cargo install --locked soroban-cli
+
+# Docker Desktop for Mac provides Docker Engine + Compose v2
+brew install --cask docker
+```
+
+**macOS caveats**
+- Apple Silicon: ensure Docker Desktop is set to use the Apple Virtualization framework; some images may run under emulation and be slower.
+- `nvm` requires the shell profile snippet from its installer to be sourced in every new terminal.
+
+### Windows (WSL2)
+
+1. In an elevated PowerShell: `wsl --install -d Ubuntu-22.04`, then reboot and finish Ubuntu user setup.
+2. Install Docker Desktop for Windows and enable **Settings → Resources → WSL Integration** for your Ubuntu distro.
+3. Inside the WSL2 Ubuntu terminal, follow the **Linux** instructions above.
+
+**Windows caveats**
+- Clone the repository inside the WSL filesystem (e.g. `~/projects/VacciChain`), not under `/mnt/c/...`; file I/O across the boundary is slow and breaks file watching.
+- Keep Docker Desktop running before invoking `docker compose`.
+- Do not mix native Windows Node/Python with WSL2 tooling.
+
+## 2. Clone the repository
 
 ```bash
 git clone https://github.com/dev-fatima-24/VacciChain.git
@@ -20,11 +89,35 @@ cd VacciChain
 cp .env.example .env
 ```
 
-## 2. Configure environment variables
+## 3. Configure environment and test credentials
 
-Open `.env` and set `HORIZON_URL`, `SOROBAN_RPC_URL`, `ADMIN_SECRET_KEY`, `ADMIN_PUBLIC_KEY`, and `VACCINATIONS_CONTRACT_ID` (if already deployed).
+Open `.env` and set the following. **Never commit `.env` or real secrets.**
 
-## 3. Install dependencies
+| Variable | Description |
+| --- | --- |
+| `HORIZON_URL` | Stellar Horizon endpoint (e.g. Testnet `https://horizon-testnet.stellar.org`) |
+| `SOROBAN_RPC_URL` | Soroban RPC endpoint for the chosen network |
+| `ADMIN_SECRET_KEY` | Test-only Stellar secret key for the admin/issuer account |
+| `ADMIN_PUBLIC_KEY` | Matching public key |
+| `VACCINATIONS_CONTRACT_ID` | Deployed contract ID (set after step 6) |
+| `SEP10_SERVER_KEY` | Test-only signing key for SEP-10 auth |
+| `JWT_SECRET` | Random local-only string for session tokens |
+
+**Generating test credentials (Testnet only):**
+
+```bash
+# Create and fund a throwaway Testnet account via Friendbot
+curl "https://friendbot.stellar.org?addr=<YOUR_PUBLIC_KEY>"
+```
+
+- Use **Testnet keys only** in local development. Never paste Mainnet keys into `.env`.
+- Generate local-only random values at runtime rather than hardcoding them, e.g.:
+  ```bash
+  python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+  ```
+- For Docker Compose, the same `.env` at the repo root is picked up automatically. If you run services natively, export the variables in each terminal (`set -a; source .env; set +a`).
+
+## 4. Install project dependencies
 
 ### Backend
 
@@ -44,27 +137,31 @@ npm ci
 
 ```bash
 cd ../python-service
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
+pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-## 4. Build & deploy contract (Testnet)
+> On Windows/WSL2 use the same commands inside the Ubuntu terminal. On macOS/Linux, `source .venv/bin/activate` is the activation command.
+
+## 5. Build & deploy the contract (Testnet)
 
 ```bash
 cd contracts
 rustup target add wasm32-unknown-unknown
 make build
-# Export keys to env or update .env
+# Ensure ADMIN_SECRET_KEY / network env vars are exported or present in ../.env
 make deploy
-# Note CONTRACT_ID output — add to .env as VACCINATIONS_CONTRACT_ID
+# Copy the printed CONTRACT_ID into ../.env as VACCINATIONS_CONTRACT_ID
 ```
 
 Common errors:
-- "wasm target missing": run `rustup target add wasm32-unknown-unknown`
-- "soroban not found": ensure `soroban-cli` is installed and on PATH
+- `wasm target missing`: run `rustup target add wasm32-unknown-unknown`.
+- `soroban not found`: ensure `soroban-cli` is installed and `~/.cargo/bin` is on `PATH`.
+- `insufficient balance`: fund the deployer account on Testnet via Friendbot first.
 
-## 5. Run locally with Docker (recommended)
+## 6. Start services with Docker Compose (recommended)
 
 ```bash
 # from repo root
@@ -76,9 +173,22 @@ Services:
 - Backend: http://localhost:4000
 - Python analytics: http://localhost:8001
 
-## 6. Run without Docker (developer mode)
+Useful commands:
 
-Open separate terminals:
+```bash
+docker compose ps          # service status
+docker compose logs -f     # follow logs
+docker compose down        # stop and remove containers
+docker compose down -v     # also remove volumes
+```
+
+**Platform caveats**
+- Linux: if you see `permission denied` on the Docker socket, re-login after `usermod -aG docker` or run with `sudo` temporarily.
+- macOS/Windows: confirm Docker Desktop is running and WSL integration is enabled (Windows).
+
+## 7. Run without Docker (developer mode)
+
+Open separate terminals from the repo root and export `.env` in each (`set -a; source .env; set +a`):
 
 ```bash
 # backend
@@ -88,19 +198,54 @@ cd backend && npm run dev
 cd frontend && npm run dev
 
 # python service
-cd python-service && uvicorn main:app --port 8001 --reload
+cd python-service && source .venv/bin/activate && uvicorn main:app --port 8001 --reload
 ```
 
-## 7. Verify installation
+## 8. Run checks and tests
 
-- Visit the frontend and connect Freighter (ensure Testnet)
-- Use the issuer flow to mint a test record
-- Call `GET /verify/:wallet` to confirm on-chain verification
+Run these before opening a pull request:
+
+```bash
+# Backend
+cd backend
+npm run lint
+npm test
+
+# Frontend
+cd ../frontend
+npm run lint
+npm test
+
+# Python service
+cd ../python-service
+source .venv/bin/activate
+pytest
+
+# Contracts
+cd ../contracts
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+make build
+
+# Docker (validate compose file and images)
+cd ..
+docker compose config
+docker compose build
+```
+
+## 9. Verify the installation
+
+- Visit the frontend at http://localhost:3000 and connect Freighter (ensure the wallet is set to **Testnet**).
+- Use the issuer flow to mint a test record.
+- Call `GET /verify/:wallet` on the backend to confirm on-chain verification.
 
 ## Troubleshooting
 
-- "Cannot connect to Horizon": verify `HORIZON_URL` and network settings
-- "Contract not found": ensure `VACCINATIONS_CONTRACT_ID` is set and contract deployed to the chosen network
-- SEP-10 errors: check `SEP10_SERVER_KEY` and system time (NTP)
+- `Cannot connect to Horizon`: verify `HORIZON_URL` and network settings.
+- `Contract not found`: ensure `VACCINATIONS_CONTRACT_ID` is set and the contract is deployed to the chosen network.
+- SEP-10 errors: check `SEP10_SERVER_KEY` and system time (enable NTP).
+- `docker: command not found` / socket errors: confirm Docker is installed and running; on Linux re-login after adding your user to the `docker` group.
+- Slow file watching or installs on Windows: move the repo into the WSL2 filesystem (`~/...`).
 
-If you hit a blocker, open an issue including your OS, Node/Rust versions, and the output of the failing command.
+If you hit a blocker, open an issue including your OS, Node/Rust/Python versions, and the output of the failing command.

@@ -63,23 +63,31 @@ vacci-chain/
 │   │   ├── routes/
 │   │   │   ├── auth.js          # SEP-10 challenge + verify
 │   │   │   ├── vaccination.js   # Issue and fetch records
-│   │   │   └── verify.js        # Public verification endpoint
+│   │   │   ├── verify.js        # Public verification endpoint
+│   │   │   ├── admin.js         # Admin: issuer allowlist management
+│   │   │   ├── consent.js       # Patient consent grants + revocations
+│   │   │   └── onboarding.js    # Issuer onboarding workflow
 │   │   ├── middleware/
 │   │   │   ├── auth.js          # JWT guard middleware
-│   │   │   └── issuer.js        # Authorized issuer check
+│   │   │   ├── issuer.js        # Authorized issuer check
+│   │   │   └── admin.js         # Admin role guard
 │   │   ├── stellar/
 │   │   │   ├── sep10.js         # Challenge generation + signature verify
 │   │   │   └── soroban.js       # Contract invocation helpers
+│   │   ├── db/                  # Database access layer + migrations
 │   │   └── app.js
 │   ├── package.json
 │   └── Dockerfile
 │
-├── frontend/                    # React — patient & issuer UI
+├── frontend/                    # React — patient, issuer & admin UI
 │   ├── src/
 │   │   ├── pages/
 │   │   │   ├── Landing.jsx
 │   │   │   ├── PatientDashboard.jsx
 │   │   │   ├── IssuerDashboard.jsx
+│   │   │   ├── IssuerOnboarding.jsx
+│   │   │   ├── AdminDashboard.jsx
+│   │   │   ├── ConsentSettings.jsx
 │   │   │   └── VerifyPage.jsx
 │   │   ├── hooks/
 │   │   │   ├── useFreighter.js  # Wallet connect + SEP-10 flow
@@ -98,21 +106,59 @@ vacci-chain/
 │   ├── requirements.txt
 │   └── Dockerfile
 │
+├── indexing/                    # Event indexer — contract event ingestion
+│   ├── src/                     # Streams Soroban events into the database
+│   └── Dockerfile
+│
+├── database/                    # Schema, migrations, seed data
+│   └── migrations/
+│
+├── infra/                       # Infrastructure as code (AWS ECS Fargate, Terraform)
+│   ├── terraform/
+│   └── Dockerfile
+│
+├── monitoring/                  # Prometheus, Grafana, alerting rules
+│   ├── dashboards/
+│   └── alerts/
+│
+├── docs/                        # Authoritative documentation
+├── scripts/                     # Setup, deployment, and maintenance scripts
 └── docker-compose.yml
 ```
 
-See the [Folder Structure Guide](docs/folder-structure.md) for detailed descriptions of every directory and key file.
- 
+### Service boundaries
+
+| Component | Responsibility | Talks to |
+|---|---|---|
+| `contracts/` | On-chain source of truth: minting, soulbound enforcement, issuer allowlist | Stellar / Soroban RPC |
+| `backend/` | REST API, SEP-10 auth, admin, consent, onboarding, database access | Contracts, database, indexer |
+| `frontend/` | Patient, issuer, and admin web UI | Backend API, Freighter |
+| `python-service/` | Analytics, anomaly detection, bulk verification | Backend API |
+| `indexing/` | Ingests contract events into the database for querying | Soroban RPC, database |
+| `database/` | Persistent storage schema and migrations | Backend, indexer |
+| `infra/` | Provisioning and deployment (AWS ECS Fargate) | CI/CD |
+| `monitoring/` | Metrics, dashboards, and alerting | All services |
+
+### Documentation index
+
+Start here — each component has one authoritative document:
+
+| Area | Authoritative document |
+|---|---|
+| Backend API & services | [backend/README.md](backend/README.md) |
+| Smart contracts | [contracts/README.md](contracts/README.md) |
+| Infrastructure & deployment | [infra/README.md](infra/README.md) |
+| Monitoring & alerting | [monitoring/README.md](monitoring/README.md) |
+| Full directory map | [docs/folder-structure.md](docs/folder-structure.md) |
+| Environment variables | [docs/configuration.md](docs/configuration.md) |
+| Developer setup walkthrough | [docs/setup-guide.md](docs/setup-guide.md) |
+| API reference | [docs/api-reference.md](docs/api-reference.md) |
+| Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
+| Release history | [CHANGELOG.md](CHANGELOG.md) |
+
 See the visual architecture diagram in [docs/architecture.mmd](docs/architecture.mmd) and the rendered SVG below:
 
 ![VacciChain Architecture](docs/architecture.svg)
-
-For an expanded developer setup walkthrough see [docs/setup-guide.md](docs/setup-guide.md).
-
-API integrators should consult the full API reference at [docs/api-reference.md](docs/api-reference.md).
-See [Troubleshooting Guide](docs/troubleshooting.md) for common contract deployment, backend startup, frontend build, and Docker issues.
-
-See [CHANGELOG](CHANGELOG.md) for release history and versioned feature tracking.
 
 ---
 
@@ -254,14 +300,23 @@ docker compose up --build
 
 ##  Quick Start
 
+This guide walks a clean machine through installing every toolchain, configuring test credentials, starting all services, and running the checks. It is validated on Ubuntu 22.04/24.04 (x86_64) with bash; see the platform caveats at the end of this section.
+
 ### Prerequisites
 
-- [Rust](https://rustup.rs/) + `wasm32-unknown-unknown` target
-- [Soroban CLI](https://soroban.stellar.org/docs/getting-started/setup)
-- Node.js 18+
-- Python 3.11+
-- Docker + Docker Compose
-- [Freighter Wallet](https://www.freighter.app/) browser extension
+| Tool | Version | Install (Linux) |
+|---|---|---|
+| Git | 2.40+ | `sudo apt-get install -y git` |
+| Rust | stable | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh -s -- -y` |
+| WASM target | — | `rustup target add wasm32-unknown-unknown` |
+| Soroban CLI | latest | `cargo install --locked soroban-cli` |
+| Node.js | 18+ (20 LTS recommended) | via [nvm](https://github.com/nvm-sh/nvm): `nvm install 20` |
+| Python | 3.11+ | `sudo apt-get install -y python3.11 python3.11-venv` |
+| Docker Engine + Compose v2 | 24+ | [Docker install docs](https://docs.docker.com/engine/install/ubuntu/) |
+| Gitleaks | latest | `sudo apt-get install -y gitleaks` (or download a release binary) |
+| Freighter Wallet | latest | [browser extension](https://www.freighter.app/) |
+
+After installing Rust, reload your shell (`source "$HOME/.cargo/env"`) so `cargo` and `soroban` are on `PATH`.
 
 ### 1. Clone & configure
 
@@ -269,8 +324,10 @@ docker compose up --build
 git clone https://github.com/your-org/vacci-chain.git
 cd vacci-chain
 cp .env.example .env
-# Fill in your Stellar keys and contract IDs
+# Fill in your Stellar keys and contract IDs (see Environment Variables below)
 ```
+
+For local development you can generate throwaway testnet keys with `soroban keys generate dev-admin --network testnet` and `soroban keys generate dev-issuer --network testnet`, then fund them via Friendbot. Never commit real keys — `.env` is git-ignored.
 
 ### 2. Setup secret scanning protection
 
@@ -291,7 +348,10 @@ cd contracts
 make build       # compile to WASM
 make deploy      # deploy to testnet, outputs CONTRACT_ID
 make test        # run contract unit tests
+cd ..
 ```
+
+Copy the printed `CONTRACT_ID` into `VACCINATIONS_CONTRACT_ID` in `.env`.
 
 ### 4. Run with Docker
 
@@ -299,18 +359,59 @@ make test        # run contract unit tests
 docker compose up --build
 ```
 
+This starts the frontend, backend, python-service, indexer, and database. Apply database migrations if they are not run automatically by the compose entrypoint:
+
+```bash
+docker compose exec backend npm run migrate
+```
+
 ### 5. Run locally (without Docker)
 
 ```bash
 # Backend
-cd backend && npm install && npm run dev
+cd backend && npm install && npm run migrate && npm run dev
 
-# Frontend
+# Frontend (new terminal)
 cd frontend && npm install && npm run dev
 
-# Python service
-cd python-service && pip install -r requirements.txt && uvicorn main:app --port 8001
+# Python service (new terminal)
+cd python-service && python3 -m venv .venv && source .venv/bin/activate \
+  && pip install -r requirements.txt && uvicorn main:app --port 8001
+
+# Indexer (new terminal)
+cd indexing && npm install && npm run dev
 ```
+
+### 6. Run the checks
+
+```bash
+# Smart contract
+cd contracts && cargo test && cd ..
+
+# Backend
+cd backend && npm test && cd ..
+
+# Frontend
+cd frontend && npm test && cd ..
+
+# Python service
+cd python-service && pytest && cd ..
+
+# Indexer
+cd indexing && npm test && cd ..
+
+# Full stack via Docker
+docker compose config --quiet
+```
+
+### Platform caveats
+
+- **Linux (Ubuntu/Debian):** the commands above are validated. On Fedora/Arch substitute `dnf`/`pacman` for `apt-get`; package names may differ.
+- **macOS:** install toolchains with Homebrew (`brew install git node python@3.11 gitleaks`); Docker Desktop provides Compose v2. `sed -i` syntax differs from GNU sed.
+- **Windows:** use WSL2 with an Ubuntu image and follow the Linux steps; native PowerShell users should run `.\scripts\setup-git-hooks.ps1` and use `docker compose` from Docker Desktop.
+- **ARM64:** Soroban CLI and Docker images build from source on arm64 and take noticeably longer; prebuilt images are published for `linux/amd64` only.
+
+For an expanded walkthrough, troubleshooting, and CI parity notes see [docs/setup-guide.md](docs/setup-guide.md).
 
 ---
 

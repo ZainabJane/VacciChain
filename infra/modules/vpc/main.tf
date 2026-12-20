@@ -49,7 +49,7 @@ resource "aws_vpc" "this" {
 
 resource "aws_internet_gateway" "this" {
   vpc_id = aws_vpc.this.id
-  tags   = { Name = "${var.name}-igw" }
+  tags   = merge({ Name = "${var.name}-igw" }, var.tags)
 }
 
 resource "aws_subnet" "public" {
@@ -58,7 +58,7 @@ resource "aws_subnet" "public" {
   cidr_block              = cidrsubnet(var.cidr, 8, count.index)
   availability_zone       = data.aws_availability_zones.available.names[count.index]
   map_public_ip_on_launch = true
-  tags = { Name = "${var.name}-public-${count.index}" }
+  tags                    = merge({ Name = "${var.name}-public-${count.index}" }, var.tags)
 }
 
 resource "aws_subnet" "private" {
@@ -66,19 +66,20 @@ resource "aws_subnet" "private" {
   vpc_id            = aws_vpc.this.id
   cidr_block        = cidrsubnet(var.cidr, 8, count.index + var.az_count)
   availability_zone = data.aws_availability_zones.available.names[count.index]
-  tags = { Name = "${var.name}-private-${count.index}" }
+  tags              = merge({ Name = "${var.name}-private-${count.index}" }, var.tags)
 }
 
 resource "aws_eip" "nat" {
   count  = var.az_count
   domain = "vpc"
+  tags   = merge({ Name = "${var.name}-nat-eip-${count.index}" }, var.tags)
 }
 
 resource "aws_nat_gateway" "this" {
   count         = var.az_count
   allocation_id = aws_eip.nat[count.index].id
   subnet_id     = aws_subnet.public[count.index].id
-  tags          = { Name = "${var.name}-nat-${count.index}" }
+  tags          = merge({ Name = "${var.name}-nat-${count.index}" }, var.tags)
 }
 
 resource "aws_route_table" "public" {
@@ -87,7 +88,7 @@ resource "aws_route_table" "public" {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.this.id
   }
-  tags = { Name = "${var.name}-public-rt" }
+  tags = merge({ Name = "${var.name}-public-rt" }, var.tags)
 }
 
 resource "aws_route_table_association" "public" {
@@ -119,7 +120,7 @@ resource "aws_service_discovery_private_dns_namespace" "this" {
   name        = "${var.name}.local"
   description = "Private service discovery namespace for ${var.name}"
   vpc         = aws_vpc.this.id
-  tags        = { Name = "${var.name}-sd-namespace" }
+  tags        = merge({ Name = "${var.name}-sd-namespace" }, var.tags)
 }
 
 resource "aws_security_group" "service_discovery" {
@@ -151,7 +152,7 @@ resource "aws_security_group" "service_discovery" {
     cidr_blocks = [var.cidr]
   }
 
-  tags = { Name = "${var.name}-sd-endpoint" }
+  tags = merge({ Name = "${var.name}-sd-endpoint" }, var.tags)
 }
 
 output "vpc_id"          { value = aws_vpc.this.id }

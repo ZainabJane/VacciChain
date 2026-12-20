@@ -8,9 +8,8 @@ Thank you for your interest in contributing. This guide covers everything you ne
 - [Reporting Bugs](#reporting-bugs)
 - [Requesting Features](#requesting-features)
 - [Getting Started](#getting-started)
-  - [Prerequisites](#prerequisites)
+  - [Clean-Machine Setup Guide](#clean-machine-setup-guide)
   - [Fork and Clone](#fork-and-clone)
-  - [Environment Setup](#environment-setup)
   - [Secret Scanning Protection](#secret-scanning-protection)
 - [Branching Strategy](#branching-strategy)
 - [Commit Conventions](#commit-conventions)
@@ -61,17 +60,17 @@ Use the **Feature Request** issue template on GitHub:
 
 ## Getting Started
 
-### Prerequisites
+### Clean-Machine Setup Guide
 
-| Tool | Minimum version |
-|------|----------------|
-| Node.js | 18+ |
-| Python | 3.11+ |
-| Rust | stable (latest) |
-| `wasm32-unknown-unknown` target | — |
-| Soroban CLI | latest |
-| Docker + Docker Compose | — |
-| Freighter Wallet | — (for manual testing) |
+The authoritative, step-by-step onboarding instructions for a fresh machine live in **[docs/setup-guide.md](docs/setup-guide.md)**. That guide covers:
+
+- Installing every required toolchain (Node.js, Python, Rust, `wasm32-unknown-unknown`, Soroban CLI, Docker + Docker Compose, Freighter Wallet)
+- Platform caveats for supported Linux distributions, macOS, and Windows (WSL2)
+- Configuring test credentials and environment variables
+- Starting the frontend, backend, Python analytics service, and smart contracts
+- Running the full check and test suite
+
+Follow that guide first. This document intentionally does not duplicate setup steps so there is a single source of truth.
 
 ### Fork and Clone
 
@@ -102,50 +101,6 @@ git fetch upstream
 git checkout main
 git merge upstream/main
 git push origin main
-```
-
-### Environment Setup
-
-```bash
-# Copy and fill in environment variables
-cp .env.example .env
-# Edit .env — at minimum set STELLAR_NETWORK, SOROBAN_RPC_URL,
-# VACCINATIONS_CONTRACT_ID, ADMIN_SECRET_KEY, SEP10_SERVER_KEY,
-# ISSUER_SECRET_KEY, and JWT_SECRET
-
-# Install backend dependencies
-cd backend && npm install && cd ..
-
-# Install frontend dependencies
-cd frontend && npm install && cd ..
-
-# Install Python service dependencies
-cd python-service && pip install -r requirements.txt && cd ..
-
-# (Optional) Deploy the smart contract to testnet
-cd contracts && make build && make deploy && cd ..
-```
-
-Run the full stack with Docker Compose:
-
-```bash
-docker compose up --build
-# frontend  → http://localhost:3000
-# backend   → http://localhost:4000
-# analytics → http://localhost:8001
-```
-
-Or run each service individually:
-
-```bash
-# Terminal 1 — backend
-cd backend && npm run dev
-
-# Terminal 2 — frontend
-cd frontend && npm run dev
-
-# Terminal 3 — Python analytics
-cd python-service && uvicorn main:app --port 8001
 ```
 
 ### Secret Scanning Protection
@@ -289,7 +244,7 @@ Fix all errors and warnings before opening a PR. Do not disable lint rules inlin
 
 ## Running Tests
 
-Run the full test suite for every service you touched before opening a PR. All checks must pass.
+Run the full test suite for every service you touched before opening a PR. All checks must pass. See [docs/setup-guide.md](docs/setup-guide.md) for toolchain installation and environment setup required to run these commands.
 
 ### Backend
 

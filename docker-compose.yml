@@ -90,8 +90,12 @@ services:
     build: ./backend
     # No host port — only reachable via nginx on the internal network
     env_file: .env
+    # Defaults below mirror the canonical inventory in docs/environment-variables.md
+    # (and .env.example). Do not introduce new defaults here: update the
+    # inventory first, then this file.
     environment:
       - EVENT_POLL_INTERVAL_MS=${EVENT_POLL_INTERVAL_MS:-15000}
+      # Container-internal path; not user-configurable (owner: compose).
       - DATABASE_PATH=/data/vaccichain.db
       # Persistence strategy (#52): SQLite in WAL mode with busy timeout for
       # single-writer concurrency; see docs/persistence-strategy.md.
@@ -111,7 +115,10 @@ services:
       - AUDIT_LOG_MAX_SIZE_BYTES=${AUDIT_LOG_MAX_SIZE_BYTES:-10485760}
       - AUDIT_LOG_MAX_FILES=${AUDIT_LOG_MAX_FILES:-5}
       - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-90}
-      - AUDIT_LOG_HMAC_SECRET=${AUDIT_LOG_HMAC_SECRET:-}
+      # Secret (classification: secret). Must be set in .env; no default is
+      # provided so an unset value fails loudly instead of silently disabling
+      # audit-log integrity checks.
+      - AUDIT_LOG_HMAC_SECRET=${AUDIT_LOG_HMAC_SECRET:?AUDIT_LOG_HMAC_SECRET must be set (see docs/environment-variables.md)}
     volumes:
       - vaccichain_db:/data
       - vaccichain_audit:/data/audit
@@ -141,6 +148,7 @@ services:
     build: ./python-service
     # No host port — only reachable via nginx on the internal network
     env_file: .env
+    # Defaults mirror docs/environment-variables.md; update the inventory first.
     environment:
       # Resolve the backend via private service discovery (compose network DNS),
       # never loopback, so this matches the ECS private endpoint pattern.
@@ -182,7 +190,9 @@ services:
   backup:
     build: ./backup
     env_file: .env
+    # Defaults mirror docs/environment-variables.md; update the inventory first.
     environment:
+      # Container-internal paths; not user-configurable (owner: compose).
       - DATABASE_PATH=/data/vaccichain.db
       - BACKUP_DIR=/backups
       - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-30}
