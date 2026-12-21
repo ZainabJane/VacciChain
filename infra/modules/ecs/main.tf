@@ -116,11 +116,65 @@ variable "alarm_actions" {
   default     = []
 }
 
+# ── Production access controls (#217) ─────────────────────────────────────────
+# Human access to production resources is granted only through time-bounded,
+# periodically reviewed roles that require strong authentication (MFA). These
+# values are consumed by the access-review / break-glass module and by the
+# policy checks in #218.
+variable "access_review_interval_days" {
+  description = "Maximum age (days) of a production access review before it must be repeated."
+  type        = number
+  default     = 90
+
+  validation {
+    condition     = var.access_review_interval_days > 0 && var.access_review_interval_days <= 90
+    error_message = "access_review_interval_days must be between 1 and 90 so access is reviewed at least quarterly."
+  }
+}
+
+variable "max_access_duration_hours" {
+  description = "Maximum lifetime (hours) of a time-bounded production access grant."
+  type        = number
+  default     = 8
+
+  validation {
+    condition     = var.max_access_duration_hours > 0 && var.max_access_duration_hours <= 12
+    error_message = "max_access_duration_hours must be between 1 and 12; production access must be time-bounded."
+  }
+}
+
+variable "require_mfa_for_production_access" {
+  description = "Require strong authentication (MFA) for any human access to production resources."
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = var.require_mfa_for_production_access == true
+    error_message = "require_mfa_for_production_access must be true; production access requires strong authentication."
+  }
+}
+
+variable "break_glass_topic_arn" {
+  description = "SNS topic ARN that receives break-glass use alerts for immediate review."
+  type        = string
+  default     = ""
+}
+
+variable "enable_break_glass" {
+  description = "Enable the break-glass emergency access role and its audit/alerting trail."
+  type        = bool
+  default     = true
+}
+
 locals {
   # Effective max capacity is the lower of the scaling max and the cost cap.
   backend_max   = min(var.autoscaling["backend"].max_capacity, var.autoscaling["backend"].cost_cap_max_tasks)
   frontend_max  = min(var.autoscaling["frontend"].max_capacity, var.autoscaling["frontend"].cost_cap_max_tasks)
   analytics_max = min(var.autoscaling["analytics"].max_capacity, var.autoscaling["analytics"].cost_cap_max_tasks)
+
+  # Break-glass alerts go to the dedicated topic when provided, otherwise to
+  # the general alarm actions so emergency access is never silent.
+  break_glass_alert_actions = var.break_glass_topic_arn != "" ? [var.break_glass_topic_arn] : var.alarm_actions
 }
 
 data "aws_region" "current" {}
@@ -153,6 +207,8 @@ resource "aws_iam_role_policy_attachment" "execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+# Least-privilege secret access: only the specific secret ARNs passed in, and
+# only the GetSecretValue action.
 resource "aws_iam_role_policy" "secrets_read" {
   name = "${var.name}-secrets-read"
   role = aws_iam_role.execution.id
@@ -166,20 +222,72 @@ resource "aws_iam_role_policy" "secrets_read" {
   })
 }
 
+# ── IAM: task role (runtime permissions for application code) ─────────────────
+# The task role is separate from the execution role so application code never
+# inherits the execution role's secret-read permissions. It is scoped to the
+# minimum required: writing to this stack's own log groups only.
+resource "aws_iam_role" "task" {
+  name = "${var.name}-ecs-task"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "task_logs" {
+  name = "${var.name}-task-logs"
+  role = aws_iam_role.task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+      ]
+      Resource = [
+        "${aws_cloudwatch_log_group.backend.arn}:*",
+        "${aws_cloudwatch_log_group.frontend.arn}:*",
+        "${aws_cloudwatch_log_group.python_service.arn}:*",
+      ]
+    }]
+  })
+}
+
 # ── CloudWatch log groups (one per service) ───────────────────────────────────
+# Log groups are encrypted at rest with a customer-managed KMS key so log
+# access is auditable and revocable independently of IAM.
+resource "aws_kms_key" "logs" {
+  description             = "${var.name} CloudWatch log encryption"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+}
+
+resource "aws_kms_alias" "logs" {
+  name          = "alias/${var.name}-logs"
+  target_key_id = aws_kms_key.logs.key_id
+}
+
 resource "aws_cloudwatch_log_group" "backend" {
   name              = "/ecs/${var.name}/backend"
   retention_in_days = 30
+  kms_key_id        = aws_kms_key.logs.arn
 }
 
 resource "aws_cloudwatch_log_group" "frontend" {
   name              = "/ecs/${var.name}/frontend"
   retention_in_days = 30
+  kms_key_id        = aws_kms_key.logs.arn
 }
 
 resource "aws_cloudwatch_log_group" "python_service" {
   name              = "/ecs/${var.name}/python-service"
   retention_in_days = 30
+  kms_key_id        = aws_kms_key.logs.arn
 }
 
 # ── Security groups ───────────────────────────────────────────────────────────
@@ -250,6 +358,7 @@ resource "aws_lb" "this" {
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = var.public_subnets
+  drop_invalid_header_fields = true
 }
 
 resource "aws_lb_target_group" "backend" {
@@ -295,6 +404,21 @@ resource "aws_lb_listener" "https" {
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.frontend.arn
+  }
+}
+
+# Redirect plain HTTP to HTTPS so no traffic is served unencrypted.
+resource "aws_lb_listener" "http_redirect" {
+  load_balancer_arn = aws_lb.this.arn
+  port              = 80
+  protocol          = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
   }
 }
 
@@ -398,6 +522,8 @@ resource "aws_db_instance" "db" {
   final_snapshot_identifier = "${var.name}-db-final"
   username                  = "vaccichain"
   manage_master_user_password = true
+  publicly_accessible       = false
+  enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
 }
 
 # ── Backend task definition ───────────────────────────────────────────────────
@@ -408,6 +534,7 @@ resource "aws_ecs_task_definition" "backend" {
   cpu                      = var.backend_cpu
   memory                   = var.backend_memory
   execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
 
   dynamic "volume" {
     for_each = var.persistence_backend == "sqlite-efs" ? [1] : []
@@ -505,6 +632,7 @@ resource "aws_ecs_task_definition" "frontend" {
   cpu                      = 256
   memory                   = 512
   execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
 
   container_definitions = jsonencode([{
     name      = "frontend"
@@ -566,6 +694,7 @@ resource "aws_ecs_task_definition" "analytics" {
   cpu                      = 256
   memory                   = 512
   execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
 
   container_definitions = jsonencode([{
     name      = "python-service"
@@ -616,6 +745,75 @@ resource "aws_ecs_service" "analytics" {
   depends_on = [aws_service_discovery_service.backend]
 }
 
+# ── Break-glass emergency access (#217) ───────────────────────────────────────
+# Emergency access to production is granted through a dedicated, time-bounded
+# role that requires MFA, is logged to CloudTrail, and raises an alert for
+# post-incident review. The role is assumed only via STS with a session
+# duration capped at max_access_duration_hours.
+resource "aws_iam_role" "break_glass" {
+  count = var.enable_break_glass ? 1 : 0
+  name  = "${var.name}-break-glass"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        Bool = { "aws:MultiFactorAuthPresent" = "true" }
+      }
+    }]
+  })
+  max_session_duration = var.max_access_duration_hours * 3600
+  tags = {
+    Purpose          = "break-glass"
+    AccessReviewDays = tostring(var.access_review_interval_days)
+  }
+}
+
+resource "aws_iam_role_policy" "break_glass_audit" {
+  count = var.enable_break_glass ? 1 : 0
+  name  = "${var.name}-break-glass-audit"
+  role  = aws_iam_role.break_glass[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "cloudtrail:LookupEvents",
+        "logs:FilterLogEvents",
+        "logs:GetLogEvents",
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
+# Alert on any break-glass role assumption so emergency access is reviewed
+# after the incident.
+resource "aws_cloudwatch_event_rule" "break_glass_assumed" {
+  count       = var.enable_break_glass ? 1 : 0
+  name        = "${var.name}-break-glass-assumed"
+  description = "Alert when the break-glass role is assumed in production."
+  event_pattern = jsonencode({
+    source      = ["aws.sts"]
+    detail-type = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventName = ["AssumeRole"]
+      requestParameters = {
+        roleArn = [aws_iam_role.break_glass[0].arn]
+      }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "break_glass_assumed" {
+  count     = var.enable_break_glass && length(local.break_glass_alert_actions) > 0 ? 1 : 0
+  rule      = aws_cloudwatch_event_rule.break_glass_assumed[0].name
+  target_id = "break-glass-sns"
+  arn       = local.break_glass_alert_actions[0]
+}
+
 output "alb_dns_name" { value = aws_lb.this.dns_name }
 output "cluster_name" { value = aws_ecs_cluster.this.name }
 output "backend_target_group_arn"        { value = aws_lb_target_group.backend.arn }
@@ -623,4 +821,8 @@ output "backend_canary_target_group_arn" { value = aws_lb_target_group.backend_c
 output "persistence_backend" { value = var.persistence_backend }
 output "database_endpoint" {
   value = var.persistence_backend == "postgres-rds" ? aws_db_instance.db[0].endpoint : null
+}
+output "task_role_arn" { value = aws_iam_role.task.arn }
+output "break_glass_role_arn" {
+  value = var.enable_break_glass ? aws_iam_role.break_glass[0].arn : null
 }

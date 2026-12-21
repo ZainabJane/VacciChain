@@ -45,6 +45,64 @@ function sanitizeErrorMessage(error) {
 }
 
 /**
+ * Determine whether the current process is running in a demo/reset/teardown context.
+ * Demo and disposal flows must never load or reuse production secrets.
+ * @returns {boolean}
+ */
+export function isDemoOrResetContext() {
+  const flag = String(process.env.DEMO_MODE || '').toLowerCase();
+  const resetFlag = String(process.env.RESET_MODE || '').toLowerCase();
+  const teardownFlag = String(process.env.TEARDOWN_MODE || '').toLowerCase();
+  return (
+    flag === 'true' ||
+    flag === '1' ||
+    resetFlag === 'true' ||
+    resetFlag === '1' ||
+    teardownFlag === 'true' ||
+    teardownFlag === '1'
+  );
+}
+
+/**
+ * Resolve the environment-scoped secret name so production keys cannot be
+ * accidentally loaded by non-production environments (including demo/reset).
+ * @param {string} secretName - Base secret name/ARN from configuration
+ * @returns {string}
+ */
+export function resolveScopedSecretName(secretName) {
+  const env = String(process.env.NODE_ENV || 'development').toLowerCase();
+  const prefix = process.env.SECRETS_ENV_PREFIX || env;
+  if (!secretName) return secretName;
+  // ARNs are used verbatim; plain names are prefixed with the environment scope.
+  if (secretName.startsWith('arn:')) return secretName;
+  if (secretName.startsWith(`${prefix}/`)) return secretName;
+  return `${prefix}/${secretName}`;
+}
+
+/**
+ * Guard that blocks production secret usage from demo/reset/teardown flows.
+ * @param {string} secretName - Resolved secret name
+ * @throws {Error} when a production secret would be loaded in a demo/reset context
+ */
+export function assertNoProductionSecretInDemo(secretName) {
+  if (!isDemoOrResetContext()) return;
+  const env = String(process.env.NODE_ENV || 'development').toLowerCase();
+  const name = String(secretName || '').toLowerCase();
+  const looksProduction =
+    env === 'production' ||
+    name.includes('prod') ||
+    name.startsWith('production/');
+  if (looksProduction) {
+    const err = new Error(
+      'Refusing to load production secrets during demo/reset/teardown flow'
+    );
+    err.name = 'ProductionSecretGuardError';
+    err.code = 'PRODUCTION_SECRET_BLOCKED';
+    throw err;
+  }
+}
+
+/**
  * Load secrets from environment or AWS Secrets Manager
  * Falls back to .env file if AWS is not configured.
  *
@@ -56,12 +114,15 @@ function sanitizeErrorMessage(error) {
  */
 export async function initializeSecrets() {
   const useAWS = process.env.USE_AWS_SECRETS === 'true';
-  const secretName = process.env.AWS_SECRET_NAME;
+  const baseSecretName = process.env.AWS_SECRET_NAME;
   const isProduction = process.env.NODE_ENV === 'production';
 
-  if (!useAWS || !secretName) {
+  if (!useAWS || !baseSecretName) {
     return { ok: true, source: 'environment' };
   }
+
+  const secretName = resolveScopedSecretName(baseSecretName);
+  assertNoProductionSecretInDemo(secretName);
 
   try {
     const secrets = await loadSecretsFromAWS(secretName);

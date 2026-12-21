@@ -163,6 +163,22 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Upload plan JSON for policy evaluation
+        working-directory: ${{ matrix.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > tfplan.json
+          echo "PLAN_DIR=${{ matrix.dir }}" >> "$GITHUB_ENV"
+
+      - name: Upload plan JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-json-${{ strategy.job-index }}
+          path: ${{ matrix.dir }}/tfplan.json
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Post plan summary
         if: always()
         shell: bash
@@ -174,11 +190,123 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  policy:
+    name: Policy checks (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    needs:
+      - plan
+      - discover
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: ${{ fromJSON(needs.discover.outputs.envs) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download plan JSON artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-json-${{ strategy.job-index }}
+          path: ${{ matrix.dir }}
+
+      - name: Install Conftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFTEST_VERSION="0.56.0"
+          curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin conftest
+          conftest --version
+
+      - name: Validate approved exceptions file
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXCEPTIONS_FILE="policy/exceptions.yaml"
+          if [ ! -f "$EXCEPTIONS_FILE" ]; then
+            echo "No exceptions file present; all policy checks are enforced."
+            exit 0
+          fi
+          python3 - "$EXCEPTIONS_FILE" <<'PY'
+          import datetime, sys, yaml
+
+          path = sys.argv[1]
+          with open(path) as fh:
+              data = yaml.safe_load(fh) or {}
+
+          exceptions = data.get("exceptions", [])
+          if not isinstance(exceptions, list):
+              sys.exit("policy/exceptions.yaml: 'exceptions' must be a list")
+
+          today = datetime.date.today()
+          errors = []
+          for idx, exc in enumerate(exceptions):
+              if not isinstance(exc, dict):
+                  errors.append(f"exception #{idx}: must be a mapping")
+                  continue
+              rule = exc.get("rule")
+              approver = exc.get("approver")
+              expires = exc.get("expires")
+              if not rule:
+                  errors.append(f"exception #{idx}: missing 'rule'")
+              if not approver or not isinstance(approver, str) or not approver.strip():
+                  errors.append(f"exception #{idx} ({rule}): missing named 'approver'")
+              if not expires:
+                  errors.append(f"exception #{idx} ({rule}): missing 'expires' date")
+              else:
+                  try:
+                      exp_date = datetime.date.fromisoformat(str(expires))
+                  except ValueError:
+                      errors.append(f"exception #{idx} ({rule}): 'expires' must be YYYY-MM-DD")
+                      continue
+                  if exp_date < today:
+                      errors.append(f"exception #{idx} ({rule}): expired on {exp_date} (approver: {approver})")
+
+          if errors:
+              print("::error::Invalid approved exceptions in policy/exceptions.yaml:")
+              for e in errors:
+                  print(f"  - {e}")
+              sys.exit(1)
+          print(f"Validated {len(exceptions)} approved exception(s).")
+          PY
+
+      - name: Evaluate Terraform plan against policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_JSON="${{ matrix.dir }}/tfplan.json"
+          if [ ! -f "$PLAN_JSON" ]; then
+            echo "::error::Plan JSON not found at $PLAN_JSON; cannot evaluate policies."
+            exit 1
+          fi
+          set +e
+          conftest test "$PLAN_JSON" \
+            --policy policy/terraform \
+            --namespace terraform \
+            --output table \
+            --output-file policy-report.txt
+          status=$?
+          set -e
+          cat policy-report.txt || true
+          {
+            echo "### Policy checks: \`${{ matrix.dir }}\`"
+            echo '```'
+            cat policy-report.txt 2>/dev/null || echo "No policy report available."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Policy violations detected for ${{ matrix.dir }}. Review the report above and remediate each finding, or add an approved, time-boxed exception to policy/exceptions.yaml with a named approver and expiry date."
+            exit "$status"
+          fi
+          echo "All policy checks passed for ${{ matrix.dir }}."
+
   apply:
     name: Apply (${{ matrix.dir }})
     runs-on: ubuntu-latest
     needs:
       - plan
+      - policy
       - discover
     if: github.event_name == 'workflow_dispatch'
     strategy:

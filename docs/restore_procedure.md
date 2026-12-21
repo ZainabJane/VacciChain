@@ -129,7 +129,67 @@ Run both integrity checks against the restored drill environment and record the 
 ### Recording Results
 Each drill records: drill date, backup file used, integrity-check outcome, database and indexed-ledger validation results, measured RPO (age of restored backup) and measured RTO (elapsed drill time), and any issues found. Results are recorded in the drill log (e.g. `docs/restore_drills.md` or the team's operations tracker) and reviewed at the next operations sync.
 
+## Secure Disposal and Demo Reset
+
+Demo resets and environment teardown must remove secrets and sensitive off-chain data while leaving immutable chain records untouched. The procedure below applies to the demo environment and to any non-production stack being torn down; it must never be run against production.
+
+### Removable vs. Immutable Data
+
+| Data class | Location | Disposition on reset/teardown |
+| --- | --- | --- |
+| Off-chain database records (analytics, user profiles, sessions, cached rates) | SQLite volume (`vaccichain_db`) | **Removable** — deleted by reset |
+| Application secrets (API keys, signing keys, JWT secrets, DB credentials) | `.env` files, Docker secrets, secret manager entries | **Removable** — rotated/revoked and deleted |
+| Backups and backup catalog | S3 bucket | **Removable for demo** — delete demo-scoped prefixes only; never touch production prefixes |
+| Audit logs | Database / log store | **Retained** per audit retention period; not deleted by demo reset |
+| On-chain ledger records (vaccination records, hashes, transactions) | Blockchain / immutable ledger | **Immutable** — cannot and must not be deleted; reset only clears the local index |
+
+Because on-chain records are immutable, a demo reset cannot erase them. The reset therefore **records residual data**: the ledger entries and their hashes that remain visible on-chain after the off-chain data is gone. This residual record is written to the reset log (see below) so operators and auditors know exactly what persists.
+
+### Demo Reset Procedure
+
+1. **Confirm the target is non-production.** Verify the environment name and that the database volume, S3 bucket/prefix, and credentials are demo-scoped. Abort if any of these resolve to production values.
+   ```bash
+   echo "ENV=$APP_ENV S3_BUCKET=$S3_BUCKET_NAME"
+   ```
+   `APP_ENV` must be `demo` (or another non-production value) and the bucket/prefix must be the demo bucket. The automated safety test (see below) enforces this check.
+2. **Stop the backend** so no in-memory state is flushed during reset:
+   ```bash
+   docker compose stop backend
+   ```
+3. **Delete removable off-chain data** by removing the demo database volume (or dropping the off-chain tables). Do not drop audit log tables.
+   ```bash
+   docker volume rm vaccichain_db
+   ```
+4. **Delete demo backups** under the demo prefix only:
+   ```bash
+   aws s3 rm s3://<DEMO_S3_BUCKET>/demo/ --recursive
+   ```
+5. **Rotate and remove secrets.** Revoke demo API keys and signing keys at their source, then delete the demo `.env` / secret entries. Never copy production keys into the demo environment, and never reuse demo keys in production.
+6. **Record residual data.** Capture the on-chain ledger entries that remain after reset (record IDs and hashes) and append them to the reset log, e.g. `docs/demo_resets.md`, with the reset date, operator, environment, and the list of residual on-chain records. This is the authoritative record of what could not be removed.
+7. **Restart** the demo stack from a clean state if it is to be reused:
+   ```bash
+   docker compose up -d
+   ```
+
+### Environment Teardown
+
+For full teardown of a non-production environment, perform steps 1–6 above, then additionally:
+- Remove the Docker Compose project and its volumes: `docker compose -p <project> down -v`.
+- Delete any demo-scoped secret manager entries and revoke their credentials.
+- Confirm no demo credentials remain valid by attempting a call with the revoked key and expecting an authentication failure.
+- Record the teardown (date, environment, residual on-chain records, secrets revoked) in the reset/teardown log.
+
+### Automated Safety Test
+
+An automated test verifies that the reset procedure is safe. It asserts that:
+- A reset run against a demo-configured environment **does not delete production data** (production database volume, production S3 prefix, and production tables remain intact).
+- A reset run **does not reuse production keys** (no production credential is present in, or copied into, the demo environment, and demo keys are distinct from production keys).
+- The reset **records residual on-chain data** in the reset log.
+
+The test runs in CI alongside the other security tests. If it fails, do not run a manual reset until the failure is resolved.
+
 ## Troubleshooting
 - **Database Locked / Corrupted**: Ensure the backend service is fully stopped before copying the database over. `sql.js` loads the DB entirely into memory, so live replacement will fail or cause corruption when it flushes.
 - **Permissions**: Make sure the replacement database file has appropriate permissions so that the node.js backend user can read/write to it. Running the `docker run alpine cp ...` as shown above ensures it runs as root within the volume, which matches the default Docker volume behaviour.
 - **Missing Restore Point After Purge**: If the expected backup or its checkpoint metadata is gone, a retention job may have deleted a protected record. Restore from the most recent backup with intact checkpoint metadata and file a bug against the purge job's data-class filters.
+- **Reset Refused / Safety Test Failed**: If the reset aborts because the environment resolves to production or the safety test fails, stop and investigate. Never force a reset against production data or with production keys.

@@ -34,6 +34,8 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 17. [Terraform Dependency Scanning](#17-terraform-dependency-scanning)
 18. [Canary / Blue-Green Deployment and Rollback Drills](#18-canary--blue-green-deployment-and-rollback-drills)
 19. [Image and Artifact Retention Policy](#19-image-and-artifact-retention-policy)
+20. [Production Access Review and Break-Glass Controls](#20-production-access-review-and-break-glass-controls)
+21. [Pre-Mainnet Security Readiness Gate](#21-pre-mainnet-security-readiness-gate)
 
 ---
 
@@ -51,6 +53,9 @@ Complete these steps before touching any infrastructure.
 - [ ] AWS account limits reviewed (ECS tasks, ECR storage, Secrets Manager)
 - [ ] Mainnet launch checklist reviewed: [`docs/mainnet-launch.md`](./mainnet-launch.md)
 - [ ] Multisig signer set and threshold agreed with key custodians and documented in [`docs/admin-multisig.md`](./admin-multisig.md) (see [section 13](#13-multisig-admin-configuration))
+- [ ] Production access review complete: all human access roles are time-bounded, reviewed, and protected by strong authentication (see [section 20](#20-production-access-review-and-break-glass-controls))
+- [ ] Break-glass procedure rehearsed and documented; break-glass use is logged, alerted, and reviewed after the incident (see [section 20](#20-production-access-review-and-break-glass-controls))
+- [ ] Pre-mainnet security readiness review signed off with no unresolved critical/high findings and named approvers accepting residual risks (see [section 21](#21-pre-mainnet-security-readiness-gate))
 
 ---
 
@@ -1581,6 +1586,89 @@ Cleanup jobs run in dry-run mode first and log every candidate for deletion; any
 
 ---
 
+## 20. Production Access Review and Break-Glass Controls
+
+Human access to production AWS accounts, databases, logs, and signing systems is limited, time-bounded, and auditable. The authoritative policy and procedures live in [`docs/production-access-review.md`](./production-access-review.md) and [`docs/break-glass.md`](./break-glass.md); this section summarizes the controls that the deployment process depends on.
+
+### 20.1 Time-Bounded Access Roles
+
+- **No standing human access.** Operators assume production roles through AWS IAM Identity Center (SSO) with a session duration of at most 8 hours; permanent IAM users with production permissions are not permitted.
+- **Strong authentication is mandatory.** Every production role requires MFA (hardware security key preferred) and is federated through the identity provider — long-lived access keys are not issued for human use.
+- **Least privilege.** Roles are scoped to a single function (deploy, database read, log read, signing) and to the specific resources that function needs. Wildcard `*` actions or resources on production roles fail the access review.
+- **Signing systems** (Stellar admin/issuer keys) are held in hardware wallets or an air-gapped machine and are never exported to a role session; signing is performed by a named custodian per [`docs/admin-multisig.md`](./admin-multisig.md).
+
+### 20.2 Periodic Access Review
+
+Access is reviewed on a fixed cadence and the review is recorded as evidence:
+
+| Review | Cadence | Owner | Evidence |
+|---|---|---|---|
+| Production role assignments and group membership | Quarterly (and on any personnel change) | Security lead | Signed review record listing every principal, role, and justification |
+| Break-glass role usage and alerts | Monthly | Operations lead | Log extract plus confirmation that each use was reviewed |
+| Signing key custodians and multisig signer set | Quarterly | Key custodians | Updated [`docs/admin-multisig.md`](./admin-multisig.md) sign-off |
+
+Access that cannot be justified during a review is revoked immediately. Review records are retained with the release evidence (see [section 19](#19-image-and-artifact-retention-policy)).
+
+### 20.3 Break-Glass Procedure
+
+Break-glass access exists only for emergencies (for example, a production outage that cannot be resolved through the normal deploy path). It is **not** a shortcut around the deployment gates in this guide.
+
+1. **Declare the incident** and notify the on-call channel before assuming the break-glass role.
+2. **Assume the break-glass role** — a dedicated, MFA-protected role with a short session (maximum 1 hour) that is separate from routine deploy roles.
+3. **Perform only the emergency action**, recording what was done and why in the incident record.
+4. **Drop the role** as soon as the emergency action is complete.
+5. **Alerting fires automatically** on break-glass role assumption; the alert must be acknowledged by a second operator.
+6. **Post-incident review** is completed within 5 business days: the actions taken, the audit log extract, and any follow-up controls are recorded and signed off.
+
+Break-glass use is logged to CloudTrail and to the application audit log (see [section 14](#14-audit-log-rotation-retention-and-integrity)). An unreviewed break-glass event is treated as an open security finding and blocks the next production release until it is closed.
+
+### 20.4 Verification
+
+```bash
+# Confirm no long-lived IAM users hold production permissions
+aws iam list-users --query 'Users[].UserName' --output text
+
+# Confirm the break-glass role requires MFA and has a short max session
+aws iam get-role --role-name vaccichain-prod-breakglass \
+  --query 'Role.{maxSession:MaxSessionDuration,arn:Arn}'
+
+# Review recent break-glass assumptions in CloudTrail
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRole \
+  --query 'Events[?contains(CloudTrailEvent, `vaccichain-prod-breakglass`)].{time:EventTime,user:Username}'
+```
+
+---
+
+## 21. Pre-Mainnet Security Readiness Gate
+
+Before the first mainnet deployment — and before any release that changes security-relevant controls — a **pre-mainnet security readiness review** must be completed and recorded in [`docs/security-readiness-review.md`](./security-readiness-review.md). The review consolidates contract, application, cloud, privacy, recovery, and incident-response evidence into a single production go/no-go decision.
+
+### 21.1 Required Evidence
+
+Every control below must have a linked evidence artifact (report, scan output, test result, or signed record) before the review can be marked **GO**:
+
+| Area | Required evidence |
+|---|---|
+| Contract | External audit report, all critical/high findings resolved, dependency scans clean, artifact hashes recorded (see [section 2](#2-contract-release-checklist-and-gono-go-gates)) |
+| Application | Test and coverage results, dependency scans, authentication and authorization review |
+| Cloud | Terraform scan results, IAM and access review records (see [section 20](#20-production-access-review-and-break-glass-controls)), network egress validation |
+| Privacy | Data-handling and retention review, audit log retention and integrity verification (see [section 14](#14-audit-log-rotation-retention-and-integrity)) |
+| Recovery | Backup/restore test, failover validation, rollback drill record (see [sections 12](#12-persistence-architecture) and [18](#18-canary--blue-green-deployment-and-rollback-drills)) |
+| Incident response | Break-glass procedure rehearsal, on-call and alerting validation, post-incident review process |
+
+### 21.2 Go/No-Go Decision and Approvals
+
+- The review **fails** if any critical or high finding is unresolved, or if any required evidence artifact is missing or not linked.
+- Residual risks must be explicitly accepted in writing by **named approvers** (security lead, engineering lead, and operations lead), each recording their name, role, and UTC timestamp.
+- The decision, approver sign-offs, and evidence links are recorded in [`docs/security-readiness-review.md`](./security-readiness-review.md) and referenced from the [Contract Release Checklist](./contract-release-checklist.md).
+
+### 21.3 Deployment Block
+
+**Deployment is blocked** when the readiness review is absent, incomplete, or marked **NO-GO**, or when any required evidence or approver sign-off is missing. The release workflow checks for a completed readiness review record before the production deploy job is allowed to run; a missing or failed record skips the deploy and fails the gate. Do not bypass the gate to ship a release — complete the review or roll back.
+
+---
+
 ## 13. Multisig Admin Configuration
 
 On-chain admin operations are protected by a multisignature policy. The authoritative record of the signer set, threshold, key custody, and approval procedures lives in [`docs/admin-multisig.md`](./admin-multisig.md) (issue #83).
@@ -1613,6 +1701,9 @@ If a signer key is lost or a custodian is unavailable, follow the recovery proce
 - [Staging Setup](./staging-setup.md) — Staging environment reference
 - [Staging Smoke Tests](./staging-setup.md#smoke-tests) — Release-level smoke-test gate that blocks production promotion
 - [Infra Security Exceptions](../infra/security-exceptions.md) — Documented scan exceptions
+- [Production Access Review](./production-access-review.md) — Time-bounded access roles and periodic review
+- [Break-Glass Procedure](./break-glass.md) — Emergency access, alerting, and post-incident review
+- [Security Readiness Review](./security-readiness-review.md) — Pre-mainnet go/no-go evidence and approvals
 - [Stellar Documentation](https://developers.stellar.org/)
 - [AWS ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [AWS Secrets Manager](https://docs.aws.amazon.com/secretsmanager/)

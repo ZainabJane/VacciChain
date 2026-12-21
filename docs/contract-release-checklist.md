@@ -177,17 +177,40 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 
 ---
 
-## 8. Mainnet Gate (MANDATORY)
+## 8. Pre-Mainnet Security Readiness Gate (MANDATORY)
 
-> **Mainnet release cannot proceed without recorded approval and the expected contract/network identifiers.**
+> **Mainnet release cannot proceed without a completed pre-mainnet security readiness review, recorded approval, and the expected contract/network identifiers.**
+> **Related:** Backlog item #220; dependencies #73, #186, #214, #130.
+
+This gate consolidates contract, application, cloud, privacy, recovery, and incident-response evidence into a single production **go/no-go** decision. Every required control below must have a linked evidence artifact; a missing link is treated as a missing control and blocks the release.
 
 **Go/No-Go criteria (all required):**
 - [ ] All gates 1–7 marked **GO** with sign-offs recorded.
+- [ ] **No unresolved critical or high severity findings** across contract, application, cloud, privacy, recovery, and incident-response reviews. Any residual critical/high finding is an automatic **NO-GO**.
+- [ ] Every required control below has a **linked evidence artifact** (audit report, scan output, runbook, test report, or ticket) recorded in the release record.
+- [ ] Residual risks are documented and **explicitly accepted by the named approvers** below (owner, description, mitigation, due date).
 - [ ] **Recorded approval** from the required approvers (see below) present in the release record.
 - [ ] **Expected contract ID** recorded and present in the release record.
 - [ ] **Expected network passphrase** recorded and present in the release record.
 - [ ] **Expected RPC URL** recorded and present in the release record.
 - [ ] `scripts/check-release-gates.sh` executed and returned success (exit code 0).
+
+**Required controls and evidence links**
+
+| Domain | Required control | Evidence link | Status |
+|---|---|---|---|
+| Contract | Independent audit sign-off; no open critical/high findings | | ☐ Verified |
+| Application | Dependency and static-analysis scans clean (no critical/high) | | ☐ Verified |
+| Cloud | Infrastructure/IAM review and least-privilege verification | | ☐ Verified |
+| Privacy | Data-handling and PII review; no sensitive data in logs or artifacts | | ☐ Verified |
+| Recovery | Backup, restore, and rollback procedure tested and documented | | ☐ Verified |
+| Incident response | On-call rota, escalation path, and runbooks confirmed | | ☐ Verified |
+
+**Residual risk acceptance**
+
+| Risk | Severity | Owner | Mitigation | Due date | Accepted by |
+|---|---|---|---|---|---|
+| | | | | | |
 
 **Approval records**
 
@@ -204,7 +227,14 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 
 ## Release-Gate Enforcement
 
-Mainnet deployment is **refused** unless approval records and the expected contract/network identifiers are present. This is enforced by:
+Mainnet deployment is **refused** unless the pre-mainnet readiness review is complete, approval records are present, and the expected contract/network identifiers are present. Deployment is **blocked** when:
+
+- any required control in Section 8 lacks a linked evidence artifact;
+- any critical or high severity finding remains unresolved;
+- any residual risk lacks acceptance by a named approver; or
+- any approval record or expected contract/network identifier is missing.
+
+This is enforced by:
 
 ```
 scripts/check-release-gates.sh

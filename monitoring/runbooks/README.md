@@ -81,6 +81,50 @@ Owners are responsible for keeping thresholds, severities, and these runbooks cu
 
 ---
 
+## BreakGlassAccess
+
+- **Meaning:** A human has activated emergency (break-glass) access to production AWS, databases, logs, or signing systems outside the normal time-bounded, approved access path.
+- **Severity:** critical
+- **Owner:** Security Team (`@security-oncall`)
+- **Activation:**
+  1. Confirm the incident or change requires production access that cannot wait for the normal approval flow.
+  2. Request the break-glass role through the approved identity provider flow; strong authentication (MFA / hardware key) is mandatory and cannot be bypassed.
+  3. State the incident/ticket reference and the reason in the access request. Access is granted for a short, fixed window (default 1 hour) and expires automatically.
+  4. Never share credentials or extend the window manually; re-request if more time is needed.
+- **Logging:**
+  1. Every activation, role assumption, and privileged action is written to the immutable audit log (CloudTrail / database audit logs / signing-system audit trail).
+  2. Confirm the activation event appears in the audit log before proceeding; if it does not, stop and escalate to `@security-oncall`.
+- **Alerting:**
+  1. Activation pages `@security-oncall` and posts to the `#security-alerts` channel automatically.
+  2. The on-call security engineer acknowledges the alert and records the incident reference in the alert thread.
+  3. If the activation is unexpected or unexplained, treat it as a potential compromise: revoke the session immediately and open a security incident.
+- **Deactivation:**
+  1. End the session and revoke the break-glass role as soon as the task is complete — do not wait for automatic expiry.
+  2. Rotate any credentials or signing keys that were accessed or used during the session.
+  3. Confirm in the audit log that the session is closed and no lingering sessions remain.
+- **Post-incident review:**
+  1. A post-incident review of every break-glass use is mandatory and must be completed within 5 business days.
+  2. The review records who activated access, why, what actions were taken, whether the access was justified, and any follow-up actions.
+  3. Findings are tracked to closure by the Security Team and reported in the periodic access review.
+
+## AccessReview
+
+- **Meaning:** Scheduled review of human access roles to production AWS, databases, logs, and signing systems to confirm roles remain time-bounded, least-privilege, and strongly authenticated.
+- **Severity:** warning
+- **Owner:** Security Team (`@security-oncall`)
+- **Procedure:**
+  1. Export the current list of production roles, their members, expiry/max session duration, and authentication requirements (MFA / hardware key).
+  2. Confirm every role is time-bounded (no standing permanent production access) and requires strong authentication.
+  3. For each member, confirm the access is still needed for their current responsibilities; remove or downgrade anything unjustified.
+  4. Review all break-glass activations since the last review and confirm each has a completed post-incident review.
+  5. Record the review outcome, approver, and date in the access review log; open tickets for any remediation and track them to closure.
+- **Remediation:**
+  1. Revoke stale or unjustified access immediately and notify the affected owner.
+  2. Convert any permanent production access into a time-bounded, approval-gated role.
+  3. Escalate repeated or unexplained break-glass use to the Security Team lead.
+
+---
+
 ## Testing Alerts
 
 All SLO alerts are validated with controlled failure injection in a non-production environment before being promoted. See the failure-injection test plan for the procedures used to trigger each alert and verify routing, severity, and runbook links.

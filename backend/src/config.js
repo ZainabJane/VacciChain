@@ -140,7 +140,35 @@ const schema = z.object({
 
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // Secure disposal / demo reset (#219)
+  // Explicit environment label. 'production' enables production-only guards;
+  // 'demo'/'staging'/'development'/'test' are treated as non-production.
+  APP_ENV: z.enum(['production', 'staging', 'demo', 'development', 'test']).default('development'),
+  // Opt-in flag enabling the demo reset / teardown procedure. Must never be
+  // enabled in production; reset mode fails closed when production is detected.
+  DEMO_RESET_MODE: z
+    .string()
+    .default('false')
+    .transform(v => ['true', '1', 'yes'].includes(String(v).trim().toLowerCase())),
+  // Fingerprints (e.g. sha256 hex) of production secrets that must never be
+  // reused by a demo reset. Comma-separated; optional.
+  PRODUCTION_KEY_FINGERPRINTS: z.string().default(''),
 }).superRefine((val, ctx) => {
+  if (val.DEMO_RESET_MODE && val.APP_ENV === 'production') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEMO_RESET_MODE'],
+      message: 'DEMO_RESET_MODE must not be enabled when APP_ENV=production',
+    });
+  }
+  if (val.DEMO_RESET_MODE && val.STELLAR_NETWORK === 'mainnet') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEMO_RESET_MODE'],
+      message: 'DEMO_RESET_MODE must not be enabled against STELLAR_NETWORK=mainnet',
+    });
+  }
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -253,6 +281,41 @@ function validateConfig(cfg) {
   }
   if (cfg.JWT_SECRET === cfg.ADMIN_SECRET_KEY || cfg.JWT_SECRET === cfg.SEP10_SERVER_KEY) {
     errors.push('JWT_SECRET must not reuse ADMIN_SECRET_KEY or SEP10_SERVER_KEY.');
+  }
+
+  // --- Demo reset / production isolation (#219) ---
+  const isProduction =
+    cfg.APP_ENV === 'production' || cfg.STELLAR_NETWORK === 'mainnet';
+  if (cfg.DEMO_RESET_MODE && isProduction) {
+    errors.push(
+      'DEMO_RESET_MODE cannot be enabled in a production context ' +
+        `(APP_ENV="${cfg.APP_ENV}", STELLAR_NETWORK="${cfg.STELLAR_NETWORK}").`
+    );
+  }
+  if (cfg.DEMO_RESET_MODE) {
+    const fingerprints = String(cfg.PRODUCTION_KEY_FINGERPRINTS || '')
+      .split(',')
+      .map(f => f.trim().toLowerCase())
+      .filter(Boolean);
+    if (fingerprints.length > 0) {
+      const crypto = require('crypto');
+      const secrets = {
+        ADMIN_SECRET_KEY: cfg.ADMIN_SECRET_KEY,
+        SEP10_SERVER_KEY: cfg.SEP10_SERVER_KEY,
+        JWT_SECRET: cfg.JWT_SECRET,
+        AUDIT_LOG_INTEGRITY_KEY: cfg.AUDIT_LOG_INTEGRITY_KEY,
+      };
+      for (const [name, value] of Object.entries(secrets)) {
+        if (!value) continue;
+        const digest = crypto.createHash('sha256').update(String(value)).digest('hex');
+        if (fingerprints.includes(digest)) {
+          errors.push(
+            `${name} matches a configured PRODUCTION_KEY_FINGERPRINTS entry; ` +
+              'production keys must never be reused in a demo reset.'
+          );
+        }
+      }
+    }
   }
 
   // --- Numeric limit ranges ---
@@ -450,7 +513,29 @@ function resolveClientIp(req, trustProxy = config.TRUST_PROXY) {
   return peer;
 }
 
+/**
+ * Whether the current configuration represents a production context.
+ * Fails closed: anything ambiguous is treated as production.
+ */
+function isProductionContext(cfg = config) {
+  if (!cfg) return true;
+  if (cfg.APP_ENV === 'production') return true;
+  if (cfg.STELLAR_NETWORK === 'mainnet') return true;
+  return false;
+}
+
+/**
+ * Whether the safe demo reset mode is active. Always false in production.
+ */
+function isDemoResetMode(cfg = config) {
+  if (!cfg) return false;
+  if (isProductionContext(cfg)) return false;
+  return cfg.DEMO_RESET_MODE === true;
+}
+
 module.exports = config;
 module.exports.validateEnv = validateEnv;
 module.exports.resolveClientIp = resolveClientIp;
 module.exports.isTrustedProxy = isTrustedProxy;
+module.exports.isProductionContext = isProductionContext;
+module.exports.isDemoResetMode = isDemoResetMode;

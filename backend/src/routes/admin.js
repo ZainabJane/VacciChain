@@ -20,6 +20,16 @@ const { getIndexerStatus, pauseIndexer, resumeIndexer, reconcileRange } = requir
 const validate = require('../middleware/validate');
 const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSchema, purgeRetentionSchema } = require('./schemas/admin.schemas');
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
+const {
+  activateBreakGlass,
+  deactivateBreakGlass,
+  listBreakGlass,
+  recordAccessReview,
+  listAccessReviews,
+  listAccessRoles,
+  grantAccessRole,
+  revokeAccessRole,
+} = require('../accessControl');
 
 const router = express.Router();
 
@@ -622,6 +632,218 @@ router.post('/retention/purge', adminAuthMiddleware, adminOnly, validate(purgeRe
       meta: { error: err.message },
     });
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Production access review & break-glass controls ───────────────────────────
+
+/**
+ * GET /admin/access/roles
+ * Lists time-bounded production access roles and their review status.
+ */
+router.get('/access/roles', adminAuthMiddleware, adminOnly, (_req, res) => {
+  res.json({ roles: listAccessRoles() });
+});
+
+/**
+ * POST /admin/access/roles
+ * Body: { principal: string, role: string, scope: string[], expires_at: string, justification: string }
+ *
+ * Grants a time-bounded production access role. Strong authentication is
+ * enforced by the admin auth middleware; the grant is audited.
+ */
+router.post('/access/roles', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { principal, role, scope, expires_at: expiresAt, justification } = req.body || {};
+  try {
+    const grant = grantAccessRole({
+      principal,
+      role,
+      scope,
+      expiresAt,
+      justification,
+      grantedBy: req.user.wallet,
+    });
+    audit({
+      actor: req.user.wallet,
+      action: 'access.role.grant',
+      target: principal,
+      result: 'success',
+      meta: { role, scope: grant.scope, expires_at: grant.expires_at, justification },
+    });
+    res.status(201).json(grant);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'access.role.grant',
+      target: principal,
+      result: 'failure',
+      meta: { role, error: err.message },
+    });
+    res.status(400).json({ error: err.message });
+  }
+});
+
+/**
+ * DELETE /admin/access/roles/:id
+ * Revokes a time-bounded access role before its natural expiry.
+ */
+router.delete('/access/roles/:id', adminAuthMiddleware, adminOnly, (req, res) => {
+  const id = req.params.id;
+  try {
+    const revoked = revokeAccessRole(id, req.user.wallet);
+    audit({
+      actor: req.user.wallet,
+      action: 'access.role.revoke',
+      target: id,
+      result: 'success',
+      meta: { principal: revoked.principal, role: revoked.role },
+    });
+    res.json({ revoked: true, id });
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'access.role.revoke',
+      target: id,
+      result: 'failure',
+      meta: { error: err.message },
+    });
+    res.status(err.message.includes('not found') ? 404 : 400).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /admin/access/reviews
+ * Body: { period: string, reviewer: string, scope: string[], findings: string, decisions: object[] }
+ *
+ * Records a periodic access review. Reviews are immutable audit records.
+ */
+router.post('/access/reviews', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { period, reviewer, scope, findings, decisions } = req.body || {};
+  try {
+    const review = recordAccessReview({
+      period,
+      reviewer: reviewer || req.user.wallet,
+      scope,
+      findings,
+      decisions,
+      recordedBy: req.user.wallet,
+    });
+    audit({
+      actor: req.user.wallet,
+      action: 'access.review.record',
+      target: review.id,
+      result: 'success',
+      meta: { period: review.period, reviewer: review.reviewer, scope: review.scope },
+    });
+    res.status(201).json(review);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'access.review.record',
+      result: 'failure',
+      meta: { error: err.message },
+    });
+    res.status(400).json({ error: err.message });
+  }
+});
+
+/**
+ * GET /admin/access/reviews
+ * Lists recorded access reviews, optionally filtered by period.
+ */
+router.get('/access/reviews', adminAuthMiddleware, adminOnly, (req, res) => {
+  res.json({ reviews: listAccessReviews({ period: req.query.period }) });
+});
+
+/**
+ * GET /admin/access/break-glass
+ * Lists break-glass activations, including pending post-incident reviews.
+ */
+router.get('/access/break-glass', adminAuthMiddleware, adminOnly, (req, res) => {
+  res.json({ activations: listBreakGlass({ status: req.query.status }) });
+});
+
+/**
+ * POST /admin/access/break-glass
+ * Body: { scope: string[], justification: string, incident_id: string, expires_at: string }
+ *
+ * Activates emergency production access. The activation is logged to the
+ * tamper-evident audit log with actor, justification, scope and expiry, and
+ * an alert is emitted for security review.
+ */
+router.post('/access/break-glass', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { scope, justification, incident_id: incidentId, expires_at: expiresAt } = req.body || {};
+  try {
+    const activation = activateBreakGlass({
+      actor: req.user.wallet,
+      scope,
+      justification,
+      incidentId,
+      expiresAt,
+    });
+    audit({
+      actor: req.user.wallet,
+      action: 'access.break_glass.activate',
+      target: activation.id,
+      result: 'success',
+      meta: {
+        scope: activation.scope,
+        justification: activation.justification,
+        incident_id: activation.incident_id,
+        expires_at: activation.expires_at,
+        alert: true,
+      },
+    });
+    res.status(201).json(activation);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'access.break_glass.activate',
+      result: 'failure',
+      meta: { justification, scope, error: err.message },
+    });
+    res.status(400).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /admin/access/break-glass/:id/deactivate
+ * Body: { post_incident_review: { reviewer: string, summary: string, actions: string[] } }
+ *
+ * Ends a break-glass session. A post-incident review is required so that
+ * emergency access is always reviewed after the incident.
+ */
+router.post('/access/break-glass/:id/deactivate', adminAuthMiddleware, adminOnly, (req, res) => {
+  const id = req.params.id;
+  const review = req.body?.post_incident_review;
+  try {
+    const deactivated = deactivateBreakGlass(id, {
+      deactivatedBy: req.user.wallet,
+      postIncidentReview: review,
+    });
+    audit({
+      actor: req.user.wallet,
+      action: 'access.break_glass.deactivate',
+      target: id,
+      result: 'success',
+      meta: {
+        scope: deactivated.scope,
+        justification: deactivated.justification,
+        incident_id: deactivated.incident_id,
+        expires_at: deactivated.expires_at,
+        post_incident_review: deactivated.post_incident_review,
+      },
+    });
+    res.json(deactivated);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'access.break_glass.deactivate',
+      target: id,
+      result: 'failure',
+      meta: { error: err.message },
+    });
+    res.status(err.message.includes('not found') ? 404 : 400).json({ error: err.message });
   }
 });
 
