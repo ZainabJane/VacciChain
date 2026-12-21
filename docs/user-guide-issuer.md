@@ -31,10 +31,12 @@ As an authorized healthcare provider, you can issue **soulbound vaccination NFTs
 
 ### Key Concepts
 
-- **Soulbound Tokens** — Records cannot be transferred; they stay with the patient
-- **Immutable Records** — Once issued, records cannot be modified (only revoked)
-- **On-Chain Verification** — Anyone can verify records instantly on the blockchain
-- **Audit Trail** — All issuances are logged for compliance
+- **Soulbound Tokens** — Records are designed to be non-transferable; they stay with the patient wallet
+- **Append-Only Records** — Once issued, a record's core fields cannot be edited. The only supported change is revocation, which marks the record as revoked without deleting it
+- **On-Chain Verification** — Anyone can look up a record on the Stellar blockchain and see its status (active or revoked). This confirms that a record exists and who issued it; it does not confirm that the underlying medical information is accurate
+- **Audit Trail** — Issuance and revocation events are recorded on-chain with the issuer address and timestamp. This is a technical record of actions taken, not a compliance certification
+
+> **Important:** VacciChain does not validate the medical truthfulness of issuer-supplied data (vaccine name, date administered, patient wallet address). Accuracy is the responsibility of the issuing provider. See [Compliance and Regulations](#compliance-and-regulations).
 
 ---
 
@@ -75,7 +77,7 @@ Before you can issue records, your issuer application moves through a defined se
 
 ### Onboarding Audit Trail
 
-Every state transition is recorded with audit metadata so there is a clear, tamper-evident history:
+Every state transition is recorded with audit metadata so there is a clear, tamper-evident history of the application process:
 
 - **Actor** — The wallet address of the administrator who performed the transition
 - **Timestamp** — When the transition occurred
@@ -221,6 +223,7 @@ You may need to revoke a record if:
 - The record will be marked as "Revoked"
 - It will no longer appear in patient verification
 - The blockchain will show the revocation
+- **The record is not deleted.** The original issuance data remains permanently and publicly visible on-chain; revocation only adds a revoked status
 - You cannot restore a revoked record (must re-issue)
 
 ### Revocation Audit Trail
@@ -258,6 +261,8 @@ All revocations are logged with:
 - ✅ **Maintain audit logs** — Keep records of all issuances
 - ✅ **Protect patient privacy** — Only share necessary information
 - ✅ **Report issues** — Notify administrators of suspicious activity
+
+> **Note:** As an issuer, you are the data controller for the information you submit. You are responsible for obtaining any required patient consent and for meeting your legal and regulatory obligations. VacciChain provides a technical platform only and does not provide compliance certification.
 
 ---
 
@@ -334,7 +339,7 @@ All revocations are logged with:
 ## Frequently Asked Questions
 
 **Q: Can I modify a record after issuing?**  
-A: No. Records are immutable on the blockchain. You must revoke and re-issue if changes are needed.
+A: No. Records are append-only on the blockchain. You must revoke and re-issue if changes are needed. Revoking does not delete the original record.
 
 **Q: How long does it take to issue a record?**  
 A: Usually 5-10 seconds. The blockchain confirms the transaction automatically.
@@ -352,7 +357,7 @@ A: Currently, records are issued one at a time. Contact your administrator about
 A: Use the public verification endpoint or ask the patient to share their verification link.
 
 **Q: What happens if I revoke a record?**  
-A: The record is marked as revoked on the blockchain. It will no longer appear in patient verification.
+A: The record is marked as revoked on the blockchain. It will no longer appear in patient verification. The original record data remains permanently and publicly visible on-chain.
 
 **Q: Can I see records issued by other providers?**  
 A: No. You can only see records you've issued. This protects patient privacy.
@@ -367,16 +372,19 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 
 ## Compliance and Regulations
 
+> **Disclaimer:** This section describes how the system behaves technically. It is not legal advice, and VacciChain does not provide compliance certification or guarantee that use of the platform satisfies any particular law or regulation. Consult qualified legal and compliance advisors for your jurisdiction.
+
 ### Data Protection
 
-- VacciChain complies with HIPAA and GDPR requirements
-- Patient data is encrypted and only accessible to the patient
-- Audit logs are maintained for compliance
+- VacciChain is a technical platform; it does not certify compliance with HIPAA, GDPR, or any other regulation
+- Records are stored on a public blockchain. Patient wallet addresses, vaccine names, dates, and issuer addresses are publicly visible and cannot be deleted
+- Do not submit data you are not permitted to disclose publicly
+- As an issuer, you are the data controller for the data you submit and are responsible for obtaining patient consent and meeting applicable legal obligations
 
 ### Record Retention
 
-- Records are permanent on the blockchain
-- You cannot delete records (only revoke)
+- Records are permanent and public on the blockchain
+- You cannot delete records (only revoke); revocation marks a record as revoked but leaves the original data on-chain
 - Maintain local backups for your records
 
 ### Reporting
@@ -393,6 +401,7 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 - **Discord**: [Join our community](https://discord.gg/vaccichain)
 - **GitHub Issues**: [Report a bug](https://github.com/dev-fatima-24/VacciChain/issues)
 - **Administrator**: Contact your VacciChain administrator for authorization issues
+- **Legal/Compliance**: Questions about regulatory obligations should be directed to your organization's legal or compliance team; VacciChain does not provide compliance certification
 
 ---
 

@@ -67,7 +67,7 @@ The wallet address must be a valid Stellar public key: starts with `G`, 56 chara
 
 ### Verification states
 
-A verification result is **not** a simple boolean. The API distinguishes four states, and integrators must handle each one explicitly:
+A verification result is **not** a simple boolean. The API distinguishes four states, and integrators must handle each one explicitly. A `valid` result means the record was issued by an authorized issuer and has not been revoked on-chain; it does **not** independently prove the medical accuracy of the underlying record or that the holder is the person presenting it.
 
 | State | Meaning | `vaccinated` | `status` field |
 |-------|---------|--------------|----------------|
@@ -382,11 +382,20 @@ Integrators must not assume that the absence of a field in the API response mean
 
 ## 6. Security Notes
 
-- Vaccination records are **soulbound on-chain** — they cannot be transferred or forged at the contract level. A `status: "valid"` response is cryptographically guaranteed.
+- Vaccination records are **soulbound on-chain** — they cannot be transferred at the contract level, and issuance is restricted to authorized issuers. A `status: "valid"` response confirms that a record exists on-chain, was issued by an authorized issuer, and has not been revoked. It does not prove the medical truth of the record, and it is not a certification or regulatory approval of the holder's health status.
 - **Results are not medical determinations.** VacciChain reports what is recorded on-chain. It does not assess immunity, medical fitness, or suitability for any purpose. Your organization is responsible for how a result is interpreted and used.
+- **No certification or compliance claim.** Use of VacciChain or a `valid` verification result does not constitute certification, accreditation, or evidence of regulatory compliance (for example with health-data, privacy, or employment law). Integrators remain solely responsible for their own legal and compliance obligations, including any requirement to obtain independent verification or advice.
 - **Never collapse a failure into a positive result.** An RPC error, timeout, `503`, or `status: "unavailable"` means the status is unknown. Treat it as unverified and retry; do not display it as valid.
 - Always verify the wallet address belongs to the person presenting it through your own identity verification process. VacciChain confirms the record exists on-chain; it does not confirm identity.
 - Public-chain data is **not private**: on-chain records are readable by anyone. The API omits prohibited fields, but do not treat on-chain data as confidential.
 - JWTs are scoped by role (`patient` or `issuer`) and expire after 1 hour.
 - SEP-10 nonces are single-use. A replayed challenge will be rejected with `401`.
 - Verifier API keys are stored only as salted hashes; treat the plaintext key like a password and never commit it to source control.
+
+---
+
+## 7. Legal and Compliance Disclaimer
+
+This guide describes the technical behavior of the VacciChain API only. It is not legal advice. Nothing in this document or in an API response should be read as a representation that VacciChain, its operators, or its integrators are certified, accredited, or compliant with any law, regulation, or standard.
+
+Integrators are responsible for determining which legal, privacy, and regulatory requirements apply to their use case and for meeting them independently. Where a regulatory or contractual obligation requires verified medical information, do not rely on a VacciChain verification result alone.

@@ -1,9 +1,14 @@
 # Mainnet Contract Verification Package
 
-This document is the canonical verification package for the mainnet deployment of the contract. It provides operators and integrators with everything needed to independently audit the deployed contract: the source commit, reproducible WASM artifact hash, audit report, deployment transaction, and verified contract ID.
+This document is the canonical verification package for the mainnet deployment of the contract. It provides operators and integrators with everything needed to independently audit the deployed contract: the source commit, reproducible WASM artifact hash, audit report, deployment transaction, and contract ID.
 
 > **Backlog item:** #100 — Publish a mainnet contract verification package
 > **Dependencies:** #73 (reproducible build), #93 (audit report), #94 (mainnet deployment)
+
+> **⚠️ DRAFT — PLACEHOLDER VALUES.** Every value in this document that appears as a run of zeros (contract ID, WASM hash, source commit, transaction hash, ledger, artifact hashes) or as a generic name/date (e.g. "Example Security Firm", "2025-01-01", "1.XX.X") is a **placeholder**. This document must not be published, cited, or treated as evidence of a verified deployment until every placeholder has been replaced with the real values from the release and the reviewer checklist in Section 6 has been completed by an independent reviewer. Until then, the deployment described here is **unverified**.
+
+> **Scope disclaimer.** This verification package demonstrates **artifact integrity and audit coverage only** — that the deployed WASM matches the pinned source commit and that an audit report exists for that commit and hash. It does **not** constitute regulatory compliance, certification, legal approval, or any form of endorsement by a regulator or standards body. It also does **not** guarantee that record data supplied by issuers or other third parties is truthful, complete, or lawful; the contract verifies integrity of records it stores, not the accuracy of the underlying facts. Any compliance or legal claims must be reviewed separately by qualified legal/compliance stakeholders with supporting evidence.
+=======
 
 ---
 
@@ -24,13 +29,15 @@ This document is the canonical verification package for the mainnet deployment o
 | Audit date | 2025-01-01 |
 | Build toolchain | `rustc 1.XX.X`, `soroban-sdk X.X.X`, `stellar-cli X.X.X` |
 
-> **Note to maintainers:** Replace every placeholder value above with the real values from the release. The values in this table are the single source of truth referenced by all verification steps below.
+> **Note to maintainers:** Replace every placeholder value above with the real values from the release before publication. The values in this table are the single source of truth referenced by all verification steps below. Do not remove the DRAFT banner at the top of this document until all placeholders are replaced and the independent reviewer sign-off in Section 6 is complete.
+=======
 
 ---
 
 ## 2. Artifacts
 
-The release package contains the following artifacts. Each must be downloadable and hash-verifiable.
+The release package contains the following artifacts. Each must be downloadable and hash-verifiable. All SHA-256 values below are placeholders until replaced with the real release values.
+=======
 
 | Artifact | Location | SHA-256 |
 | --- | --- | --- |
@@ -127,14 +134,16 @@ Follow these steps in order. Each step has an expected result; if any step fails
 4. **Fetch on-chain code.** Follow Section 4.1. The fetched WASM hash must match the Release Summary.
 5. **Inspect the deployment transaction.** Follow Section 4.2. Confirm status, code hash, contract ID, and ledger.
 6. **Confirm the contract ID.** Follow Section 4.3. The derived contract ID must match the Release Summary.
-7. **Review the audit report.** Open the audit report and confirm it covers the pinned source commit and the audited WASM hash. Confirm there are no unresolved critical or high findings.
-8. **Record your result.** Complete the reviewer checklist in Section 6 and attach it to the release.
+7. **Review the audit report.** Open the audit report and confirm it covers the pinned source commit and the audited WASM hash. Confirm there are no unresolved critical or high findings. Note that an audit report is a point-in-time technical assessment; it is not a certification or a statement of regulatory compliance.
+8. **Record your result.** Complete the reviewer checklist in Section 6 and attach it to the release. Completing this checklist confirms artifact integrity and audit coverage only; it is not legal or compliance approval.
+=======
 
 ---
 
 ## 6. Independent Reviewer Checklist
 
-This checklist must be completed by a reviewer **independent of the deployer**. The reviewer must not have authored the deployment or the release artifacts.
+This checklist must be completed by a reviewer **independent of the deployer**. The reviewer must not have authored the deployment or the release artifacts. Completing this checklist confirms artifact integrity and audit coverage only; it does not constitute legal, regulatory, or compliance approval, and it does not verify the truthfulness of issuer-supplied record data.
+=======
 
 | # | Check | Expected | Result |
 | --- | --- | --- | --- |
@@ -163,19 +172,24 @@ This checklist must be completed by a reviewer **independent of the deployer**. 
 
 ## 7. Discrepancy Reporting
 
-If any verification step fails or any hash does not match, do **not** use the contract. Report the discrepancy by opening an issue in the source repository with the label `release` and include:
+If any verification step fails or any hash does not match, do **not** rely on this document as evidence of a verified deployment. Report the discrepancy by opening an issue in the source repository with the label `release` and include:
 
 - The step number that failed.
 - The expected and observed values.
 - Your environment (OS, toolchain versions, container image digest).
+
+Discrepancies in legal, regulatory, or compliance claims (for example, a statement implying certification without supporting evidence) should be reported to the maintainers for review by qualified legal/compliance stakeholders; this document is not a substitute for that review.
+=======
 
 ---
 
 ## 8. References
 
 - Backlog item #100 — Publish a mainnet contract verification package
+- Backlog item #153 — Clarify regulatory and product claims in public documentation
 - Dependency #73 — Reproducible build pipeline
 - Dependency #93 — Security audit report
 - Dependency #94 — Mainnet deployment
+=======
 - Stellar CLI documentation: `https://developers.stellar.org/docs/tools/developer-tools/cli`
 - Soroban reproducible builds: `https://github.com/stellar/rs-soroban-env`

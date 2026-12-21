@@ -189,13 +189,115 @@ GET /v1/verify/:wallet
 - Batch requests capped at `50` wallets and `1 MiB` response size
 - Prevents unbounded histories from exhausting memory, CPU, or bandwidth
 
-### Not a Medical Determination
+### Not a Medical Determination or Compliance Certification
 - Responses describe on-chain record state only; they are **not** a medical
   determination, diagnosis, or proof of immunity
+- `status: "valid"` / `verified: true` means only that the contract holds at
+  least one non-revoked record for the wallet that was issued by an authorized
+  issuer. It does **not** prove that the underlying vaccination occurred, that
+  the record is medically accurate, or that the holder meets any legal,
+  regulatory, or travel requirement
+- This endpoint is not a certification, accreditation, or compliance mechanism,
+  and its output must not be presented as evidence of regulatory compliance
 - `status: "absent"` or `status: "unavailable"` MUST NOT be interpreted as
   evidence that a person is unvaccinated
-- Consumers must present `unavailable` as "could not be determined" rather than
-  as a negative result
+- `status: "unavailable"` means the state is **unknown**; consumers must present
+  it as "could not be determined" rather than as a negative result
+- Integrators are responsible for handling `unavailable` and error states in
+  their own UI and business logic, and remain solely responsible for their own
+  legal, regulatory, and contractual obligations when relying on this endpoint
+======
+
+<<<<<<< SEARCH
+### Public Access
+- Endpoint is intentionally public (no authentication)
+- Wallet addresses are public information on Stellar blockchain
+- Vaccination status is derived from public blockchain data
+- No sensitive information is exposed
+
+### Rate Limiting
+- Prevents abuse and DDoS attacks
+- Per-IP rate limiting (60 requests/minute)
+- Configurable via `RATE_LIMIT_VERIFY` environment variable
+- Returns 429 with `Retry-After` header
+
+### Caching
+- Reduces RPC load on blockchain
+- 60-second cache TTL balances freshness and performance
+- Cache is in-memory (suitable for single-instance deployments)
+- For multi-instance deployments, consider Redis cache
+=======
+### Public Access
+- Endpoint is intentionally public (no authentication)
+- Wallet addresses and the vaccination records associated with them are public
+  on-chain data on Stellar; anyone can read them directly from the ledger
+- Because this data is already public, the endpoint does not expose sensitive
+  information beyond what the blockchain itself reveals
+- The endpoint is **not** an authentication mechanism: a successful response
+  does not authenticate the caller or the wallet holder, and it must not be
+  used to grant access to protected resources
+- The endpoint is **not** a compliance or certification mechanism; see
+  "Not a Medical Determination or Compliance Certification" above
+
+### Rate Limiting
+- Prevents abuse and DDoS attacks
+- Per-IP rate limiting (60 requests/minute)
+- Configurable via `RATE_LIMIT_VERIFY` environment variable
+- Returns 429 with `Retry-After` header
+- Rate-limit counters are held **per instance** in memory; with multiple
+  instances behind a load balancer, the effective limit is per instance, not
+  global
+
+### Caching
+- Reduces RPC load on blockchain
+- 60-second cache TTL balances freshness and performance
+- Cache is in-memory and **per instance** (suitable for single-instance
+  deployments); different instances may briefly serve different results
+- For multi-instance deployments, consider a shared Redis cache
+======
+
+<<<<<<< SEARCH
+✅ **Results cannot be read as a medical determination**
+- Documentation states results are informational only
+- `absent` and `unavailable` are explicitly not evidence of being unvaccinated
+=======
+✅ **Results cannot be read as a medical determination or compliance certification**
+- Documentation states results are informational only and reflect on-chain
+  issuance/revocation status from an authorized issuer
+- `valid` / `verified: true` is explicitly not proof of medical truth or
+  regulatory compliance
+- `absent` and `unavailable` are explicitly not evidence of being unvaccinated,
+  and `unavailable` means the state is unknown
+- Integrators are told they must handle `unavailable`/error states and remain
+  responsible for their own legal obligations
+======
+
+<<<<<<< SEARCH
+1. **Redis Cache:** For multi-instance deployments
+2. **Configurable Cache TTL:** Make 60-second TTL configurable
+3. **Metrics Export:** Prometheus metrics for monitoring
+4. **Batch Verification:** Support checking multiple wallets in one request (bounded to `50` wallets per request)
+5. **Webhook Notifications:** Notify when vaccination status changes
+6. **Configurable Limits:** Make page size, scan limit, and body size caps configurable via env vars
+=======
+1. **Redis Cache:** For multi-instance deployments (also enables shared rate-limit counters)
+2. **Configurable Cache TTL:** Make 60-second TTL configurable
+3. **Metrics Export:** Prometheus metrics for monitoring
+4. **Batch Verification:** Support checking multiple wallets in one request (bounded to `50` wallets per request)
+5. **Webhook Notifications:** Notify when vaccination status changes
+6. **Configurable Limits:** Make page size, scan limit, and body size caps configurable via env vars
+
+## Disclaimer
+
+This endpoint reports on-chain record state as written by authorized issuers.
+It does not verify the medical accuracy of those records, does not certify
+identity, and does not establish compliance with any law, regulation, or
+standard. Integrators must handle `unavailable` and error responses explicitly,
+must not present them as negative results, and remain solely responsible for
+their own legal and regulatory obligations. Any public-facing claims about
+tamper-resistance, privacy, or compliance must be reviewed against implemented
+behavior and approved by qualified legal/compliance stakeholders before
+publication.
 
 ## Usage Examples
 

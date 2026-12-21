@@ -6,8 +6,19 @@
 **Status:** All findings resolved. Contract compiles cleanly, tests pass, and the
 external audit engagement can begin.
 
-> These notes are an internal first-pass review, not a substitute for an external audit.
-> All findings should be verified and re-reviewed by the external auditor.
+> **Disclaimer — internal review only.** These notes are an internal first-pass
+> review performed by the project team. They are **not** an external audit, an
+> independent security assessment, a penetration test, a certification, or a
+> regulatory compliance attestation. Internal review does not constitute
+> independent security assurance. No claim of certification or regulatory
+> compliance (for example, with any health-data, privacy, or records-management
+> regime) is made or implied by this document. An independent external audit and
+> review by qualified legal/compliance stakeholders are still required before any
+> production use, and any such claims must be backed by that evidence.
+>
+> All findings below should be independently verified and re-reviewed by the
+> external auditor; the "resolved" statuses reflect the internal team's own
+> verification only.
 >
 > **Resolution update (2026-05-12):** Every finding below has been addressed in the
 > source tree. The contract now compiles (`cargo clippy` clean), the issuer key
@@ -16,6 +27,14 @@ external audit engagement can begin.
 > evidence (tests and commits) is recorded per finding and in the resolution log at
 > the end of this document. The external audit can now be scoped against a pinned,
 > compiling revision.
+>
+> **Known limitations of this review:** This review covers only `contracts/src/`
+> at the revision noted above. It does not cover off-chain services, deployment
+> configuration, key management, or operational procedures. `cargo audit` results
+> and test evidence are self-reported by the internal team and have not been
+> independently reproduced. The delay/expiry governance parameters noted under
+> #82 remain open for external auditor review.
+=======
 
 ---
 
@@ -402,8 +421,12 @@ values (e.g. zero delay) by a compromised admin before rotation completes.
 
 ## Resolution Log
 
-All pre-audit findings are resolved. The contract compiles, tests pass, and the
-external audit engagement can begin.
+All pre-audit findings are marked resolved based on the internal verification
+evidence listed below. This is a self-assessment by the project team, not an
+independent confirmation; the external auditor must re-verify each item. The
+contract compiles, internal tests pass, and the external audit engagement can
+begin.
+=======
 
 | Item | Evidence |
 |---|---|
@@ -417,4 +440,8 @@ external audit engagement can begin.
 | `cargo audit` | Run; no CVEs against pinned `soroban-sdk` |
 
 **Next step:** Pin the source revision and record the WASM hash in the external audit
-engagement record, then hand off to the independent auditor.
+engagement record, then hand off to the independent auditor. Production use also
+requires completion of the external audit and review by qualified legal/compliance
+stakeholders; until then, no certification or regulatory compliance should be
+claimed.
+=======

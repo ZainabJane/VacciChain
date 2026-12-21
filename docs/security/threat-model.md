@@ -1,9 +1,11 @@
 # VacciChain Threat Model
 
-**Version:** 1.0  
+**Version:** 1.3  
 **Date:** 2026-04-28  
 **Status:** Active — must be reviewed and updated before mainnet launch  
 **Scope:** Soroban smart contract, Node.js backend API, React frontend, Python analytics service
+
+> **Claims and limitations notice (issue #153).** This document describes the *intended* security properties of VacciChain and the known gaps against them. It is an internal engineering artifact. Nothing in this document or in the product documentation should be read as a guarantee of tamper-proofness, immutability, anonymity, or privacy, and VacciChain makes **no claim of certification, regulatory compliance, or completed independent audit**. Where a control is described as "enforced", it means the control exists in the current code and is covered by the referenced tests — not that it has been independently verified. Residual risks in §5 remain open until the corresponding checklist items in §6 are evidenced. Any public-facing claim about security, privacy, or compliance must be traceable to a specific control and test in this document and reviewed by qualified legal/compliance stakeholders before publication.
 
 ---
 
@@ -73,7 +75,7 @@
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. The backend is a convenience layer — it can be compromised without forging on-chain records, but it can mint fraudulent records if `ISSUER_SECRET_KEY` is leaked.
+Key boundary: **on-chain vs. off-chain**. The contract is the authoritative record of what was written on-chain. The backend is a convenience layer — it can be compromised without altering already-written on-chain records, but it can mint fraudulent records if `ISSUER_SECRET_KEY` is leaked, and a compromised admin key can upgrade the contract to arbitrary logic (see C-T2, OR-4, OR-11). "On-chain" therefore means *resistant to off-chain tampering*, not tamper-proof: on-chain state is only as trustworthy as the admin and issuer keys that control it.
 
 ---
 
@@ -85,14 +87,14 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 |---|---|---|---|---|
 | C-S1 | Spoofing | Attacker impersonates an authorized issuer to call `mint_vaccination` | `issuer.require_auth()` in `mint.rs`; issuer must sign the invocation with their private key | Low — requires key compromise |
 | C-S2 | Spoofing | Attacker impersonates admin to call `add_issuer` or `upgrade` | `admin.require_auth()` on every admin function | Low — requires admin key compromise |
-| C-T1 | Tampering | Attacker modifies a vaccination record after minting | Records stored in persistent contract storage; no update path exists — only `revoke_vaccination` (marks revoked, never deletes) | None |
-| C-T2 | Tampering | Malicious contract upgrade replaces all logic | `upgrade()` requires admin auth + emits `upgraded` event; two-step admin transfer limits key handoff risk | Medium — admin key compromise enables this |
+| C-T1 | Tampering | Attacker modifies a vaccination record after minting | Records stored in persistent contract storage; no update path exists — only `revoke_vaccination` (marks revoked, never deletes) | Low — no mutation path exists in current code, but a malicious upgrade (C-T2) could add one; see OR-11 |
+| C-T2 | Tampering | Malicious contract upgrade replaces all logic | `upgrade()` requires admin auth + emits `upgraded` event; two-step admin transfer limits key handoff risk | Medium — admin key compromise enables this; no independent audit of the upgrade path yet (OR-10) |
 | C-T3 | Tampering | Revocation scope ambiguity — verifiers disagree on whether revocation affects a single record, the whole wallet, or the issuer's permission | Revocation is defined as **record-scoped and irreversible**: `revoke_vaccination` marks exactly one record revoked (never deletes, never cascades to other records or to the wallet), emits `VaccinationRevoked` with the record id, and `verify_vaccination` returns per-record status. Issuer permission is revoked only via the separate `remove_issuer` path. Contract and API specs must state this scope explicitly | Medium — until specs are formalized, integrators may over-interpret revocation |
 | C-T4 | Tampering | Duplicate-record detection bypassed via formatting variants (case, whitespace, unicode normalization, vaccine-name aliases) or concurrent mint calls | Duplicate key definition (patient wallet + normalized vaccine code + dose number) must be documented and normalized identically in API and contract; contract-level uniqueness check is authoritative and atomic within a single invocation | Medium — normalization rules not yet formalized across layers |
 | C-T5 | Tampering | Invalid issuer lifecycle transition (e.g., re-adding a removed issuer, handoff to a non-admin) leaves stale or escalated permissions | Issuer state machine (active → removed → re-added) and admin handoff transitions must be explicitly enumerated; disallowed transitions revert; repeated operations have defined idempotent-or-error semantics and emit events | Medium — state machine tests pending |
 | C-R1 | Repudiation | Issuer denies minting a record | All mint/revoke/issuer-add/admin actions emit on-chain events (`VaccinationMinted`, `VaccinationRevoked`, `IssuerAdded`, etc.) | Low |
 | C-R2 | Repudiation | Admin denies initiating a key rotation or recovery | Recovery/rotation proposals, acceptances, cancellations, and expiries must emit events and be recorded in the audit log | Medium — recovery flow not yet implemented |
-| C-I1 | Information Disclosure | Patient vaccination history exposed to anyone | `verify_vaccination` is intentionally public (by design — verifiers need it); wallet addresses are pseudonymous | Medium — acceptable by design; patients should be aware |
+| C-I1 | Information Disclosure | Patient vaccination history exposed to anyone | `verify_vaccination` is intentionally public (by design — verifiers need it); wallet addresses are pseudonymous | Medium — acceptable by design; patients should be aware. Pseudonymity is not anonymity: wallet addresses are linkable across issuers and over time (§4.6) |
 | C-D1 | Denial of Service | Spam `register_patient` or `batch_verify` to exhaust contract storage / compute | `batch_verify` capped at 100 wallets; per-patient record limit (50) enforced in `mint.rs` | Low |
 | C-D2 | Denial of Service | Attacker fills issuer list to degrade `get_all_issuers` pagination | Only admin can add issuers | Low |
 | C-E1 | Elevation of Privilege | Non-admin calls `add_issuer` or `upgrade` | `admin.require_auth()` enforced; Soroban auth model rejects mismatched signers | None |
@@ -108,7 +110,7 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 | B-S2 | Spoofing | Attacker forges a JWT to claim `issuer` role | JWTs signed with `JWT_SECRET` (HS256); `authMiddleware` validates `sub`, `role`, `wallet`, `exp` claims | Low — depends on `JWT_SECRET` secrecy |
 | B-S3 | Spoofing | Attacker submits a crafted SEP-10 transaction with a fake server signature | `verifyChallenge` checks server signature against `SEP10_SERVER_KEY` before accepting | Low |
 | B-T1 | Tampering | Attacker injects malicious wallet address into `/vaccination/issue` body | `wallet.js` middleware validates Stellar public key format (starts with `G`, 56 chars); Soroban contract re-validates | Low |
-| B-T2 | Tampering | Attacker tampers with audit log to hide actions | Audit log is append-only NDJSON; no delete endpoint exists | Medium — filesystem access enables tampering; use write-once storage in production |
+| B-T2 | Tampering | Attacker tampers with audit log to hide actions | Audit log is append-only NDJSON with hash chaining; no delete endpoint exists | Medium — hash chaining makes tampering *detectable* (tamper-evident), not *impossible*; a process with filesystem access can rewrite or truncate the whole file, and wholesale replacement is not detectable without an external anchor. Use write-once storage in production (OR-5) |
 | B-R1 | Repudiation | Issuer denies calling `/vaccination/issue` | `auditLog.js` middleware records every mutating request with wallet, role, endpoint, timestamp, and response status | Low |
 | B-I1 | Information Disclosure | Secret keys leaked via error responses or logs | `config.js` validates env vars at startup; logger uses structured JSON (no raw error stack to client); request/error log serializers redact sensitive headers (`Authorization`, `X-API-Key`, cookies) and payload fields (`secret`, `secretKey`, `signedTx`, `jwt`, `apiKey`), and health endpoints omit internal detail (issue #58) | Low — redaction covered by automated tests asserting representative secrets never appear in emitted log records |
 | B-I2 | Information Disclosure | CORS misconfiguration exposes API to arbitrary origins | CORS configured in `app.js`; verify allowed origins are restricted in production | Medium — confirm production CORS allowlist |
@@ -140,7 +142,7 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 |---|---|---|---|---|
 | A-S1 | Spoofing | Unauthenticated caller accesses analytics endpoints | `/analytics/*` endpoints currently have no auth; `_bearer` variable is defined but not applied as a dependency in routes | **High — add auth before production** |
 | A-T1 | Tampering | Attacker sends crafted event data to skew analytics | Analytics reads from backend `/events` endpoint (read-only); no write path into analytics | Low |
-| A-I1 | Information Disclosure | Bulk harvest of issuer activity and anomaly data | No rate limiting on analytics endpoints; no auth (see A-S1) | High — blocked by fixing A-S1 |
+| A-I1 | Information Disclosure | Bulk harvest of issuer activity and anomaly data | No rate limiting on analytics endpoints; no auth (see A-S1) | High — blocked by fixing A-S1; no privacy review of analytics outputs has been completed |
 | A-D1 | Denial of Service | Flood `/batch/verify` with 100-wallet requests to amplify load on backend | Batch capped at 100 wallets per request (documented limit; oversized batches rejected); no rate limit on the analytics service itself | Medium — add rate limiting |
 | A-E1 | Elevation of Privilege | Analytics service calls backend with elevated privileges | Analytics only calls public `/verify/:wallet` and `/events`; no JWT or admin key used | Low |
 
@@ -169,9 +171,11 @@ The soulbound guarantee is that **no public entry point can change the owner of 
 
 **Test invariant:** every negative test above asserts three things — (1) the call fails with the expected error, (2) a storage snapshot taken before and after is byte-identical, and (3) no event is emitted (or, where an event is expected, it is not a misleading ownership event such as `Transfer`/`Approval`).
 
+**Limits of this guarantee:** the matrix proves that *the currently deployed WASM* exposes no ownership-changing entry point. It does not prove that a future upgrade will not add one (OR-11), and it has not been independently verified (OR-10). The soulbound property should be described publicly as "no transfer path is implemented in the current contract version", not as "records can never be transferred".
+
 ### 4.6 Privacy Field Classification (issue #76)
 
-On-chain contract state is immutable and publicly readable, so every field is classified before storage. Policy: **no personally identifying information (PII) and no unnecessary clinical detail may be written on-chain.**
+On-chain contract state is publicly readable and, absent an upgrade, not mutable through any implemented entry point, so every field is classified before storage. Policy: **no personally identifying information (PII) and no unnecessary clinical detail may be written on-chain.** This classification is a design policy enforced by code review and tests — it is not a certification, and it does not make on-chain data anonymous.
 
 | Field | Where stored | Classification | Justification |
 |---|---|---|---|
@@ -186,12 +190,14 @@ On-chain contract state is immutable and publicly readable, so every field is cl
 | Document/ID numbers, insurance identifiers | **Never on-chain** | PII — prohibited | Not required for verification |
 
 **Residual linkability risks (documented, accepted with mitigations):**
-- Wallet addresses are persistent pseudonyms; correlating a wallet across issuers reveals a vaccination history. Mitigation: patients may use distinct wallets per context; verification endpoints return only the minimum fields.
-- `date_administered` plus issuer identity can narrow a patient's location/time window. Mitigation: dates are day-granularity only; no timestamps.
-- Public `verify_vaccination` enables enumeration of a known wallet's status. Mitigation: rate limiting on backend verification routes; on-chain reads are inherently public and this is accepted by design.
-- Event logs (`VaccinationMinted`, etc.) duplicate on-chain fields and are permanently retained. Mitigation: events carry only the same minimized fields listed above.
+- Wallet addresses are persistent pseudonyms; correlating a wallet across issuers reveals a vaccination history. Mitigation: patients may use distinct wallets per context; verification endpoints return only the minimum fields. **Residual risk remains — pseudonymity is not anonymity.**
+- `date_administered` plus issuer identity can narrow a patient's location/time window. Mitigation: dates are day-granularity only; no timestamps. **Residual risk remains.**
+- Public `verify_vaccination` enables enumeration of a known wallet's status. Mitigation: rate limiting on backend verification routes; on-chain reads are inherently public and this is accepted by design. **Residual risk remains — on-chain reads cannot be rate limited.**
+- Event logs (`VaccinationMinted`, etc.) duplicate on-chain fields and are permanently retained. Mitigation: events carry only the same minimized fields listed above. **Residual risk remains — events are public and permanent.**
 
-Privacy review sign-off is required before mainnet (see §6).
+**No privacy guarantee is made.** The mitigations above reduce, but do not eliminate, linkability. Public documentation must not describe VacciChain records as anonymous, private, or unlinkable.
+
+Privacy review sign-off is required before mainnet (see §6). That sign-off is an internal engineering gate; it is not a privacy certification or a regulatory compliance attestation.
 
 ### 4.7 Input and Collection Bound Policy (issue #77)
 
@@ -224,16 +230,21 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-7 | CORS allowlist not verified for production — may be open | **Medium** | Backend | Restrict `Access-Control-Allow-Origin` to known frontend domain |
 | OR-8 | Soroban RPC outage has no circuit breaker — prolonged outage blocks all writes with no user feedback | **Low** | Backend | Add circuit breaker or health-check endpoint |
 | OR-9 | `nonceStore` is in-memory — restarting the backend invalidates all in-flight SEP-10 challenges | **Low** | Backend | Acceptable for single-instance; use Redis-backed store for multi-instance deployments |
-| OR-10 | Independent security audit (authorization, storage, lifecycle, upgrade, privacy) not yet complete; scope, pinned revision, WASM hash, and findings must be recorded | **Critical** | Security | Complete audit (issue #73); fix and independently verify all critical/high findings before mainnet approval |
+| OR-10 | Independent security audit (authorization, storage, lifecycle, upgrade, privacy) **not yet started/complete**; scope, pinned revision, WASM hash, and findings must be recorded. Until it is complete, no statement may describe the system as audited | **Critical** | Security | Complete audit (issue #73); fix and independently verify all critical/high findings before mainnet approval |
 | OR-11 | Soulbound enforcement relies on absence of transfer/approve/clawback/burn entry points — a future upgrade could reintroduce them | **High** | Contracts | Keep §4.5 negative tests in CI; audit any upgrade that adds token operations |
 | OR-12 | Residual wallet linkability across issuers (see §4.6) | **Medium** | Architecture | Privacy review sign-off; document patient guidance on wallet separation |
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | Public documentation and marketing claims (tamper-proof, private, compliant, certified, audited) are not yet reconciled with implemented behavior and residual risks | **High** | Product + Legal/Compliance | Complete the claims review (issue #153); every public claim must map to a control and test in this document; obtain legal/compliance sign-off before publication |
 
 ---
 
 ## 6. Mainnet Launch Checklist
+
+> **This checklist is an internal engineering gate, not a regulatory certification or compliance attestation.** Passing it means the engineering team has evidence that the listed controls exist and are tested. It does not mean VacciChain is certified, compliant with any regulation (e.g., HIPAA, GDPR), independently audited, or free of vulnerabilities. Any external statement about security, privacy, or compliance requires separate review by qualified legal/compliance stakeholders.
+>
+> **Current status:** the independent security audit (OR-10) is **not complete**. Items below are unchecked unless evidence has been recorded.
 
 - [ ] OR-1: `register_patient` flow uses patient-signed transaction (not admin key)
 - [ ] OR-2: Analytics routes protected with JWT or API key auth
@@ -242,7 +253,7 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] OR-5: Audit log shipped to tamper-evident sink; rotation, retention, integrity verification, and failure handling documented and tested
 - [ ] OR-6: Rate limiting on analytics service
 - [ ] OR-7: CORS restricted to production frontend domain
-- [ ] OR-10: Independent audit complete; scope, pinned source revision, WASM hash, and findings recorded; critical/high findings fixed and independently verified
+- [ ] OR-10: Independent audit **not yet complete** — complete audit; record scope, pinned source revision, WASM hash, and findings; fix and independently verify critical/high findings. Do not describe the system as audited until this box is checked and the report is available
 - [ ] OR-11: Soulbound enforcement matrix (§4.5) negative tests green in CI
 - [ ] OR-12: Privacy review approves minimized on-chain schema (§4.6) and residual linkability risks documented
 - [ ] Input/collection bounds (§4.7) enforced with boundary tests passing
@@ -253,6 +264,7 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] All secret keys rotated from testnet values
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
 - [ ] Threat model reviewed and signed off by security reviewer
+- [ ] OR-16: Public documentation claims reviewed against implemented behavior; no claim of certification, regulatory compliance, tamper-proofness, anonymity, or completed audit without evidence; legal/compliance sign-off recorded
 
 ---
 
@@ -264,3 +276,4 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
+| 2026-04-28 | 1.3 | — | Claims review (#153): added claims/limitations notice, qualified tamper-evidence and soulbound wording, restated residual linkability and key-compromise risks, marked independent audit as not complete, added OR-16, and clarified that the launch checklist is an internal engineering gate and not a certification or compliance attestation |
