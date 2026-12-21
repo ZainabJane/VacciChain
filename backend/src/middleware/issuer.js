@@ -1,5 +1,55 @@
 const { isAuthorizedIssuer, getIssuerState } = require('../stellar/issuerCache');
 const logger = require('../logger');
+const keyInventory = require('../security/keyInventory');
+
+/**
+ * Verify that the issuer wallet is registered in the key inventory for the
+ * issuer role in the current environment and holds only the permitted
+ * operations. Rejects cross-environment keys and over-privileged keys.
+ *
+ * @param {string} wallet - Stellar public key of the issuer
+ * @returns {{ allowed: boolean, reason?: string, code?: string }}
+ */
+function verifyIssuerKeyPolicy(wallet) {
+  const environment = keyInventory.getCurrentEnvironment();
+  const entry = keyInventory.findByPublicKey(wallet);
+
+  if (!entry) {
+    return {
+      allowed: false,
+      code: 'ISSUER_KEY_NOT_IN_INVENTORY',
+      reason: 'Issuer key is not registered in the key inventory',
+    };
+  }
+
+  if (entry.role !== 'issuer') {
+    return {
+      allowed: false,
+      code: 'ISSUER_KEY_WRONG_ROLE',
+      reason: `Key is registered for role '${entry.role}', not 'issuer'`,
+    };
+  }
+
+  if (entry.environment !== environment) {
+    return {
+      allowed: false,
+      code: 'ISSUER_KEY_WRONG_ENVIRONMENT',
+      reason: `Key belongs to environment '${entry.environment}', expected '${environment}'`,
+    };
+  }
+
+  const permitted = keyInventory.getPermittedOperations('issuer', environment);
+  const extra = (entry.permittedOperations || []).filter((op) => !permitted.includes(op));
+  if (extra.length > 0) {
+    return {
+      allowed: false,
+      code: 'ISSUER_KEY_OVER_PRIVILEGED',
+      reason: `Issuer key has unnecessary privileges: ${extra.join(', ')}`,
+    };
+  }
+
+  return { allowed: true };
+}
 
 /**
  * Issuer lifecycle states.
@@ -76,6 +126,19 @@ async function issuerMiddleware(req, res, next) {
   }
 
   try {
+    const policy = verifyIssuerKeyPolicy(wallet);
+    if (!policy.allowed) {
+      logger.warn('Issuer key rejected by key inventory policy', {
+        wallet,
+        code: policy.code,
+        reason: policy.reason,
+      });
+      return res.status(403).json({
+        error: policy.reason,
+        code: policy.code,
+      });
+    }
+
     const isAuthorized = await isAuthorizedIssuer(wallet);
     if (!isAuthorized) {
       logger.warn('Unauthorized issuer attempt', { wallet });
@@ -96,3 +159,4 @@ async function issuerMiddleware(req, res, next) {
 module.exports = issuerMiddleware;
 module.exports.ISSUER_STATE = ISSUER_STATE;
 module.exports.resolveIssuerState = resolveIssuerState;
+module.exports.verifyIssuerKeyPolicy = verifyIssuerKeyPolicy;

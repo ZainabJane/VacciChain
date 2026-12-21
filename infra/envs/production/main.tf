@@ -149,6 +149,49 @@ module "secrets" {
   name   = "vaccichain-${local.env}"
 }
 
+# Least-privilege IAM policies for the production workload roles (Backlog 199).
+# Each role may only read the secret ARNs it actually needs, and every policy
+# is scoped to the production secret prefix so production tasks can never
+# read staging or testnet secrets.
+locals {
+  production_secret_prefix = "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-${local.env}/"
+
+  # Secrets each workload is allowed to read. Backend gets the application
+  # secrets plus the event index database URL; analytics gets only the
+  # analytics-specific secrets; deployment gets only the deploy-time secrets.
+  backend_secret_arns = concat(
+    values(module.secrets.secret_arns),
+    [module.event_index_db.connection_secret_arn]
+  )
+  analytics_secret_arns = [
+    for key, arn in module.secrets.secret_arns : arn
+    if startswith(key, "analytics_")
+  ]
+  deployment_secret_arns = [
+    for key, arn in module.secrets.secret_arns : arn
+    if startswith(key, "deploy_")
+  ]
+}
+
+module "iam" {
+  source = "../../modules/iam"
+
+  name = "vaccichain-${local.env}"
+
+  # Separate least-privilege policies per workload role.
+  backend_secret_arns    = local.backend_secret_arns
+  analytics_secret_arns  = local.analytics_secret_arns
+  deployment_secret_arns = local.deployment_secret_arns
+
+  # Hard boundary: no production role may read secrets outside the
+  # production prefix (blocks staging/testnet cross-environment access).
+  allowed_secret_prefix = local.production_secret_prefix
+  denied_secret_prefixes = [
+    "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-staging/",
+    "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-testnet/",
+  ]
+}
+
 # Multi-writer event index database with automated backups and Multi-AZ failover.
 module "event_index_db" {
   source = "../../modules/rds"
@@ -184,6 +227,14 @@ module "ecs" {
     module.secrets.secret_arns,
     { EVENT_INDEX_DATABASE_URL = module.event_index_db.connection_secret_arn }
   )
+
+  # Least-privilege task roles (Backlog 199): each service assumes its own
+  # role, which is only granted read access to the secrets it requires.
+  backend_task_role_arn    = module.iam.backend_task_role_arn
+  analytics_task_role_arn  = module.iam.analytics_task_role_arn
+  deployment_role_arn      = module.iam.deployment_role_arn
+  analytics_secret_arns    = local.analytics_secret_arns
+  deployment_secret_arns   = local.deployment_secret_arns
 
   # TLS termination on the public ALB.
   certificate_arn     = aws_acm_certificate_validation.app.certificate_arn
@@ -230,3 +281,9 @@ output "event_index_endpoint" {
 }
 
 output "trust_proxy_hops" { value = var.trust_proxy_hops }
+
+output "backend_task_role_arn" { value = module.iam.backend_task_role_arn }
+
+output "analytics_task_role_arn" { value = module.iam.analytics_task_role_arn }
+
+output "deployment_role_arn" { value = module.iam.deployment_role_arn }

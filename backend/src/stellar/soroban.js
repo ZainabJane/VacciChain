@@ -21,6 +21,89 @@ const {
   VACCINATIONS_CONTRACT_ID: CONTRACT_ID,
 } = config;
 
+// Roles that are permitted to sign contract invocations.
+const SIGNING_ROLES = Object.freeze({
+  ISSUER: 'issuer',
+  ADMIN: 'admin',
+});
+
+// Network passphrases that identify the Stellar test networks.
+const TESTNET_PASSPHRASES = [
+  'Test SDF Network ; September 2015',
+  'Test SDF Future Network ; October 2022',
+];
+
+/**
+ * Determine the environment implied by the configured network passphrase.
+ * @returns {'mainnet'|'testnet'|'unknown'}
+ */
+function getConfiguredEnvironment() {
+  if (TESTNET_PASSPHRASES.includes(NETWORK_PASSPHRASE)) return 'testnet';
+  if (NETWORK_PASSPHRASE === 'Public Global Stellar Network ; September 2015') return 'mainnet';
+  return 'unknown';
+}
+
+/**
+ * Validate that a signing key is allowed to sign for the given role in the
+ * currently configured environment. Rejects testnet keys on mainnet and keys
+ * whose inventory role does not match the requested operation.
+ * @param {string} secretKey - Secret key to validate
+ * @param {string} role - Expected inventory role ('issuer' | 'admin')
+ */
+function validateSigningKey(secretKey, role) {
+  if (!secretKey) {
+    throw new SorobanPermanentError(`Signing key required for role: ${role}`);
+  }
+  if (!Object.values(SIGNING_ROLES).includes(role)) {
+    throw new SorobanPermanentError(`Unknown signing role: ${role}`);
+  }
+
+  const environment = getConfiguredEnvironment();
+  if (environment === 'unknown') {
+    throw new SorobanPermanentError(
+      'Unable to determine Stellar environment from network passphrase'
+    );
+  }
+
+  // Resolve the key inventory entry (if available) without exposing secrets.
+  let inventoryEntry = null;
+  try {
+    // Lazy require to avoid a hard dependency cycle at module load time.
+    const keyInventory = require('./keyInventory');
+    if (keyInventory && typeof keyInventory.findBySecret === 'function') {
+      inventoryEntry = keyInventory.findBySecret(secretKey);
+    }
+  } catch (_) {
+    inventoryEntry = null;
+  }
+
+  if (inventoryEntry) {
+    if (inventoryEntry.environment && inventoryEntry.environment !== environment) {
+      throw new SorobanPermanentError(
+        `Signing key environment mismatch: key is registered for ${inventoryEntry.environment}, ` +
+        `but the configured environment is ${environment}`
+      );
+    }
+    if (inventoryEntry.role && inventoryEntry.role !== role) {
+      throw new SorobanPermanentError(
+        `Signing key role mismatch: key is registered for ${inventoryEntry.role}, ` +
+        `but this operation requires ${role}`
+      );
+    }
+    if (Array.isArray(inventoryEntry.permittedOperations) &&
+        !inventoryEntry.permittedOperations.includes(role)) {
+      throw new SorobanPermanentError(
+        `Signing key is not permitted to perform ${role} operations`
+      );
+    }
+  }
+
+  // On mainnet, reject any key explicitly tagged as a testnet key.
+  if (environment === 'mainnet' && inventoryEntry && inventoryEntry.environment === 'testnet') {
+    throw new SorobanPermanentError('Testnet signing keys are not permitted on mainnet');
+  }
+}
+
 // Fee in stroops (1 XLM = 10_000_000 stroops). Minimum is 100.
 const TX_FEE = String(process.env.SOROBAN_FEE || 100);
 // Inclusion tip in stroops for priority during congestion (0 = no tip).
@@ -66,9 +149,11 @@ async function callRead(fn, context) {
  * @param {Object} [options]
  * @param {string} [options.requestId] - Correlation ID for this workflow
  */
-async function invokeContract(secretKey, method, args) {
+async function invokeContract(secretKey, method, args, options = {}) {
   // Guard against invoking against the wrong network or contract.
   validateDeploymentConfig();
+  // Validate the signing key against the key inventory role/environment.
+  validateSigningKey(secretKey, options.role || SIGNING_ROLES.ISSUER);
   const rpc = getRpcServer();
   const keypair = StellarSdk.Keypair.fromSecret(secretKey);
   const account = await callRead(() => rpc.getAccount(keypair.publicKey()), 'getAccount');
@@ -152,7 +237,10 @@ async function mintVaccination(patient, vaccineName, dateAdministered, issuerSec
       toOptionalU32(options.doseSeries),
     ];
 
-    const result = await invokeContract(issuerSecret, 'mint_vaccination', args, { requestId });
+    const result = await invokeContract(issuerSecret, 'mint_vaccination', args, {
+      requestId,
+      role: SIGNING_ROLES.ISSUER,
+    });
     const tokenId = StellarSdk.scValToNative(result.returnValue);
     return {
       tokenId,
@@ -344,7 +432,9 @@ async function proposeAdmin(newAdminWallet, options = {}) {
         StellarSdk.Address.fromString(newAdminWallet).toScAddress()
       ),
     ];
-    return await invokeContract(adminSecret, 'propose_admin', args);
+    return await invokeContract(adminSecret, 'propose_admin', args, {
+      role: SIGNING_ROLES.ADMIN,
+    });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to propose admin rotation');
@@ -358,7 +448,9 @@ async function proposeAdmin(newAdminWallet, options = {}) {
 async function acceptAdmin(newAdminSecret) {
   if (!newAdminSecret) throw new Error('Proposed admin secret key required');
   try {
-    return await invokeContract(newAdminSecret, 'accept_admin', []);
+    return await invokeContract(newAdminSecret, 'accept_admin', [], {
+      role: SIGNING_ROLES.ADMIN,
+    });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to accept admin rotation');
@@ -374,7 +466,9 @@ async function cancelAdmin(options = {}) {
   const adminSecret = options.adminSecret || process.env.ADMIN_SECRET_KEY;
   if (!adminSecret) throw new Error('ADMIN_SECRET_KEY not configured');
   try {
-    return await invokeContract(adminSecret, 'cancel_admin', []);
+    return await invokeContract(adminSecret, 'cancel_admin', [], {
+      role: SIGNING_ROLES.ADMIN,
+    });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to cancel admin rotation');
@@ -414,6 +508,9 @@ module.exports = {
   acceptAdmin,
   cancelAdmin,
   getPendingAdmin,
+  validateSigningKey,
+  getConfiguredEnvironment,
+  SIGNING_ROLES,
   mapContractError,
   sendRpcTimeout,
   classifyError,
@@ -440,7 +537,10 @@ async function addIssuer(issuerWallet, options = {}) {
   const args = [StellarSdk.xdr.ScVal.scvAddress(
     StellarSdk.Address.fromString(issuerWallet).toScAddress()
   )];
-  return invokeContract(adminSecret, 'add_issuer', args, { requestId });
+  return invokeContract(adminSecret, 'add_issuer', args, {
+    requestId,
+    role: SIGNING_ROLES.ADMIN,
+  });
 }
 
 /**
@@ -456,5 +556,8 @@ async function revokeIssuer(issuerWallet, options = {}) {
   const args = [StellarSdk.xdr.ScVal.scvAddress(
     StellarSdk.Address.fromString(issuerWallet).toScAddress()
   )];
-  return invokeContract(adminSecret, 'revoke_issuer', args, { requestId });
+  return invokeContract(adminSecret, 'revoke_issuer', args, {
+    requestId,
+    role: SIGNING_ROLES.ADMIN,
+  });
 }

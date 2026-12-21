@@ -108,7 +108,46 @@ cp .env.example .env
 # Edit .env with local values
 ```
 
+## Stellar Key Inventory
+
+Stellar keys are separated by **role** and **environment**. No key is reused across roles or across testnet/mainnet, so a compromise of one key has a bounded blast radius. This inventory records metadata only — **never** store secret values (the `S...` seed) in this document, in tickets, or in chat.
+
+| Key role | Environment | Public key reference | Custody method | Permitted operations |
+| --- | --- | --- | --- | --- |
+| `ADMIN` (contract admin) | mainnet | `ADMIN_PUBLIC_KEY` in `vaccichain/prod/stellar` | AWS Secrets Manager, KMS-encrypted, break-glass IAM role, manual approval | Contract upgrade/initialize, set admin, pause/unpause. **Not** used by the running backend. |
+| `ADMIN` (contract admin) | testnet | `ADMIN_PUBLIC_KEY` in `vaccichain/testnet/stellar` | AWS Secrets Manager (testnet account), developer role | Same as mainnet, testnet contract only. |
+| `ISSUER` (asset issuer) | mainnet | `ISSUER_PUBLIC_KEY` in `vaccichain/prod/stellar` | AWS Secrets Manager, offline signing workstation | Issue/burn the vaccination credential asset, set issuer flags. **Not** a contract signer. |
+| `ISSUER` (asset issuer) | testnet | `ISSUER_PUBLIC_KEY` in `vaccichain/testnet/stellar` | AWS Secrets Manager (testnet account), developer role | Same as mainnet, testnet asset only. |
+| `SEP10_SERVER` (server signing) | mainnet | `SEP10_SERVER_PUBLIC_KEY` in `vaccichain/prod/stellar` | AWS Secrets Manager, ECS task role (read-only), rotated quarterly | Sign SEP-10 challenge transactions and server-side transaction envelopes only. |
+| `SEP10_SERVER` (server signing) | testnet | `SEP10_SERVER_PUBLIC_KEY` in `vaccichain/testnet/stellar` | AWS Secrets Manager (testnet account), ECS task role | Same as mainnet, testnet only. |
+| `BACKEND_SIGNER` (Soroban tx submitter) | mainnet | `BACKEND_SIGNER_PUBLIC_KEY` in `vaccichain/prod/stellar` | AWS Secrets Manager, ECS task role (read-only), rotated quarterly | Submit vaccination-record transactions to the contract. No admin/issuer rights. |
+| `BACKEND_SIGNER` (Soroban tx submitter) | testnet | `BACKEND_SIGNER_PUBLIC_KEY` in `vaccichain/testnet/stellar` | AWS Secrets Manager (testnet account), ECS task role | Same as mainnet, testnet only. |
+
+Custody rules:
+
+- **Mainnet admin and issuer keys** are never mounted into application containers. They are held in a separate AWS account/secret path and used only from a controlled signing workstation or a manual break-glass procedure.
+- **Server keys** (`SEP10_SERVER`, `BACKEND_SIGNER`) are the only Stellar keys readable by the production ECS task role, and only from the `vaccichain/prod/stellar` secret.
+- **Testnet keys** live under `vaccichain/testnet/*` and are never referenced by production task definitions or production Terraform.
+- Every key has a distinct public key per environment; the same public key must never appear in both the testnet and mainnet inventories.
+
+## Production Key Validation
+
+Production configuration is validated at startup (and in CI before deploy) so that misconfigured keys fail fast instead of silently weakening security:
+
+1. **Reject testnet keys in production.** When `STELLAR_NETWORK=mainnet` (or `NODE_ENV=production`), startup fails if:
+   - `STELLAR_NETWORK_PASSPHRASE` is not the mainnet passphrase (`Public Global Stellar Network ; September 2015`), or `HORIZON_URL` / `SOROBAN_RPC_URL` point at testnet hosts (`horizon-testnet.stellar.org`, `soroban-testnet.stellar.org`);
+   - any configured public key matches a key recorded in the testnet inventory (see the table above) or is a known testnet-only key;
+   - a secret is sourced from a `vaccichain/testnet/*` path.
+2. **Reject unnecessary signer privileges.** For each production key, the validator checks the on-chain account/contract configuration and refuses to start (or fails the deploy check) if:
+   - `SEP10_SERVER` or `BACKEND_SIGNER` holds the contract admin role, issuer rights, or any account signer weight beyond submitting its own transactions;
+   - `ISSUER` is registered as a contract signer or holds admin rights;
+   - `ADMIN` is configured as a runtime signer for the backend service;
+   - any account has more than one active signer for the same role, or a signer weight that allows unilateral admin actions without the expected threshold.
+3. **Reject shared keys.** The same public key must not be used for two different roles, and no key may be shared between testnet and mainnet.
+4. **Fail closed.** Validation errors are fatal in production; they are logged with the key role and public key only — never the secret value.
+
 ## Secret Rotation
+=======
 
 ### AWS Secrets Manager
 

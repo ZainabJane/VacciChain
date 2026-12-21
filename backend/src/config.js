@@ -140,6 +140,13 @@ const schema = z.object({
 
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // Key inventory (#197): path to a JSON inventory describing Stellar keys by
+  // role, environment, custody method and permitted operations. The inventory
+  // must never contain secret values.
+  KEY_INVENTORY_PATH: z.string().min(1).optional(),
+  // Optional inline JSON inventory (used when KEY_INVENTORY_PATH is not set).
+  KEY_INVENTORY: z.string().optional(),
 }).superRefine((val, ctx) => {
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
@@ -194,6 +201,47 @@ const NUMERIC_RANGES = {
   EVENT_POLL_INTERVAL_MS: [1000, 3600000],
 };
 
+// --- Key inventory (#197) ---------------------------------------------------
+
+// Recognised key roles. Each role has a distinct blast radius and must be
+// backed by a distinct Stellar key pair.
+const KEY_ROLES = ['server-signing', 'issuer', 'admin', 'sep10-server'];
+
+// Recognised environments for a key.
+const KEY_ENVIRONMENTS = ['testnet', 'mainnet'];
+
+// Recognised custody methods for a key.
+const CUSTODY_METHODS = ['env', 'hsm', 'kms', 'vault', 'file'];
+
+// Permitted operations per role. A key may only be used for operations listed
+// for its role; anything else is an unnecessary privilege.
+const ROLE_PERMITTED_OPERATIONS = {
+  'server-signing': ['submit-transaction', 'fee-bump'],
+  issuer: ['mint', 'burn', 'authorize-trustline', 'set-issuer-flags'],
+  admin: ['set-contract-admin', 'upgrade-contract', 'manage-roles'],
+  'sep10-server': ['sign-sep10-challenge', 'manage-auth-data'],
+};
+
+// Operations that are considered privileged and must never be granted to a
+// non-admin role.
+const PRIVILEGED_OPERATIONS = ['set-contract-admin', 'upgrade-contract', 'manage-roles'];
+
+// Roles that must never share the same Stellar key.
+const MUTUALLY_EXCLUSIVE_ROLES = [
+  ['admin', 'issuer'],
+  ['admin', 'sep10-server'],
+  ['admin', 'server-signing'],
+  ['issuer', 'sep10-server'],
+  ['issuer', 'server-signing'],
+  ['sep10-server', 'server-signing'],
+];
+
+// Map config secret env vars to the inventory role they represent.
+const SECRET_ENV_TO_ROLE = {
+  ADMIN_SECRET_KEY: 'admin',
+  SEP10_SERVER_KEY: 'sep10-server',
+};
+
 function hostMatchesNetwork(url, network) {
   let hostname;
   try {
@@ -212,6 +260,171 @@ function isWritableDir(dir) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Derive the public key ("G...") from a Stellar secret key ("S...").
+ * Uses the Stellar SDK when available; returns null when it cannot be derived
+ * (e.g. the value is not a valid Stellar secret or the SDK is unavailable).
+ */
+function derivePublicKey(secret) {
+  if (typeof secret !== 'string' || !secret.startsWith('S')) return null;
+  try {
+    // Lazy require so config loading does not hard-depend on the SDK.
+    // eslint-disable-next-line global-require
+    const StellarSdk = require('@stellar/stellar-sdk');
+    const Keypair = StellarSdk.Keypair || (StellarSdk.default && StellarSdk.default.Keypair);
+    if (!Keypair) return null;
+    return Keypair.fromSecret(secret).publicKey();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load the raw key inventory from KEY_INVENTORY_PATH or KEY_INVENTORY.
+ * Returns { entries, errors } where entries is an array of inventory records.
+ * Secret values are never read from the inventory; any entry that appears to
+ * carry a secret ("S..." key or a `secret` field) is rejected.
+ */
+function loadKeyInventory(cfg) {
+  const errors = [];
+  let raw = null;
+
+  if (cfg.KEY_INVENTORY_PATH) {
+    try {
+      raw = fs.readFileSync(cfg.KEY_INVENTORY_PATH, 'utf8');
+    } catch (err) {
+      errors.push(
+        `KEY_INVENTORY_PATH="${cfg.KEY_INVENTORY_PATH}" could not be read: ${err.message}`
+      );
+      return { entries: [], errors };
+    }
+  } else if (cfg.KEY_INVENTORY) {
+    raw = cfg.KEY_INVENTORY;
+  } else {
+    return { entries: [], errors };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    errors.push(`Key inventory is not valid JSON: ${err.message}`);
+    return { entries: [], errors };
+  }
+
+  const list = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.keys) ? parsed.keys : null;
+  if (!list) {
+    errors.push('Key inventory must be an array of key records or an object with a "keys" array.');
+    return { entries: [], errors };
+  }
+
+  const entries = [];
+  list.forEach((entry, idx) => {
+    const label = `key inventory entry #${idx + 1}`;
+    if (!entry || typeof entry !== 'object') {
+      errors.push(`${label} is not an object.`);
+      return;
+    }
+    if ('secret' in entry || 'secretKey' in entry || 'secret_key' in entry) {
+      errors.push(`${label} must not contain a secret value.`);
+      return;
+    }
+    const { role, environment, custody, operations, publicKey } = entry;
+    if (!KEY_ROLES.includes(role)) {
+      errors.push(
+        `${label} has unknown role "${role}" (expected one of: ${KEY_ROLES.join(', ')}).`
+      );
+    }
+    if (!KEY_ENVIRONMENTS.includes(environment)) {
+      errors.push(
+        `${label} has unknown environment "${environment}" (expected one of: ${KEY_ENVIRONMENTS.join(', ')}).`
+      );
+    }
+    if (!CUSTODY_METHODS.includes(custody)) {
+      errors.push(
+        `${label} has unknown custody method "${custody}" (expected one of: ${CUSTODY_METHODS.join(', ')}).`
+      );
+    }
+    if (typeof publicKey !== 'string' || !/^G[A-Z0-9]{55}$/.test(publicKey)) {
+      errors.push(`${label} must include a valid publicKey ("G" followed by 55 characters).`);
+    } else if (publicKey.startsWith('S')) {
+      errors.push(`${label} publicKey must not be a secret key.`);
+    }
+    if (!Array.isArray(operations) || operations.length === 0) {
+      errors.push(`${label} must list at least one permitted operation.`);
+    } else {
+      const allowed = ROLE_PERMITTED_OPERATIONS[role] || [];
+      for (const op of operations) {
+        if (!allowed.includes(op)) {
+          errors.push(
+            `${label} (role "${role}") lists operation "${op}" which is not permitted for that role ` +
+              `(allowed: ${allowed.join(', ')}).`
+          );
+        }
+      }
+      if (role !== 'admin') {
+        for (const op of operations) {
+          if (PRIVILEGED_OPERATIONS.includes(op)) {
+            errors.push(
+              `${label} (role "${role}") must not be granted privileged operation "${op}".`
+            );
+          }
+        }
+      }
+    }
+    entries.push({
+      role,
+      environment,
+      custody,
+      operations: Array.isArray(operations) ? operations : [],
+      publicKey,
+    });
+  });
+
+  return { entries, errors };
+}
+
+/**
+ * Look up an inventory entry by role and environment.
+ * @param {Array} entries
+ * @param {string} role
+ * @param {string} [environment]
+ */
+function findInventoryEntry(entries, role, environment) {
+  if (!Array.isArray(entries)) return null;
+  return (
+    entries.find(
+      e => e.role === role && (environment === undefined || e.environment === environment)
+    ) || null
+  );
+}
+
+/**
+ * Look up an inventory entry by public key.
+ * @param {Array} entries
+ * @param {string} publicKey
+ */
+function findInventoryEntryByPublicKey(entries, publicKey) {
+  if (!Array.isArray(entries) || !publicKey) return null;
+  return entries.find(e => e.publicKey === publicKey) || null;
+}
+
+/**
+ * Return the environment recorded for a public key in the inventory, or null.
+ */
+function getKeyEnvironment(entries, publicKey) {
+  const entry = findInventoryEntryByPublicKey(entries, publicKey);
+  return entry ? entry.environment : null;
+}
+
+/**
+ * Return the role recorded for a public key in the inventory, or null.
+ */
+function getKeyRole(entries, publicKey) {
+  const entry = findInventoryEntryByPublicKey(entries, publicKey);
+  return entry ? entry.role : null;
 }
 
 /**
@@ -253,6 +466,95 @@ function validateConfig(cfg) {
   }
   if (cfg.JWT_SECRET === cfg.ADMIN_SECRET_KEY || cfg.JWT_SECRET === cfg.SEP10_SERVER_KEY) {
     errors.push('JWT_SECRET must not reuse ADMIN_SECRET_KEY or SEP10_SERVER_KEY.');
+  }
+
+  // --- Key inventory / least-privilege checks (#197) ---
+  const { entries: inventory, errors: inventoryErrors } = loadKeyInventory(cfg);
+  errors.push(...inventoryErrors);
+
+  // Reject duplicate public keys across roles in the inventory.
+  const seenPublicKeys = new Map();
+  for (const entry of inventory) {
+    if (!entry.publicKey) continue;
+    const existing = seenPublicKeys.get(entry.publicKey);
+    if (existing && existing.role !== entry.role) {
+      errors.push(
+        `Key inventory reuses public key ${entry.publicKey} across roles "${existing.role}" and "${entry.role}".`
+      );
+    } else if (existing && existing.environment !== entry.environment) {
+      errors.push(
+        `Key inventory reuses public key ${entry.publicKey} across environments "${existing.environment}" and "${entry.environment}".`
+      );
+    } else {
+      seenPublicKeys.set(entry.publicKey, entry);
+    }
+  }
+
+  // Reject mutually exclusive role pairs sharing a key.
+  for (const [roleA, roleB] of MUTUALLY_EXCLUSIVE_ROLES) {
+    const a = findInventoryEntry(inventory, roleA);
+    const b = findInventoryEntry(inventory, roleB);
+    if (a && b && a.publicKey && a.publicKey === b.publicKey) {
+      errors.push(
+        `Key inventory assigns the same key to roles "${roleA}" and "${roleB}"; roles must use distinct keys.`
+      );
+    }
+  }
+
+  // Production/mainnet must not use testnet keys.
+  const isProduction = network === 'mainnet';
+  if (isProduction) {
+    for (const entry of inventory) {
+      if (entry.environment === 'testnet') {
+        errors.push(
+          `Key inventory entry for role "${entry.role}" (${entry.publicKey}) is registered for testnet ` +
+            `but STELLAR_NETWORK="mainnet" requires mainnet keys.`
+        );
+      }
+    }
+  }
+
+  // Validate configured secret keys against the inventory.
+  for (const [envVar, role] of Object.entries(SECRET_ENV_TO_ROLE)) {
+    const secret = cfg[envVar];
+    if (!secret) continue;
+    const publicKey = derivePublicKey(secret);
+    if (!publicKey) continue;
+
+    const entry = findInventoryEntryByPublicKey(inventory, publicKey);
+    if (!entry) {
+      if (isProduction) {
+        errors.push(
+          `${envVar} (${publicKey}) is not registered in the key inventory for mainnet.`
+        );
+      }
+      continue;
+    }
+
+    if (entry.role !== role) {
+      errors.push(
+        `${envVar} is registered in the key inventory as role "${entry.role}" but is used as "${role}". ` +
+          `Keys must not be reused across roles.`
+      );
+    }
+
+    if (isProduction && entry.environment !== 'mainnet') {
+      errors.push(
+        `${envVar} (${publicKey}) is registered for environment "${entry.environment}" ` +
+          `but STELLAR_NETWORK="mainnet" requires a mainnet key.`
+      );
+    }
+
+    if (role !== 'admin') {
+      const ops = entry.operations || [];
+      for (const op of ops) {
+        if (PRIVILEGED_OPERATIONS.includes(op)) {
+          errors.push(
+            `${envVar} (role "${role}") is granted privileged operation "${op}" in the key inventory.`
+          );
+        }
+      }
+    }
   }
 
   // --- Numeric limit ranges ---
@@ -454,3 +756,14 @@ module.exports = config;
 module.exports.validateEnv = validateEnv;
 module.exports.resolveClientIp = resolveClientIp;
 module.exports.isTrustedProxy = isTrustedProxy;
+module.exports.KEY_ROLES = KEY_ROLES;
+module.exports.KEY_ENVIRONMENTS = KEY_ENVIRONMENTS;
+module.exports.CUSTODY_METHODS = CUSTODY_METHODS;
+module.exports.ROLE_PERMITTED_OPERATIONS = ROLE_PERMITTED_OPERATIONS;
+module.exports.PRIVILEGED_OPERATIONS = PRIVILEGED_OPERATIONS;
+module.exports.loadKeyInventory = loadKeyInventory;
+module.exports.findInventoryEntry = findInventoryEntry;
+module.exports.findInventoryEntryByPublicKey = findInventoryEntryByPublicKey;
+module.exports.getKeyEnvironment = getKeyEnvironment;
+module.exports.getKeyRole = getKeyRole;
+module.exports.derivePublicKey = derivePublicKey;

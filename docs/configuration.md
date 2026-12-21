@@ -46,6 +46,9 @@ Cross-field failures name every variable involved so the contradiction is obviou
 | Network ↔ passphrase | `STELLAR_NETWORK_PASSPHRASE` must equal the canonical passphrase for `STELLAR_NETWORK` | `STELLAR_NETWORK=testnet` with the mainnet passphrase |
 | Admin key pair | `ADMIN_PUBLIC_KEY` must be the public key derived from `ADMIN_SECRET_KEY` | Public key from a different account |
 | Key separation | `SEP10_SERVER_KEY` and `ISSUER_SECRET_KEY` must differ from `ADMIN_SECRET_KEY` | Reusing the admin key as the SEP-10 signer |
+| Key separation (all roles) | No two role keys (`ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, `ISSUER_SECRET_KEY`) may resolve to the same Stellar account | `ISSUER_SECRET_KEY` and `SEP10_SERVER_KEY` derived from the same secret |
+| Environment ↔ key | In production (`STELLAR_NETWORK=mainnet`), every role key must be a mainnet key; testnet keys are rejected | A key recorded in the inventory as `environment: testnet` supplied to a mainnet deployment |
+| Signer privileges | Production rejects any role key whose on-chain signer weight or account thresholds exceed the role's permitted operations | `ISSUER_SECRET_KEY` account configured as a high-threshold admin signer |
 | Contract address | `VACCINATIONS_CONTRACT_ID` must be a 56-character `C...` address | `VACCINATIONS_CONTRACT_ID=my-contract` |
 | Ports | `PORT` and `ANALYTICS_PORT` must differ | Both set to `4000` |
 | Rate limits | `RATE_LIMIT_SEP10` and `RATE_LIMIT_VERIFY` must be positive integers | `RATE_LIMIT_VERIFY=0` |
@@ -66,8 +69,29 @@ STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015
 **Mismatched admin key pair** — public key does not belong to the secret key:
 
 ```bash
-ADMIN_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA
-ADMIN_PUBLIC_KEY=GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGZWM9CQJKR3BSQNEWVZSR
+ADMIN_SECRET_KEY=<admin secret key>
+ADMIN_PUBLIC_KEY=<public key of a different account>
+```
+
+**Reused key across roles** — the same secret is used for more than one role:
+
+```bash
+ADMIN_SECRET_KEY=<admin secret key>
+SEP10_SERVER_KEY=<same secret as ADMIN_SECRET_KEY>
+```
+
+**Testnet key in production** — a key recorded in the inventory as belonging to `testnet` is supplied to a mainnet deployment:
+
+```bash
+STELLAR_NETWORK=mainnet
+ISSUER_SECRET_KEY=<key whose inventory entry has environment: testnet>
+```
+
+**Over-privileged signer** — a role key whose account carries signer weight or thresholds beyond the role's permitted operations:
+
+```bash
+STELLAR_NETWORK=mainnet
+ISSUER_SECRET_KEY=<issuer key whose account is also a high-threshold admin signer>
 ```
 
 **Webhook type without its secret** — PagerDuty selected but no routing key:
@@ -87,13 +111,63 @@ ANALYTICS_PORT=4000
 
 ---
 
+## Key inventory and least-privilege keys
+
+VacciChain separates Stellar keys by **role** and **environment** so that a compromise of one key has a bounded blast radius. Each role has its own key pair, and testnet keys are never reused on mainnet.
+
+### Key inventory
+
+The key inventory is a non-secret record of every key the system uses. It is maintained in version control (for example `docs/key-inventory.md` or a table in the deployment runbook) and **never contains secret values** — only metadata. Each entry records:
+
+| Field | Description |
+|---|---|
+| `key_id` | Stable identifier for the key (e.g. `mainnet-issuer-01`) |
+| `role` | One of `admin`, `sep10-server`, `issuer` |
+| `environment` | `testnet` or `mainnet` |
+| `public_key` | The Stellar public key (`G...`) — safe to store |
+| `custody` | How the secret is held: e.g. `env-secret`, `kms`, `hsm`, `hardware-wallet`, `ci-secret-store` |
+| `permitted_operations` | The operations the key is allowed to sign, e.g. `add_issuer`, `revoke_issuer`, `sep10_challenge`, `mint`, `revoke` |
+| `rotation_due` | Date by which the key must be rotated |
+| `owner` | Team or individual responsible for rotation and custody |
+
+Secret values (`S...`) are **never** written to the inventory, logs, or documentation. The inventory references keys by `key_id` and public key only.
+
+### Role separation
+
+| Role | Env var | Permitted operations | Must not be able to |
+|---|---|---|---|
+| Admin | `ADMIN_SECRET_KEY` | `add_issuer`, `revoke_issuer`, contract admin calls | Sign SEP-10 challenges or mint/revoke vaccination records |
+| SEP-10 server | `SEP10_SERVER_KEY` | Sign SEP-10 challenge transactions | Perform admin or issuer operations |
+| Issuer | `ISSUER_SECRET_KEY` | `mint`, `revoke` vaccination records | Perform admin operations or sign SEP-10 challenges |
+
+No two roles may share a key. The backend derives the public key from each secret at startup and rejects the configuration if any two roles resolve to the same account.
+
+### Environment separation
+
+- **Testnet keys** are used only with `STELLAR_NETWORK=testnet`.
+- **Mainnet keys** are used only with `STELLAR_NETWORK=mainnet`.
+- A key's `environment` in the inventory must match the deployment's `STELLAR_NETWORK`. Production (`mainnet`) rejects any key recorded as `testnet`.
+
+### Production validation rules
+
+When `STELLAR_NETWORK=mainnet`, startup and deployment tooling enforce:
+
+1. **No testnet keys** — every role key must be recorded as `environment: mainnet` in the inventory. A testnet key aborts startup.
+2. **No reused keys** — `ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, and `ISSUER_SECRET_KEY` must resolve to three distinct accounts.
+3. **Least-privilege signers** — the on-chain signer configuration of each role account is checked against the role's `permitted_operations`. A role account that carries signer weight or thresholds beyond its permitted operations (for example, an issuer account that is also a high-threshold admin signer) is rejected.
+4. **Custody requirement** — production keys must be held by a non-`env-secret` custody method (e.g. `kms`, `hsm`, or `hardware-wallet`) as recorded in the inventory. Plain environment-variable custody is rejected for mainnet.
+
+Failures are reported in the same aggregated format as other configuration errors and exit with code `1` before any port is bound or transaction is signed.
+
+---
+
 ## Stellar / Soroban
 
 ### `STELLAR_NETWORK`
 - Required: yes for deployment and contract invocation tooling (`make deploy`, smoke tests); no for the backend runtime (defaults to `testnet`)
 - Default: `testnet` (backend only)
 - Allowed values: `testnet` | `mainnet`
-- Description: Selects the Stellar network. Controls which network passphrase is used when signing transactions. Must match `HORIZON_URL`, `SOROBAN_RPC_URL`, and `STELLAR_NETWORK_PASSPHRASE`.
+- Description: Selects the Stellar network. Controls which network passphrase is used when signing transactions. Must match `HORIZON_URL`, `SOROBAN_RPC_URL`, and `STELLAR_NETWORK_PASSPHRASE`. Also selects which environment's keys are permitted (see [key inventory and least-privilege keys](#key-inventory-and-least-privilege-keys)).
 - Deployment rule: deployment commands must receive the network **explicitly** (e.g. `make deploy NETWORK=testnet` or `STELLAR_NETWORK=testnet make deploy`). There is no implicit fallback for deployment — omitting the network aborts the command before any transaction is built or signed.
 - Example: `STELLAR_NETWORK=testnet`
 
@@ -113,6 +187,7 @@ Validation performed by the deployment tooling:
 3. `STELLAR_NETWORK_PASSPHRASE` exactly matches the selected network's passphrase.
 4. `VACCINATIONS_CONTRACT_ID` is a well-formed contract address (56 characters, starts with `C`) and is recorded against the selected network.
 5. The deployed contract's on-chain network identity (the network passphrase the contract was deployed under) matches the selected network.
+6. Every role key matches the selected network's environment in the key inventory, and no two roles share a key (see [production validation rules](#production-validation-rules)).
 =======
 
 ### `HORIZON_URL`
@@ -194,26 +269,26 @@ Validation performed by the deployment tooling:
 ### `ADMIN_SECRET_KEY`
 - Required: yes
 - Format: 56-character Stellar secret key (starts with `S`)
-- Description: Secret key of the account used to sign admin-level contract invocations (e.g. `add_issuer`, `revoke_issuer`). Keep this secret — never commit it.
-- Example: `ADMIN_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA`
+- Description: Secret key of the account used to sign admin-level contract invocations (e.g. `add_issuer`, `revoke_issuer`). Keep this secret — never commit it. Must be a dedicated admin key, distinct from `SEP10_SERVER_KEY` and `ISSUER_SECRET_KEY`, and must belong to the environment selected by `STELLAR_NETWORK`. In production it must be held by a non-`env-secret` custody method.
+- Example: `ADMIN_SECRET_KEY=<admin secret key>`
 
 ### `ADMIN_PUBLIC_KEY`
 - Required: yes
 - Format: 56-character Stellar public key (starts with `G`)
 - Description: Public key corresponding to `ADMIN_SECRET_KEY`. Used by the auth route to assign the `issuer` role when the admin wallet authenticates via SEP-10.
-- Example: `ADMIN_PUBLIC_KEY=GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGZWM9CQJKR3BSQNEWVZSR`
+- Example: `ADMIN_PUBLIC_KEY=<admin public key>`
 
 ### `SEP10_SERVER_KEY`
 - Required: yes
 - Format: 56-character Stellar secret key (starts with `S`)
-- Description: Secret key used to sign SEP-10 challenge transactions. Should be a dedicated key, separate from `ADMIN_SECRET_KEY`.
-- Example: `SEP10_SERVER_KEY=SBPOVRCGGG65T7FQBV5KCBZ7HNZSZQZQZQZQZQZQZQZQZQZQZQZQZQZ`
+- Description: Secret key used to sign SEP-10 challenge transactions. Must be a dedicated key, separate from `ADMIN_SECRET_KEY` and `ISSUER_SECRET_KEY`, and must belong to the environment selected by `STELLAR_NETWORK`. Its account must not carry signer privileges beyond signing SEP-10 challenges.
+- Example: `SEP10_SERVER_KEY=<sep10 server secret key>`
 
 ### `ISSUER_SECRET_KEY`
 - Required: yes
 - Format: 56-character Stellar secret key (starts with `S`)
-- Description: Secret key used to sign vaccination minting and revocation transactions submitted to the contract. Must correspond to an address authorized as an issuer on-chain.
-- Example: `ISSUER_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA`
+- Description: Secret key used to sign vaccination minting and revocation transactions submitted to the contract. Must correspond to an address authorized as an issuer on-chain, must be distinct from the admin and SEP-10 keys, and must belong to the environment selected by `STELLAR_NETWORK`. In production its account must not carry admin-level signer privileges.
+- Example: `ISSUER_SECRET_KEY=<issuer secret key>`
 
 ### `JWT_SECRET`
 - Required: yes
@@ -497,252 +572,4 @@ Retention is enforced by scheduled purge jobs. Each data class has its own reten
 - Default: `180`
 - Format: positive integer (days)
 - Description: Retention window for off-chain indexed records (e.g. cached vaccination events). Records older than this window are eligible for purge. On-chain data is unaffected.
-- Example: `RETENTION_INDEXED_RECORDS_DAYS=180`
-
-### `RETENTION_OPERATIONAL_DATA_DAYS`
-- Required: no
-- Default: `30`
-- Format: positive integer (days)
-- Description: Retention window for operational data such as request logs, metrics snapshots, and transient job state. Purely diagnostic — safe to purge aggressively.
-- Example: `RETENTION_OPERATIONAL_DATA_DAYS=30`
-
-### `RETENTION_PURGE_SCHEDULE_MINUTES`
-- Required: no
-- Default: `1440` (once per day)
-- Format: positive integer (minutes)
-- Description: How often the retention purge job runs. The job deletes only records past their class-specific retention window and skips any record flagged as required for audit or recovery.
-- Example: `RETENTION_PURGE_SCHEDULE_MINUTES=1440`
-
-### `RETENTION_PURGE_BATCH_SIZE`
-- Required: no
-- Default: `500`
-- Format: positive integer
-- Description: Maximum number of records deleted per batch within a single purge run. Bounds lock time and memory use on large purges.
-- Example: `RETENTION_PURGE_BATCH_SIZE=500`
-
-### `RETENTION_DRY_RUN`
-- Required: no
-- Default: `false`
-- Format: boolean (`true` | `false`)
-- Description: When `true`, the purge job logs what it would delete without deleting anything. Use to validate retention settings before enabling automated deletion.
-- Example: `RETENTION_DRY_RUN=false`
-
----
-
-## Python analytics service
-
-### `ANALYTICS_PORT`
-- Required: no
-- Default: `8001`
-- Format: positive integer
-- Description: TCP port the FastAPI analytics service listens on.
-- Example: `ANALYTICS_PORT=8001`
-
-### `BACKEND_URL`
-- Required: no (set automatically by Docker Compose)
-- Default: `http://backend:4000`
-- Format: valid HTTP/HTTPS URL, no trailing slash
-- Description: Base URL the analytics service uses to call the backend API. When running outside Docker, point this at the backend host.
-- Example: `BACKEND_URL=http://localhost:4000`
-
----
-
-## Anomaly detection
-
-The Python analytics service runs a periodic job that flags issuers whose mint volume exceeds a configurable threshold and dispatches alerts via webhook.
-
-### `ANOMALY_THRESHOLD`
-- Required: no
-- Default: `50`
-- Format: positive integer
-- Description: Number of mints above which an issuer is considered anomalous. The check compares each issuer's total lifetime mint count against this value. Lower values increase sensitivity (more alerts); higher values reduce noise. Start with the default and adjust based on your expected issuer volume.
-- Tuning guidance:
-  - Testnet / development: set low (e.g. `5`) to exercise the alert path without real data.
-  - Production: baseline from 2–4 weeks of normal issuer activity, then set to ~2× the 99th-percentile daily volume per issuer.
-- Example: `ANOMALY_THRESHOLD=50`
-
-### `ANOMALY_SCHEDULE_MINUTES`
-- Required: no
-- Default: `15`
-- Format: positive integer
-- Description: How often (in minutes) the anomaly detection job runs. The scheduler uses APScheduler with an interval trigger. Shorter intervals catch anomalies faster but increase backend load; longer intervals reduce load but delay detection.
-- Tuning guidance:
-  - For near-real-time alerting use `5`.
-  - For low-traffic deployments `30` or `60` is sufficient.
-  - Do not set below `1` — the job itself takes a few seconds.
-- Example: `ANOMALY_SCHEDULE_MINUTES=15`
-
----
-
-## Webhook alerts
-
-When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_URL`. Three payload formats are supported, selected by `ALERT_WEBHOOK_TYPE`.
-
-### `ALERT_WEBHOOK_URL`
-- Required: no (alerts are silently skipped when unset)
-- Format: valid HTTPS URL
-- Description: Endpoint that receives alert POSTs. Must accept `application/json`. Leave empty to disable alerting.
-- Slack example URL format: `https://hooks.slack.com/services/<TEAM_ID>/<CHANNEL_ID>/<TOKEN>` (obtain from your Slack app's Incoming Webhooks page)
-- Example: `ALERT_WEBHOOK_URL=https://your-webhook-endpoint.example.com/alert`
-
-### `ALERT_WEBHOOK_TYPE`
-- Required: no
-- Default: `slack`
-- Allowed values: `slack` | `pagerduty` | `email`
-- Description: Controls the JSON payload shape sent to `ALERT_WEBHOOK_URL`.
-- Example: `ALERT_WEBHOOK_TYPE=slack`
-
-### `PAGERDUTY_ROUTING_KEY`
-- Required: when `ALERT_WEBHOOK_TYPE=pagerduty`
-- Format: 32-character hex string
-- Description: PagerDuty Events API v2 integration key. Obtain from your PagerDuty service's "Integrations" tab. Set `ALERT_WEBHOOK_URL` to `https://events.pagerduty.com/v2/enqueue`.
-- Example: `PAGERDUTY_ROUTING_KEY=abc123def456abc123def456abc123de`
-
-### `ALERT_EMAIL_TO`
-- Required: when `ALERT_WEBHOOK_TYPE=email`
-- Format: valid email address
-- Description: Recipient address for email alerts. Your `ALERT_WEBHOOK_URL` must point to an HTTP-to-email relay (e.g. a custom endpoint or a service like Mailgun/SendGrid webhooks).
-- Example: `ALERT_EMAIL_TO=ops@example.com`
-
----
-
-### Alert payload formats
-
-**Slack** (`ALERT_WEBHOOK_TYPE=slack`)
-
-```json
-{
-  "text": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00"
-}
-```
-
-**PagerDuty** (`ALERT_WEBHOOK_TYPE=pagerduty`)
-
-```json
-{
-  "routing_key": "<PAGERDUTY_ROUTING_KEY>",
-  "event_action": "trigger",
-  "payload": {
-    "summary": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00",
-    "severity": "warning",
-    "source": "vaccichain-analytics",
-    "custom_details": {
-      "issuer": "GABC...",
-      "record_count": 73,
-      "timestamp": "2025-01-15T10:30:00+00:00"
-    }
-  }
-}
-```
-
-**Email relay** (`ALERT_WEBHOOK_TYPE=email`)
-
-```json
-{
-  "to": "<ALERT_EMAIL_TO>",
-  "subject": "VacciChain Anomaly Alert",
-  "body": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00"
-}
-```
-
----
-
-### Testing alerts in a non-production environment
-
-1. **Use a low threshold** — set `ANOMALY_THRESHOLD=1` so any issuer with more than one mint triggers an alert.
-
-2. **Use a short schedule** — set `ANOMALY_SCHEDULE_MINUTES=1` so you don't wait long.
-
-3. **Slack**: create a free Slack app, add an Incoming Webhook, and paste the URL into `ALERT_WEBHOOK_URL`. Set `ALERT_WEBHOOK_TYPE=slack`.
-
-4. **PagerDuty**: create a free developer account, add a service with the "Events API v2" integration, copy the routing key, and set `ALERT_WEBHOOK_URL=https://events.pagerduty.com/v2/enqueue`.
-
-5. **Local HTTP sink**: run a simple listener (e.g. `python3 -m http.server 9999` or [webhook.site](https://webhook.site)) and point `ALERT_WEBHOOK_URL` at it to inspect raw payloads without sending real notifications.
-
-6. **Trigger manually**: call `GET /analytics/anomalies` on the analytics service — the scheduler calls the same function, so the response confirms what would be flagged.
-
----
-
-## Deployment and smoke-test requirements
-
-Deployment tooling enforces the following before and after submitting a deployment:
-
-1. **Explicit network** — `STELLAR_NETWORK` must be supplied on the command line or environment; there is no implicit default for deployment commands.
-2. **Network-specific configuration** — `HORIZON_URL`, `SOROBAN_RPC_URL`, and `STELLAR_NETWORK_PASSPHRASE` must match the selected network (see the table above).
-3. **Contract ID ownership** — the smoke test queries the selected network's RPC for the contract instance and confirms `VACCINATIONS_CONTRACT_ID` exists on that network. A contract ID that resolves on a different network fails the check.
-4. **Artifact hash match** — the smoke test recomputes the SHA-256 of the locally built Wasm artifact and compares it with `CONTRACT_ARTIFACT_HASH` (and with the hash recorded at deploy time). Any mismatch fails the smoke test.
-
-Run the smoke test after every deployment:
-
-```bash
-make smoke-test NETWORK=testnet
-```
-
-The smoke test exits non-zero if the contract ID is not found on the expected network or if the artifact hash does not match.
-
----
-
-## Validation summary
-
-| Variable | Required | Validated by | Rule |
-|---|---|---|---|
-| `STELLAR_NETWORK` | yes (deployment) / no (backend) | Zod (backend) + deploy tooling | enum: `testnet` \| `mainnet`; must be explicit for deployment |
-| `HORIZON_URL` | yes | Zod (backend) | valid URL |
-| `SOROBAN_RPC_URL` | yes | Zod (backend) | valid URL |
-| `HORIZON_TIMEOUT_MS` | no | Zod (backend) | positive integer (ms), default 10000 |
-| `SOROBAN_RPC_TIMEOUT_MS` | no | Zod (backend) | positive integer (ms), default 15000 |
-| `SOROBAN_RPC_MAX_RETRIES` | no | Zod (backend) | non-negative integer, default 3 |
-| `SOROBAN_RPC_RETRY_BASE_DELAY_MS` | no | Zod (backend) | positive integer (ms), default 250 |
-| `SOROBAN_RPC_RETRY_MAX_DELAY_MS` | no | Zod (backend) | positive integer (ms), default 4000 |
-| `STELLAR_NETWORK_PASSPHRASE` | yes | Zod (backend) | non-empty string |
-| `VACCINATIONS_CONTRACT_ID` | yes | Zod (backend) + deploy tooling | non-empty string; 56-char contract address; must belong to selected network |
-| `CONTRACT_ARTIFACT_HASH` | yes (deployment) | deploy tooling / smoke test | 64-char hex SHA-256 of deployed Wasm artifact |
-| `ADMIN_SECRET_KEY` | yes | Zod (backend) | non-empty string |
-| `ADMIN_PUBLIC_KEY` | yes | runtime | valid Stellar public key format |
-| `SEP10_SERVER_KEY` | yes | Zod (backend) | non-empty string |
-| `ISSUER_SECRET_KEY` | yes | runtime | valid Stellar secret key format |
-| `JWT_SECRET` | yes | Zod (backend) | non-empty string |
-| `PORT` | no | Zod (backend) | positive integer, default 4000 |
-| `BATCH_MAX_SIZE` | no | Zod (backend) | integer 1–1000, default 100 |
-| `BATCH_CONCURRENCY` | no | Zod (backend) | integer 1–32, default 5 |
-| `ALLOWED_ORIGINS` | no | Zod (backend) | comma-separated URLs, default `http://localhost:3000` |
-| `SOROBAN_FEE` | no | Zod (backend) | positive integer (stroops), default 100 |
-| `SOROBAN_TIP` | no | Zod (backend) | non-negative integer (stroops), default 0 |
-| `BODY_LIMIT` | no | Zod (backend) | size string, default `10kb` |
-| `EVENT_POLL_INTERVAL_MS` | no | Zod (backend) | positive integer (ms), default 15000 |
-| `TRUST_PROXY` | no | Zod (backend) | `false` \| `true` \| named range \| CIDR list \| hop count, default `false` |
-| `DATABASE_PATH` | no | Zod (backend) | file path, default `/data/vaccichain.db` |
-| `TRUST_PROXY` | no | Zod (backend) | `false` \| `true` \| hop count \| proxy IP/CIDR list, default `false` |
-| `RATE_LIMIT_SEP10` | no | Zod (backend) | positive integer, default 10 |
-| `RATE_LIMIT_VERIFY` | no | Zod (backend) | positive integer, default 60 |
-| `RATE_LIMIT_ONBOARDING` | no | Zod (backend) | positive integer, default 20 |
-| `RATE_LIMIT_BATCH_VERIFY` | no | Zod (backend) | positive integer, default 10 |
-| `RATE_LIMIT_WINDOW_MS` | no | Zod (backend) | positive integer (ms), default 60000 |
-| `RATE_LIMIT_STORE` | no | Zod (backend) | enum: `memory` \| `redis`, default `memory` |
-| `REDIS_URL` | when store=redis | Zod (backend) | valid `redis://` or `rediss://` URL |
-| `AUDIT_LOG_PATH` | no | runtime | writable path, default `./audit.log` |
-| `RETENTION_AUDIT_LOG_DAYS` | no | Zod (backend) | positive integer (days), default 365 |
-| `RETENTION_INDEXED_RECORDS_DAYS` | no | Zod (backend) | positive integer (days), default 180 |
-| `RETENTION_OPERATIONAL_DATA_DAYS` | no | Zod (backend) | positive integer (days), default 30 |
-| `RETENTION_PURGE_SCHEDULE_MINUTES` | no | Zod (backend) | positive integer (minutes), default 1440 |
-| `RETENTION_PURGE_BATCH_SIZE` | no | Zod (backend) | positive integer, default 500 |
-| `RETENTION_DRY_RUN` | no | Zod (backend) | boolean, default `false` |
-| `ANALYTICS_PORT` | no | runtime | positive integer, default 8001 |
-| `BACKEND_URL` | no | runtime | valid URL, default set by Compose |
-| `LOG_LEVEL` | no | runtime | Python logging level, default `INFO` |
-| `ANOMALY_THRESHOLD` | no | runtime | positive integer, default 50 |
-| `ANOMALY_SCHEDULE_MINUTES` | no | runtime | positive integer, default 15 |
-| `ALERT_WEBHOOK_URL` | no | runtime | valid HTTPS URL; alerts disabled if unset |
-| `ALERT_WEBHOOK_TYPE` | no | runtime | enum: `slack` \| `pagerduty` \| `email`, default `slack` |
-| `PAGERDUTY_ROUTING_KEY` | when type=pagerduty | runtime | 32-char hex string |
-| `ALERT_EMAIL_TO` | when type=email | runtime | valid email address |
-| `EGRESS_ALLOWLIST` | no | runtime | comma-separated DNS names |
-| `INTERNAL_API_ALLOWLIST` | no | runtime | comma-separated internal DNS names |
-| `NAT_GATEWAY_ENABLED` | no | runtime | boolean, default `true` |
-| `AUTOSCALING_ENABLED` | no | runtime | boolean, default `false` |
-| `AUTOSCALING_MIN_TASKS` | no | runtime | positive integer, default 1 |
-| `AUTOSCALING_MAX_TASKS` | no | runtime | positive integer `>=` min, default 4 |
-| `AUTOSCALING_TARGET_CPU_PERCENT` | no | runtime | integer 1–100, default 70 |
-| `AUTOSCALING_SCALE_OUT_COOLDOWN_SECONDS` | no | runtime | positive integer, default 60 |
-| `AUTOSCALING_SCALE_IN_COOLDOWN_SECONDS` | no | runtime | positive integer, default 300 |
-| `SINGLE_WRITER_MODE` | no | runtime | boolean, default `true` |
+- Example: `RETENTION_

@@ -219,6 +219,80 @@ for SECRET in JWT_SECRET ADMIN_SECRET_KEY SEP10_SERVER_KEY ISSUER_SECRET_KEY VAC
 done
 ```
 
+### Secrets Manager IAM scope
+
+Each task role and workflow role receives its own least-privilege policy. No
+role is granted `secretsmanager:*`, and no policy uses a wildcard in a secret
+ARN (`arn:aws:secretsmanager:*:*:secret:*` or `...:secret:vaccichain-*` are
+both rejected). Every statement names explicit secret ARNs in the role's own
+environment, and only the actions that role actually performs.
+
+Secret ARNs follow the pattern
+`arn:aws:secretsmanager:<region>:<account-id>:secret:vaccichain-<env>/<SECRET>-*`
+(the trailing `-*` is the AWS-generated six-character suffix, not a wildcard
+over secret names).
+
+| Role | Environment | Secret ARNs | Actions |
+| --- | --- | --- | --- |
+| `vaccichain-<env>-backend` | its own only | `vaccichain-<env>/JWT_SECRET-*`, `vaccichain-<env>/ADMIN_SECRET_KEY-*`, `vaccichain-<env>/SEP10_SERVER_KEY-*`, `vaccichain-<env>/ISSUER_SECRET_KEY-*`, `vaccichain-<env>/VACCINATIONS_CONTRACT_ID-*` | `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` |
+| `vaccichain-<env>-analytics` | its own only | `vaccichain-<env>/VACCINATIONS_CONTRACT_ID-*` | `secretsmanager:GetSecretValue` |
+| `vaccichain-<env>-deployment` | its own only | `vaccichain-<env>/*` is **not** allowed; it is scoped to the same explicit list as the backend role plus `vaccichain-<env>/DEPLOY_*` | `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`, `secretsmanager:DescribeSecret` |
+| `vaccichain-<env>-ci-plan` | its own only | none | none (plan jobs are read-only and never read secret values) |
+
+Example backend task policy (staging shown; production is identical with
+`vaccichain-production` and the production account ID):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadBackendSecrets",
+      "Effect": "Allow",
+      "Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+      "Resource": [
+        "arn:aws:secretsmanager:us-east-1:<STAGING_ACCOUNT_ID>:secret:vaccichain-staging/JWT_SECRET-*",
+        "arn:aws:secretsmanager:us-east-1:<STAGING_ACCOUNT_ID>:secret:vaccichain-staging/ADMIN_SECRET_KEY-*",
+        "arn:aws:secretsmanager:us-east-1:<STAGING_ACCOUNT_ID>:secret:vaccichain-staging/SEP10_SERVER_KEY-*",
+        "arn:aws:secretsmanager:us-east-1:<STAGING_ACCOUNT_ID>:secret:vaccichain-staging/ISSUER_SECRET_KEY-*",
+        "arn:aws:secretsmanager:us-east-1:<STAGING_ACCOUNT_ID>:secret:vaccichain-staging/VACCINATIONS_CONTRACT_ID-*"
+      ]
+    }
+  ]
+}
+```
+
+The analytics task policy is narrower still — it only reads
+`vaccichain-<env>/VACCINATIONS_CONTRACT_ID-*` with `GetSecretValue`, and has no
+access to signing keys or admin credentials. The deployment role is the only
+one with `PutSecretValue`, and it is limited to the secrets it is responsible
+for rotating.
+
+#### Guardrails enforced by infrastructure tests
+
+`infra/tests/secrets_iam_scope_test.py` (run in CI alongside `terraform
+validate`) inspects the rendered IAM policies for every environment and fails
+the build when any of the following is true:
+
+- **Wildcard secret access** — any `Resource` matching
+  `arn:aws:secretsmanager:*:*:secret:*`, `...:secret:vaccichain-*`, or a bare
+  `*`, or any `Action` of `secretsmanager:*` / `secretsmanager:Get*`.
+- **Cross-environment access** — a staging role referencing an ARN containing
+  `vaccichain-production` (or the production account ID), or a production role
+  referencing `vaccichain-staging`.
+- **Role overlap** — the analytics role referencing any secret other than
+  `VACCINATIONS_CONTRACT_ID`, or the backend role referencing `DEPLOY_*`.
+- **Missing scoping** — a task or workflow role with no explicit secret
+  statement, or a statement whose `Resource` is a list containing a wildcard
+  entry.
+- **Write access outside deployment** — any role other than
+  `vaccichain-<env>-deployment` granted `PutSecretValue`, `UpdateSecret`,
+  `DeleteSecret`, or `RestoreSecret`.
+
+When adding a new secret, add it to the table above, to the relevant policy in
+`modules/secrets`, and to the allow-list in the test; the test intentionally
+fails on unknown secret names so scope cannot drift silently.
+
 ## Tear down
 
 ```bash

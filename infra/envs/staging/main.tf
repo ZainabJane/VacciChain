@@ -201,6 +201,95 @@ module "secrets" {
   name   = "vaccichain-${local.env}"
 }
 
+# Least-privilege IAM policies for the staging workloads (backlog #199).
+# Each role may only read the staging secret ARNs it actually needs; the
+# deployment role is limited to the staging application secrets and never
+# receives access to production secrets.
+locals {
+  staging_secret_arn_prefix = "arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-${local.env}/"
+
+  backend_secret_arns = [
+    for arn in module.secrets.secret_arns : arn
+    if startswith(arn, "${local.staging_secret_arn_prefix}backend/")
+  ]
+
+  analytics_secret_arns = [
+    for arn in module.secrets.secret_arns : arn
+    if startswith(arn, "${local.staging_secret_arn_prefix}analytics/")
+  ]
+
+  deployment_secret_arns = [
+    for arn in module.secrets.secret_arns : arn
+    if startswith(arn, "${local.staging_secret_arn_prefix}deployment/")
+  ]
+}
+
+data "aws_iam_policy_document" "backend_secrets" {
+  statement {
+    sid       = "StagingBackendSecretsRead"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    resources = local.backend_secret_arns
+  }
+
+  statement {
+    sid       = "DenyProductionSecrets"
+    effect    = "Deny"
+    actions   = ["secretsmanager:*"]
+    resources = ["arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-prod/*"]
+  }
+}
+
+data "aws_iam_policy_document" "analytics_secrets" {
+  statement {
+    sid       = "StagingAnalyticsSecretsRead"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    resources = local.analytics_secret_arns
+  }
+
+  statement {
+    sid       = "DenyProductionSecrets"
+    effect    = "Deny"
+    actions   = ["secretsmanager:*"]
+    resources = ["arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-prod/*"]
+  }
+}
+
+data "aws_iam_policy_document" "deployment_secrets" {
+  statement {
+    sid       = "StagingDeploymentSecretsRead"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    resources = local.deployment_secret_arns
+  }
+
+  statement {
+    sid       = "DenyProductionSecrets"
+    effect    = "Deny"
+    actions   = ["secretsmanager:*"]
+    resources = ["arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:vaccichain-prod/*"]
+  }
+}
+
+resource "aws_iam_policy" "backend_secrets" {
+  name        = "vaccichain-${local.env}-backend-secrets"
+  description = "Least-privilege Secrets Manager access for the ${local.env} backend role."
+  policy      = data.aws_iam_policy_document.backend_secrets.json
+}
+
+resource "aws_iam_policy" "analytics_secrets" {
+  name        = "vaccichain-${local.env}-analytics-secrets"
+  description = "Least-privilege Secrets Manager access for the ${local.env} analytics role."
+  policy      = data.aws_iam_policy_document.analytics_secrets.json
+}
+
+resource "aws_iam_policy" "deployment_secrets" {
+  name        = "vaccichain-${local.env}-deployment-secrets"
+  description = "Least-privilege Secrets Manager access for the ${local.env} deployment role."
+  policy      = data.aws_iam_policy_document.deployment_secrets.json
+}
+
 # Private service discovery namespace for internal service-to-service routing.
 resource "aws_service_discovery_private_dns_namespace" "internal" {
   name        = "${local.env}.vaccichain.internal"
@@ -255,7 +344,17 @@ module "ecs" {
   frontend_image  = "${var.frontend_image}@${var.frontend_digest}"
   analytics_image = "${var.analytics_image}@${var.analytics_digest}"
   secret_arns     = module.secrets.secret_arns
-  desired_count   = 1
+
+  # Per-role, least-privilege secret access (backlog #199).
+  backend_secret_arns    = local.backend_secret_arns
+  analytics_secret_arns  = local.analytics_secret_arns
+  deployment_secret_arns = local.deployment_secret_arns
+
+  backend_secrets_policy_arn    = aws_iam_policy.backend_secrets.arn
+  analytics_secrets_policy_arn  = aws_iam_policy.analytics_secrets.arn
+  deployment_secrets_policy_arn = aws_iam_policy.deployment_secrets.arn
+
+  desired_count = 1
 
   # HTTPS listener with managed certificate and modern TLS policy.
   certificate_arn = aws_acm_certificate_validation.public.certificate_arn
@@ -291,3 +390,9 @@ output "alb_dns_name" { value = module.ecs.alb_dns_name }
 output "persistence_mode" { value = var.persistence_mode }
 
 output "trust_proxy_hops" { value = var.trust_proxy_hops }
+
+output "backend_secret_arns" { value = local.backend_secret_arns }
+
+output "analytics_secret_arns" { value = local.analytics_secret_arns }
+
+output "deployment_secret_arns" { value = local.deployment_secret_arns }

@@ -6,6 +6,11 @@ name: Deploy to Staging
 # separate workflow (deploy-production.yml) that requires deliberate approval
 # via the 'production' environment's required reviewers. Do not add production
 # secrets or mainnet resource names to this workflow.
+#
+# IAM scope (Backlog #199): this workflow assumes the staging-scoped
+# DEPLOYMENT role only (AWS_ROLE_TO_ASSUME_STAGING). That role is granted
+# least-privilege access to staging secret ARNs only — no wildcard secret
+# access and no cross-environment (production/mainnet) secret access.
 
 on:
   push:
@@ -16,10 +21,6 @@ on:
         description: "Skip deployment and only run the rollback job"
         type: boolean
         default: false
-
-permissions:
-  contents: read
-  id-token: write
 
 # Least privilege by default: read-only repository access for all jobs.
 permissions:
@@ -58,6 +59,27 @@ jobs:
           fi
           echo "No production/mainnet references found."
 
+      - name: Assert staging-scoped role and secret references only
+        run: |
+          set -euo pipefail
+          # The deployment role must be the staging-scoped role.
+          if ! grep -q 'AWS_ROLE_TO_ASSUME_STAGING' .github/workflows/deploy-staging.yml; then
+            echo "::error::Staging workflow must assume the staging-scoped deployment role (AWS_ROLE_TO_ASSUME_STAGING)."
+            exit 1
+          fi
+          # Reject any broad or wildcard secret access in this workflow.
+          if grep -nEi 'secrets\.\*|secrets\[|secrets: write|secrets: read|secrets\.AWS_ROLE_TO_ASSUME[^_]' .github/workflows/deploy-staging.yml; then
+            echo "::error::Broad or wildcard secret access detected in the staging workflow."
+            exit 1
+          fi
+          # Every secret reference must be staging/testnet scoped.
+          if grep -nEo 'secrets\.[A-Za-z0-9_]+' .github/workflows/deploy-staging.yml \
+              | grep -vE 'secrets\.(AWS_ROLE_TO_ASSUME_STAGING|AWS_REGION|STELLAR_TESTNET_[A-Z0-9_]+|STAGING_[A-Z0-9_]+|ALERT_WEBHOOK_URL)$'; then
+            echo "::error::Non-staging secret reference detected in the staging workflow."
+            exit 1
+          fi
+          echo "Staging role and secret references validated."
+
   deploy-staging:
     name: Deploy to staging environment
     needs: policy-guard
@@ -79,7 +101,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e034513 # v4.0.2
         with:
-          # Staging-scoped secret only; never use a production role here.
+          # Staging-scoped deployment role only; never use a production role here.
           role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME_STAGING }}
           aws-region: ${{ vars.AWS_REGION_STAGING }}
 
@@ -131,7 +153,6 @@ jobs:
           terraform plan -input=false -lock-timeout=5m -var-file="envs/staging/staging.tfvars" -out=staging.tfplan
 
       - name: Login to Amazon ECR
-=======
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@2fc7aceee09e9e4a7105c0d060c656fad0b4f63d # v1.7.0
 
@@ -385,7 +406,7 @@ jobs:
 
       - name: Smoke test — analytics-to-backend via private service discovery
         env:
-          AWS_REGION: ${{ secrets.AWS_REGION }}
+          AWS_REGION: ${{ vars.AWS_REGION_STAGING }}
           ECS_CLUSTER: vaccichain-staging
           BACKEND_SERVICE_DISCOVERY_URL: ${{ vars.STAGING_BACKEND_SERVICE_DISCOVERY_URL }}
         run: |
@@ -483,13 +504,17 @@ jobs:
     environment:
       name: staging
       url: https://staging.vaccichain.example.com
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e034513 # v4.0.2
         with:
+          # Staging-scoped deployment role only; never use a production role here.
           role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME_STAGING }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          aws-region: ${{ vars.AWS_REGION_STAGING }}
 
       - name: Stop in-progress CodeDeploy deployment (triggers rollback)
         run: |
@@ -546,9 +571,11 @@ jobs:
     environment:
       name: staging
       url: https://staging.vaccichain.example.com
+    permissions:
+      contents: read
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 
       - name: Frontend route load
         run: |
@@ -620,5 +647,4 @@ jobs:
           curl -sf -X POST "${{ secrets.ALERT_WEBHOOK_URL }}" \
             -H "Content-Type: application/json" \
             -d '{
-              "text": "🚨 Staging smoke tests failed for commit `${{ github.sha }}` by `${{ github.actor }}`. Production promotion is blocked. See: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            }'
+              "text": "🚨 Staging smoke tests failed for commit `${{ github.sha }}` by `${{ github.actor }}`. Production promotion is blocked. See: $

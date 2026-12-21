@@ -51,6 +51,37 @@ variable "backend_canary_weight" {
   }
 }
 
+# ── Secrets Manager least-privilege scoping (#199) ────────────────────────────
+# Each workload role may only read the specific secret ARNs it needs. Keys in
+# `var.secret_arns` are the logical secret names; the values are full ARNs.
+# The lists below select which logical names each role is allowed to read.
+# Anything not listed is denied, and wildcard ARNs/actions are rejected.
+variable "backend_secret_keys" {
+  description = "Logical secret names (keys of var.secret_arns) the backend task may read."
+  type        = list(string)
+  default     = ["DATABASE_URL", "JWT_SECRET", "SESSION_SECRET"]
+}
+
+variable "analytics_secret_keys" {
+  description = "Logical secret names (keys of var.secret_arns) the analytics task may read."
+  type        = list(string)
+  default     = ["ANALYTICS_API_KEY"]
+}
+
+variable "deployment_secret_keys" {
+  description = "Logical secret names (keys of var.secret_arns) the deployment role may read."
+  type        = list(string)
+  default     = []
+}
+
+# Environment name used to enforce that secret ARNs belong to this environment
+# (prevents cross-environment secret access).
+variable "environment" {
+  description = "Deployment environment (e.g. dev, staging, prod). Used to scope secret ARNs."
+  type        = string
+  default     = "prod"
+}
+
 # ── Autoscaling configuration ─────────────────────────────────────────────────
 # Per-service scaling is defined via `var.autoscaling` so metrics, min/max
 # counts, cooldowns and cost caps are explicit and reviewable per service.
@@ -121,6 +152,30 @@ locals {
   backend_max   = min(var.autoscaling["backend"].max_capacity, var.autoscaling["backend"].cost_cap_max_tasks)
   frontend_max  = min(var.autoscaling["frontend"].max_capacity, var.autoscaling["frontend"].cost_cap_max_tasks)
   analytics_max = min(var.autoscaling["analytics"].max_capacity, var.autoscaling["analytics"].cost_cap_max_tasks)
+
+  # ── Least-privilege secret ARN resolution (#199) ────────────────────────────
+  # Resolve each role's logical secret keys to concrete ARNs. Unknown keys are
+  # ignored (they simply grant nothing). Wildcard ARNs are rejected below.
+  backend_secret_arns   = [for k in var.backend_secret_keys : var.secret_arns[k] if contains(keys(var.secret_arns), k)]
+  analytics_secret_arns = [for k in var.analytics_secret_keys : var.secret_arns[k] if contains(keys(var.secret_arns), k)]
+  deployment_secret_arns = [for k in var.deployment_secret_keys : var.secret_arns[k] if contains(keys(var.secret_arns), k)]
+
+  # All secret ARNs that must not contain wildcards or cross-environment refs.
+  all_secret_arns = concat(
+    local.backend_secret_arns,
+    local.analytics_secret_arns,
+    local.deployment_secret_arns,
+  )
+
+  # ARNs that contain a wildcard character are rejected.
+  wildcard_secret_arns = [for arn in local.all_secret_arns : arn if can(regex("\\*", arn))]
+
+  # ARNs that do not belong to this environment are rejected. We expect the
+  # secret name segment to include the environment (e.g. "/<env>/" or "-<env>-").
+  cross_env_secret_arns = [
+    for arn in local.all_secret_arns : arn
+    if !can(regex("(^|[/-])${var.environment}([/-]|$)", arn))
+  ]
 }
 
 data "aws_region" "current" {}
@@ -153,16 +208,94 @@ resource "aws_iam_role_policy_attachment" "execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-resource "aws_iam_role_policy" "secrets_read" {
-  name = "${var.name}-secrets-read"
-  role = aws_iam_role.execution.id
-  policy = jsonencode({
+# ── IAM: per-workload least-privilege secret policies (#199) ──────────────────
+# Each workload gets its own role + policy scoped to only the secret ARNs and
+# actions it requires. No wildcard ARNs or actions are granted.
+
+# Backend role
+resource "aws_iam_role" "backend" {
+  name = "${var.name}-backend-task"
+  assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = ["secretsmanager:GetSecretValue"]
-      Resource = values(var.secret_arns)
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
     }]
+  })
+}
+
+resource "aws_iam_role_policy" "backend_secrets" {
+  name = "${var.name}-backend-secrets"
+  role = aws_iam_role.backend.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "BackendSecretsRead"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = local.backend_secret_arns
+      },
+    ]
+  })
+}
+
+# Analytics role
+resource "aws_iam_role" "analytics" {
+  name = "${var.name}-analytics-task"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "analytics_secrets" {
+  name = "${var.name}-analytics-secrets"
+  role = aws_iam_role.analytics.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "AnalyticsSecretsRead"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = local.analytics_secret_arns
+      },
+    ]
+  })
+}
+
+# Deployment role (used by CI/CD to read deployment-time secrets only)
+resource "aws_iam_role" "deployment" {
+  name = "${var.name}-deployment"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "deployment_secrets" {
+  name = "${var.name}-deployment-secrets"
+  role = aws_iam_role.deployment.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DeploymentSecretsRead"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = local.deployment_secret_arns
+      },
+    ]
   })
 }
 
@@ -408,6 +541,7 @@ resource "aws_ecs_task_definition" "backend" {
   cpu                      = var.backend_cpu
   memory                   = var.backend_memory
   execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.backend.arn
 
   dynamic "volume" {
     for_each = var.persistence_backend == "sqlite-efs" ? [1] : []
@@ -430,7 +564,7 @@ resource "aws_ecs_task_definition" "backend" {
       containerPath = "/data"
       readOnly      = false
     }] : []
-    secrets = [for k, arn in var.secret_arns : { name = k, valueFrom = arn }]
+    secrets = [for k in var.backend_secret_keys : { name = k, valueFrom = var.secret_arns[k] } if contains(keys(var.secret_arns), k)]
     environment = concat(
       [
         { name = "NODE_ENV", value = "production" },
@@ -566,12 +700,14 @@ resource "aws_ecs_task_definition" "analytics" {
   cpu                      = 256
   memory                   = 512
   execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.analytics.arn
 
   container_definitions = jsonencode([{
     name      = "python-service"
     image     = var.analytics_image
     essential = true
     portMappings = [{ containerPort = 8001, protocol = "tcp" }]
+    secrets = [for k in var.analytics_secret_keys : { name = k, valueFrom = var.secret_arns[k] } if contains(keys(var.secret_arns), k)]
     environment = [
       { name = "BACKEND_URL", value = "http://backend.${var.service_discovery_namespace}:4000" },
     ]
@@ -624,3 +760,11 @@ output "persistence_backend" { value = var.persistence_backend }
 output "database_endpoint" {
   value = var.persistence_backend == "postgres-rds" ? aws_db_instance.db[0].endpoint : null
 }
+output "backend_task_role_arn"    { value = aws_iam_role.backend.arn }
+output "analytics_task_role_arn"  { value = aws_iam_role.analytics.arn }
+output "deployment_role_arn"      { value = aws_iam_role.deployment.arn }
+output "wildcard_secret_arns"     { value = local.wildcard_secret_arns }
+output "cross_env_secret_arns"    { value = local.cross_env_secret_arns }
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

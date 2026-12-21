@@ -27,6 +27,12 @@ on:
 permissions:
   contents: read
 
+# Deployment role: least-privilege IAM role scoped to the deployment secret
+# ARNs for the target environment only (see infra/iam/deployment-role.json).
+# The workflow never requests wildcard or cross-environment secret access.
+env:
+  DEPLOYMENT_ROLE_ARN: ${{ vars.DEPLOYMENT_ROLE_ARN }}
+
 jobs:
   validate-network:
     name: Validate network configuration
@@ -189,31 +195,53 @@ jobs:
           curl -sSL https://github.com/stellar/stellar-cli/releases/download/v22.8.1/stellar-cli-v22.8.1-x86_64-unknown-linux-gnu.tar.gz \
             | tar -xz -C /usr/local/bin stellar
 
+      - name: Assume scoped deployment role
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c6e99d3e3d7b1e6b0b # v4.0.2
+        with:
+          role-to-assume: ${{ env.DEPLOYMENT_ROLE_ARN }}
+          role-session-name: deploy-testnet-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
       - name: Validate network-specific configuration
         env:
           NETWORK: ${{ needs.validate-network.outputs.network }}
           RPC_URL: ${{ needs.validate-network.outputs.rpc-url }}
           NETWORK_PASSPHRASE: ${{ needs.validate-network.outputs.network-passphrase }}
-          ADMIN_SECRET_KEY: ${{ secrets.TESTNET_ADMIN_SECRET_KEY }}
-          ADMIN_PUBLIC_KEY: ${{ secrets.TESTNET_ADMIN_PUBLIC_KEY }}
+          # Only the testnet-scoped secret ARNs are requested; no wildcards.
+          TESTNET_ADMIN_SECRET_ARN: ${{ vars.TESTNET_ADMIN_SECRET_ARN }}
+          TESTNET_ADMIN_PUBLIC_ARN: ${{ vars.TESTNET_ADMIN_PUBLIC_ARN }}
         run: |
           set -euo pipefail
           [ "$NETWORK" = "testnet" ] || { echo "::error::Expected network 'testnet', got '$NETWORK'."; exit 1; }
           [ -n "${RPC_URL:-}" ] || { echo "::error::RPC URL is not configured for testnet."; exit 1; }
           [ -n "${NETWORK_PASSPHRASE:-}" ] || { echo "::error::Network passphrase is not configured for testnet."; exit 1; }
-          [ -n "${ADMIN_SECRET_KEY:-}" ] || { echo "::error::TESTNET_ADMIN_SECRET_KEY secret is missing."; exit 1; }
-          [ -n "${ADMIN_PUBLIC_KEY:-}" ] || { echo "::error::TESTNET_ADMIN_PUBLIC_KEY secret is missing."; exit 1; }
+          [ -n "${TESTNET_ADMIN_SECRET_ARN:-}" ] || { echo "::error::TESTNET_ADMIN_SECRET_ARN is not configured."; exit 1; }
+          [ -n "${TESTNET_ADMIN_PUBLIC_ARN:-}" ] || { echo "::error::TESTNET_ADMIN_PUBLIC_ARN is not configured."; exit 1; }
+          case "$TESTNET_ADMIN_SECRET_ARN" in
+            *'*'*) echo "::error::Wildcard secret ARNs are not permitted."; exit 1 ;;
+            *:secret:vaccichain/testnet/*) ;;
+            *) echo "::error::TESTNET_ADMIN_SECRET_ARN is not scoped to the testnet environment."; exit 1 ;;
+          esac
+          case "$TESTNET_ADMIN_PUBLIC_ARN" in
+            *'*'*) echo "::error::Wildcard secret ARNs are not permitted."; exit 1 ;;
+            *:secret:vaccichain/testnet/*) ;;
+            *) echo "::error::TESTNET_ADMIN_PUBLIC_ARN is not scoped to the testnet environment."; exit 1 ;;
+          esac
           echo "Network configuration validated for testnet."
 
       - name: Deploy contract
         id: deploy
         if: steps.decide.outputs.action == 'deploy' || steps.decide.outputs.action == 'upgrade'
         env:
-          ADMIN_SECRET_KEY: ${{ secrets.TESTNET_ADMIN_SECRET_KEY }}
+          ADMIN_SECRET_ARN: ${{ vars.TESTNET_ADMIN_SECRET_ARN }}
           RPC_URL: ${{ needs.validate-network.outputs.rpc-url }}
           NETWORK_PASSPHRASE: ${{ needs.validate-network.outputs.network-passphrase }}
         run: |
           set -euo pipefail
+          ADMIN_SECRET_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id "$ADMIN_SECRET_ARN" \
+            --query SecretString --output text)
           CONTRACT_ID=$(stellar contract deploy \
             --wasm contracts/target/wasm32-unknown-unknown/release/vaccichain.wasm \
             --source "$ADMIN_SECRET_KEY" \
@@ -227,8 +255,8 @@ jobs:
 
       - name: Smoke test (network + artifact hash)
         env:
-          ADMIN_SECRET_KEY: ${{ secrets.TESTNET_ADMIN_SECRET_KEY }}
-          ADMIN_PUBLIC_KEY: ${{ secrets.TESTNET_ADMIN_PUBLIC_KEY }}
+          ADMIN_SECRET_ARN: ${{ vars.TESTNET_ADMIN_SECRET_ARN }}
+          ADMIN_PUBLIC_ARN: ${{ vars.TESTNET_ADMIN_PUBLIC_ARN }}
           CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
           EXPECTED_NETWORK: ${{ needs.validate-network.outputs.network }}
           EXPECTED_HASH: ${{ needs.build.outputs.wasm-hash }}
@@ -237,6 +265,12 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${CONTRACT_ID:-}" ] || { echo "::error::Deployed contract ID is empty."; exit 1; }
+          ADMIN_SECRET_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id "$ADMIN_SECRET_ARN" \
+            --query SecretString --output text)
+          ADMIN_PUBLIC_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id "$ADMIN_PUBLIC_ARN" \
+            --query SecretString --output text)
           # Contract IDs are network-specific: verify the ID resolves on the expected network.
           if ! stellar contract invoke \
             --id "$CONTRACT_ID" \
@@ -429,31 +463,53 @@ jobs:
           curl -sSL https://github.com/stellar/stellar-cli/releases/download/v22.8.1/stellar-cli-v22.8.1-x86_64-unknown-linux-gnu.tar.gz \
             | tar -xz -C /usr/local/bin stellar
 
+      - name: Assume scoped deployment role
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c6e99d3e3d7b1e6b0b # v4.0.2
+        with:
+          role-to-assume: ${{ env.DEPLOYMENT_ROLE_ARN }}
+          role-session-name: deploy-mainnet-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
       - name: Validate network-specific configuration
         env:
           NETWORK: ${{ needs.validate-network.outputs.network }}
           RPC_URL: ${{ needs.validate-network.outputs.rpc-url }}
           NETWORK_PASSPHRASE: ${{ needs.validate-network.outputs.network-passphrase }}
-          ADMIN_SECRET_KEY: ${{ secrets.MAINNET_ADMIN_SECRET_KEY }}
-          ADMIN_PUBLIC_KEY: ${{ secrets.MAINNET_ADMIN_PUBLIC_KEY }}
+          # Only the mainnet-scoped secret ARNs are requested; no wildcards.
+          MAINNET_ADMIN_SECRET_ARN: ${{ vars.MAINNET_ADMIN_SECRET_ARN }}
+          MAINNET_ADMIN_PUBLIC_ARN: ${{ vars.MAINNET_ADMIN_PUBLIC_ARN }}
         run: |
           set -euo pipefail
           [ "$NETWORK" = "mainnet" ] || { echo "::error::Expected network 'mainnet', got '$NETWORK'."; exit 1; }
           [ -n "${RPC_URL:-}" ] || { echo "::error::RPC URL is not configured for mainnet."; exit 1; }
           [ -n "${NETWORK_PASSPHRASE:-}" ] || { echo "::error::Network passphrase is not configured for mainnet."; exit 1; }
-          [ -n "${ADMIN_SECRET_KEY:-}" ] || { echo "::error::MAINNET_ADMIN_SECRET_KEY secret is missing."; exit 1; }
-          [ -n "${ADMIN_PUBLIC_KEY:-}" ] || { echo "::error::MAINNET_ADMIN_PUBLIC_KEY secret is missing."; exit 1; }
+          [ -n "${MAINNET_ADMIN_SECRET_ARN:-}" ] || { echo "::error::MAINNET_ADMIN_SECRET_ARN is not configured."; exit 1; }
+          [ -n "${MAINNET_ADMIN_PUBLIC_ARN:-}" ] || { echo "::error::MAINNET_ADMIN_PUBLIC_ARN is not configured."; exit 1; }
+          case "$MAINNET_ADMIN_SECRET_ARN" in
+            *'*'*) echo "::error::Wildcard secret ARNs are not permitted."; exit 1 ;;
+            *:secret:vaccichain/mainnet/*) ;;
+            *) echo "::error::MAINNET_ADMIN_SECRET_ARN is not scoped to the mainnet environment."; exit 1 ;;
+          esac
+          case "$MAINNET_ADMIN_PUBLIC_ARN" in
+            *'*'*) echo "::error::Wildcard secret ARNs are not permitted."; exit 1 ;;
+            *:secret:vaccichain/mainnet/*) ;;
+            *) echo "::error::MAINNET_ADMIN_PUBLIC_ARN is not scoped to the mainnet environment."; exit 1 ;;
+          esac
           echo "Network configuration validated for mainnet."
 
       - name: Deploy contract
         id: deploy
         if: steps.decide.outputs.action == 'deploy' || steps.decide.outputs.action == 'upgrade'
         env:
-          ADMIN_SECRET_KEY: ${{ secrets.MAINNET_ADMIN_SECRET_KEY }}
+          ADMIN_SECRET_ARN: ${{ vars.MAINNET_ADMIN_SECRET_ARN }}
           RPC_URL: ${{ needs.validate-network.outputs.rpc-url }}
           NETWORK_PASSPHRASE: ${{ needs.validate-network.outputs.network-passphrase }}
         run: |
           set -euo pipefail
+          ADMIN_SECRET_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id "$ADMIN_SECRET_ARN" \
+            --query SecretString --output text)
           CONTRACT_ID=$(stellar contract deploy \
             --wasm contracts/target/wasm32-unknown-unknown/release/vaccichain.wasm \
             --source "$ADMIN_SECRET_KEY" \
@@ -468,8 +524,8 @@ jobs:
 
       - name: Smoke test (network + artifact hash)
         env:
-          ADMIN_SECRET_KEY: ${{ secrets.MAINNET_ADMIN_SECRET_KEY }}
-          ADMIN_PUBLIC_KEY: ${{ secrets.MAINNET_ADMIN_PUBLIC_KEY }}
+          ADMIN_SECRET_ARN: ${{ vars.MAINNET_ADMIN_SECRET_ARN }}
+          ADMIN_PUBLIC_ARN: ${{ vars.MAINNET_ADMIN_PUBLIC_ARN }}
           CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
           EXPECTED_NETWORK: ${{ needs.validate-network.outputs.network }}
           EXPECTED_HASH: ${{ needs.build.outputs.wasm-hash }}
@@ -478,6 +534,12 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${CONTRACT_ID:-}" ] || { echo "::error::Deployed contract ID is empty."; exit 1; }
+          ADMIN_SECRET_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id "$ADMIN_SECRET_ARN" \
+            --query SecretString --output text)
+          ADMIN_PUBLIC_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id "$ADMIN_PUBLIC_ARN" \
+            --query SecretString --output text)
           # Contract IDs are network-specific: verify the ID resolves on the expected network.
           if ! stellar contract invoke \
             --id "$CONTRACT_ID" \
