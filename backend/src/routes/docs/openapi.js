@@ -26,8 +26,27 @@
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Error' }
+ *     UnprocessableEntity:
+ *       description: Request was well-formed but semantically invalid (UNPROCESSABLE_ENTITY)
+ *       content:
+ *         application/json:
+ *           schema: { $ref: '#/components/schemas/Error' }
  *     NotFound:
  *       description: Resource not found (NOT_FOUND)
+ *       content:
+ *         application/json:
+ *           schema: { $ref: '#/components/schemas/Error' }
+ *     Conflict:
+ *       description: Resource already exists or is in a conflicting state (CONFLICT)
+ *       content:
+ *         application/json:
+ *           schema: { $ref: '#/components/schemas/Error' }
+ *     RateLimited:
+ *       description: Too many requests (RATE_LIMITED); retry after the Retry-After header
+ *       headers:
+ *         Retry-After:
+ *           schema: { type: integer }
+ *           description: Seconds to wait before retrying
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Error' }
@@ -41,6 +60,83 @@
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Error' }
+ *   parameters:
+ *     Offset:
+ *       in: query
+ *       name: offset
+ *       required: false
+ *       schema: { type: integer, minimum: 0, default: 0 }
+ *       description: Number of records to skip
+ *     Limit:
+ *       in: query
+ *       name: limit
+ *       required: false
+ *       schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+ *       description: Maximum number of records to return
+ *
+ * /auth/sep10/challenge:
+ *   post:
+ *     summary: Request a SEP-10 challenge transaction
+ *     description: >
+ *       Returns a signed challenge transaction the caller must sign with their
+ *       Stellar keypair and submit to /auth/sep10/verify. The challenge is
+ *       single-use and expires after SEP10_CHALLENGE_TTL_SECONDS.
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [account]
+ *             additionalProperties: false
+ *             properties:
+ *               account: { type: string, description: Stellar public key (G...) }
+ *     responses:
+ *       200:
+ *         description: Challenge transaction
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 transaction: { type: string, description: Base64 XDR challenge transaction }
+ *                 network_passphrase: { type: string }
+ *                 expires_at: { type: string, format: date-time }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       502: { $ref: '#/components/responses/RpcError' }
+ *
+ * /auth/sep10/verify:
+ *   post:
+ *     summary: Verify a signed SEP-10 challenge and issue a JWT
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [transaction]
+ *             additionalProperties: false
+ *             properties:
+ *               transaction: { type: string, description: Base64 XDR signed challenge transaction }
+ *     responses:
+ *       200:
+ *         description: Authenticated
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 token: { type: string, description: Bearer JWT }
+ *                 wallet: { type: string }
+ *                 role: { type: string, enum: [patient, issuer, admin, verifier] }
+ *                 expires_at: { type: string, format: date-time }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /patient/register:
  *   post:
@@ -64,7 +160,10 @@
  *                 wallet: { type: string }
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /patient/consent:
  *   post:
@@ -89,8 +188,18 @@
  *                 already_consented: { type: boolean }
  *       201:
  *         description: Consent recorded
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 wallet: { type: string }
+ *                 consented_at: { type: string, format: date-time }
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
  *
  * /patient/consent/{wallet}:
  *   get:
@@ -114,14 +223,153 @@
  *                 wallet: { type: string }
  *                 consented: { type: boolean }
  *                 consented_at: { type: string, nullable: true }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       502: { $ref: '#/components/responses/RpcError' }
+ *
+ * /vaccinations/issue:
+ *   post:
+ *     summary: Issue a vaccination record on-chain (issuer)
+ *     description: >
+ *       Requires an authorized issuer JWT. The patient must have recorded
+ *       consent via POST /patient/consent.
+ *     tags: [Vaccinations]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [patient_wallet, vaccine_name, dose_number, administered_at]
+ *             additionalProperties: false
+ *             properties:
+ *               patient_wallet: { type: string, description: Stellar public key of the patient }
+ *               vaccine_name: { type: string }
+ *               dose_number: { type: integer, minimum: 1 }
+ *               administered_at: { type: string, format: date-time }
+ *               lot_number: { type: string }
+ *               notes: { type: string }
+ *     responses:
+ *       201:
+ *         description: Record issued
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 id: { type: string }
+ *                 patient_wallet: { type: string }
+ *                 vaccine_name: { type: string }
+ *                 dose_number: { type: integer }
+ *                 administered_at: { type: string, format: date-time }
+ *                 hash: { type: string, description: Stellar transaction hash }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       422: { $ref: '#/components/responses/UnprocessableEntity' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
+ *
+ * /vaccinations/{id}/revoke:
+ *   post:
+ *     summary: Revoke a vaccination record (issuer or admin)
+ *     tags: [Vaccinations]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             additionalProperties: false
+ *             properties:
+ *               reason: { type: string, minLength: 1 }
+ *     responses:
+ *       200:
+ *         description: Revoked
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 id: { type: string }
+ *                 revoked: { type: boolean }
+ *                 reason: { type: string }
+ *                 hash: { type: string }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
+ *
+ * /vaccinations/verify/batch:
+ *   post:
+ *     summary: Verify up to 100 vaccination records in one request
+ *     description: >
+ *       Accepts a list of record IDs or payloads and returns a per-item result.
+ *       Partial failures are reported per item; the request itself returns 200.
+ *     tags: [Vaccinations]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [items]
+ *             additionalProperties: false
+ *             properties:
+ *               items:
+ *                 type: array
+ *                 minItems: 1
+ *                 maxItems: 100
+ *                 items:
+ *                   type: object
+ *                   required: [id]
+ *                   properties:
+ *                     id: { type: string }
+ *     responses:
+ *       200:
+ *         description: Per-item verification results
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 results:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       id: { type: string }
+ *                       valid: { type: boolean }
+ *                       error: { type: string, nullable: true }
+ *                 count: { type: integer }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
  *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /events:
  *   get:
  *     summary: Recent indexed contract events
  *     tags: [Events]
+ *     parameters:
+ *       - { $ref: '#/components/parameters/Offset' }
+ *       - { $ref: '#/components/parameters/Limit' }
  *     responses:
  *       200:
  *         description: Events
@@ -132,6 +380,66 @@
  *               properties:
  *                 events: { type: array, items: { type: object } }
  *                 count: { type: integer }
+ *                 offset: { type: integer }
+ *                 limit: { type: integer }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
+ *
+ * /analytics/overview:
+ *   get:
+ *     summary: Aggregate vaccination analytics (proxy to the analytics service)
+ *     tags: [Analytics]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: from, schema: { type: string, format: date-time } }
+ *       - { in: query, name: to, schema: { type: string, format: date-time } }
+ *     responses:
+ *       200:
+ *         description: Overview metrics
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 total_records: { type: integer }
+ *                 total_patients: { type: integer }
+ *                 total_issuers: { type: integer }
+ *                 revoked_records: { type: integer }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
+ *
+ * /analytics/issuers/{wallet}:
+ *   get:
+ *     summary: Per-issuer analytics (proxy to the analytics service)
+ *     tags: [Analytics]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: wallet, required: true, schema: { type: string } }
+ *       - { in: query, name: from, schema: { type: string, format: date-time } }
+ *       - { in: query, name: to, schema: { type: string, format: date-time } }
+ *     responses:
+ *       200:
+ *         description: Issuer metrics
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 wallet: { type: string }
+ *                 issued: { type: integer }
+ *                 revoked: { type: integer }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /onboarding/apply:
  *   post:
@@ -145,6 +453,7 @@
  *           schema:
  *             type: object
  *             required: [name, license_number, country, wallet]
+ *             additionalProperties: false
  *             properties:
  *               name: { type: string }
  *               license_number: { type: string }
@@ -163,7 +472,9 @@
  *                 message: { type: string }
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
- *       409: { description: A pending application already exists for this wallet }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *       500: { $ref: '#/components/responses/InternalError' }
  *
  * /onboarding/applications:
  *   get:
@@ -172,11 +483,24 @@
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: status, schema: { type: string, enum: [pending, approved, rejected] } }
+ *       - { $ref: '#/components/parameters/Offset' }
+ *       - { $ref: '#/components/parameters/Limit' }
  *     responses:
- *       200: { description: Applications }
+ *       200:
+ *         description: Applications
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 total: { type: integer }
+ *                 offset: { type: integer }
+ *                 limit: { type: integer }
+ *                 applications: { type: array, items: { type: object } }
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *
  * /onboarding/applications/{id}/review:
  *   post:
@@ -192,6 +516,7 @@
  *           schema:
  *             type: object
  *             required: [decision]
+ *             additionalProperties: false
  *             properties:
  *               decision: { type: string, enum: [approved, rejected] }
  *               reviewer_note: { type: string }
@@ -204,13 +529,25 @@
  *               type: object
  *               properties:
  *                 id: { type: string }
- *                 status: { type: string }
+ *                 status: { type: string, enum: [approved, rejected] }
  *                 wallet: { type: string }
- *       202: { description: Multi-sig approval pending }
+ *       202:
+ *         description: Multi-sig approval pending
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 proposal_id: { type: string }
+ *                 status: { type: string, enum: [pending] }
+ *                 approvals: { type: integer }
+ *                 required: { type: integer }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
  *       404: { $ref: '#/components/responses/NotFound' }
- *       409: { description: Application already reviewed }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /admin/issuers:
@@ -218,14 +555,25 @@
  *     summary: List authorized issuers (admin)
  *     tags: [Admin]
  *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { $ref: '#/components/parameters/Offset' }
+ *       - { $ref: '#/components/parameters/Limit' }
  *     responses:
  *       200:
  *         description: Issuers
  *         content:
  *           application/json:
- *             schema: { type: object, properties: { issuers: { type: array, items: { type: object } } } }
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 total: { type: integer }
+ *                 offset: { type: integer }
+ *                 limit: { type: integer }
+ *                 issuers: { type: array, items: { type: object } }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *       500: { $ref: '#/components/responses/InternalError' }
  *   post:
  *     summary: Authorize an issuer on-chain (admin)
@@ -235,7 +583,12 @@
  *       required: true
  *       content:
  *         application/json:
- *           schema: { type: object, required: [address], properties: { address: { type: string } } }
+ *           schema:
+ *             type: object
+ *             required: [address]
+ *             additionalProperties: false
+ *             properties:
+ *               address: { type: string }
  *     responses:
  *       201:
  *         description: Authorized
@@ -250,7 +603,10 @@
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /admin/issuers/{wallet}:
  *   delete:
@@ -274,7 +630,9 @@
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
  *       404: { $ref: '#/components/responses/NotFound' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *       500: { $ref: '#/components/responses/InternalError' }
+ *       502: { $ref: '#/components/responses/RpcError' }
  *
  * /admin/audit:
  *   get:
@@ -284,8 +642,8 @@
  *     parameters:
  *       - { in: query, name: from, schema: { type: string, format: date-time } }
  *       - { in: query, name: to, schema: { type: string, format: date-time } }
- *       - { in: query, name: offset, schema: { type: integer, minimum: 0 } }
- *       - { in: query, name: limit, schema: { type: integer, minimum: 1 } }
+ *       - { $ref: '#/components/parameters/Offset' }
+ *       - { $ref: '#/components/parameters/Limit' }
  *     responses:
  *       200:
  *         description: Audit entries
@@ -301,16 +659,42 @@
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *
  * /admin/api-keys:
  *   get:
  *     summary: List verifier API keys (admin; raw keys are never returned)
  *     tags: [Admin]
  *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { $ref: '#/components/parameters/Offset' }
+ *       - { $ref: '#/components/parameters/Limit' }
  *     responses:
- *       200: { description: API key metadata }
+ *       200:
+ *         description: API key metadata
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 total: { type: integer }
+ *                 offset: { type: integer }
+ *                 limit: { type: integer }
+ *                 keys:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       id: { type: string }
+ *                       prefix: { type: string }
+ *                       label: { type: string }
+ *                       scopes: { type: array, items: { type: string } }
+ *                       created_at: { type: string, format: date-time }
+ *                       revoked_at: { type: string, nullable: true }
+ *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *   post:
  *     summary: Create a verifier API key (admin; raw key shown once)
  *     tags: [Admin]
@@ -319,21 +703,33 @@
  *       required: true
  *       content:
  *         application/json:
- *           schema: { type: object, required: [label], properties: { label: { type: string } } }
+ *           schema:
+ *             type: object
+ *             required: [label]
+ *             additionalProperties: false
+ *             properties:
+ *               label: { type: string, minLength: 1 }
+ *               scopes:
+ *                 type: array
+ *                 items: { type: string }
+ *                 description: Optional scopes; defaults to ["verify"]
  *     responses:
  *       201:
- *         description: Created
+ *         description: Created; the raw key is returned exactly once
  *         content:
  *           application/json:
  *             schema:
  *               type: object
  *               properties:
  *                 id: { type: string }
- *                 label: { type: string }
- *                 key: { type: string }
+ *                 prefix: { type: string }
+ *                 api_key: { type: string, description: Raw key; not retrievable later }
+ *                 scopes: { type: array, items: { type: string } }
+ *                 created_at: { type: string, format: date-time }
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *
  * /admin/api-keys/{id}:
  *   delete:
@@ -350,6 +746,38 @@
  *             schema: { type: object, properties: { revoked: { type: boolean } } }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
+ *
+ * /admin/api-keys/{id}/rotate:
+ *   post:
+ *     summary: Rotate a verifier API key (admin; new raw key shown once)
+ *     description: >
+ *       Issues a replacement key with the same scopes. The previous key keeps
+ *       working for API_KEY_ROTATION_OVERLAP_SECONDS, then is revoked.
+ *     tags: [Admin]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: Rotated
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 id: { type: string }
+ *                 prefix: { type: string }
+ *                 api_key: { type: string, description: New raw key; not retrievable later }
+ *                 scopes: { type: array, items: { type: string } }
+ *                 created_at: { type: string, format: date-time }
+ *                 previous_expires_at: { type: string, format: date-time }
+ *       401: { $ref: '#/components/responses/Unauthenticated' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *
  * /admin/jwt/rotate:
  *   post:
@@ -363,6 +791,7 @@
  *         application/json:
  *           schema:
  *             type: object
+ *             additionalProperties: false
  *             properties:
  *               new_secret: { type: string, minLength: 32 }
  *               new_kid: { type: string }
@@ -381,6 +810,7 @@
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *       500: { $ref: '#/components/responses/InternalError' }
  *
  * /admin/multisig/approve:
@@ -392,12 +822,30 @@
  *       required: true
  *       content:
  *         application/json:
- *           schema: { type: object, required: [proposal_id], properties: { proposal_id: { type: string } } }
+ *           schema:
+ *             type: object
+ *             required: [proposal_id]
+ *             additionalProperties: false
+ *             properties:
+ *               proposal_id: { type: string }
  *     responses:
- *       200: { description: Approval recorded; includes approval count and status }
+ *       200:
+ *         description: Approval recorded
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 proposal_id: { type: string }
+ *                 approvals: { type: integer }
+ *                 required: { type: integer }
+ *                 status: { type: string, enum: [pending, executed, rejected] }
  *       400: { $ref: '#/components/responses/ValidationFailed' }
  *       401: { $ref: '#/components/responses/Unauthenticated' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *       429: { $ref: '#/components/responses/RateLimited' }
  *
  * /admin/multisig/proposals/{id}:
  *   get:
@@ -407,9 +855,11 @@
  *     parameters:
  *       - { in: path, name: id, required: true, schema: { type: string } }
  *     responses:
- *       200: { description: Proposal }
- *       401: { $ref: '#/components/responses/Unauthenticated' }
- *       403: { $ref: '#/components/responses/Forbidden' }
- *       404: { $ref: '#/components/responses/NotFound' }
- */
-module.exports = {};
+ *       200:
+ *         description: Proposal
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *

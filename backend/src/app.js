@@ -118,7 +118,7 @@ app.use((req, res, next) => {
 // ---------------------------------------------------------------------------
 
 app.use(cors({
-  exposedHeaders: ['API-Version', 'Deprecation', 'Link'],
+  exposedHeaders: ['API-Version', 'Deprecation', 'Link', 'Sunset'],
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or curl requests)
     if (!origin || allowedOrigins.includes(origin)) {
@@ -175,18 +175,28 @@ v1.use('/verify/batch', batchVerifyLimiter);
 v1.use('/analytics', analyticsProxyRoutes);
 app.use('/v1', v1);
 
-// Legacy unversioned routes: 308 (method and body preserved) to /v1. No handlers are
-// mounted here, so both forms always reach the same code. See docs/api-routes.md.
-app.use(
-  ['/auth', '/vaccination', '/verify', '/admin', '/patient', '/events', '/onboarding'],
-  apiVersion,
-  (req, res) => {
-    const target = `/v1${req.originalUrl}`;
-    res.setHeader('Deprecation', 'true');
-    res.setHeader('Link', `<${encodeURI(target)}>; rel="successor-version"`);
-    res.redirect(308, target);
-  }
-);
+// Legacy unversioned routes: 308 (method, body and query string preserved) to /v1.
+// No handlers are mounted here, so both forms always reach the same code.
+// Every unversioned API prefix must be listed; health probes and the Swagger UI
+// stay unversioned and are never redirected. See docs/api-routes.md.
+const LEGACY_API_PREFIXES = [
+  '/auth',
+  '/vaccination',
+  '/verify',
+  '/admin',
+  '/patient',
+  '/events',
+  '/onboarding',
+  '/analytics',
+];
+
+app.use(LEGACY_API_PREFIXES, apiVersion, (req, res) => {
+  const target = `/v1${req.originalUrl}`;
+  res.setHeader('Deprecation', 'true');
+  res.setHeader('Link', `<${encodeURI(target)}>; rel="successor-version"`);
+  res.setHeader('API-Version', '1');
+  res.redirect(308, target);
+});
 
 // Observable background job status (indexer poller + offloaded batch verification).
 // Heavy work is executed by background workers, never synchronously in handlers.

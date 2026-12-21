@@ -32,10 +32,33 @@ served by a duplicate handler, so there are no conflicting route mounts.
 | Analytics rates | `GET /v1/analytics/rates` | `GET /analytics/*` → 308 to `/v1/analytics/*` |
 | Analytics issuers | `GET /v1/analytics/issuers` | `GET /analytics/*` → 308 to `/v1/analytics/*` |
 | Analytics anomalies | `GET /v1/analytics/anomalies` | `GET /analytics/*` → 308 to `/v1/analytics/*` |
+| Batch verify | `POST /v1/verify/batch` | `POST /verify/*` → 308 to `/v1/verify/*` |
 
-## Unversioned (always available)
+## Deprecation headers
 
-- `GET /health` — health check (not versioned).
+Every legacy unversioned request that is redirected to its `/v1/` successor
+receives the following response headers:
+
+| Header | Value |
+|---|---|
+| `Location` | The canonical `/v1/...` path (308 Permanent Redirect) |
+| `Deprecation` | `true` |
+| `Link` | `<https://api.vaccichain.example/v1/...>; rel="successor-version"` |
+| `API-Version` | `1` |
+
+The `API-Version: 1` header is also emitted on every `/v1` response, including
+redirect targets and error responses.
+
+## Unversioned infrastructure routes
+
+These routes are infrastructure-only. They are **not** versioned, are **never**
+redirected to `/v1/`, and do not emit `Deprecation` or `Link` headers:
+
+- `GET /health` — liveness/health check.
+- `GET /health/live` — liveness probe.
+- `GET /health/ready` — readiness probe.
+- `GET /ready` — readiness alias.
+- Swagger UI (`/docs`, `/docs/`) — interactive API reference.
 
 ## Notes
 
@@ -44,3 +67,5 @@ served by a duplicate handler, so there are no conflicting route mounts.
   a versioned path.
 - The analytics proxy (`/v1/analytics/*`) forwards only the documented paths
   (`/rates`, `/issuers`, `/anomalies`) to the internal analytics service.
+- Routes that are not mounted in the application are intentionally absent from
+  this inventory; do not document or link to them.

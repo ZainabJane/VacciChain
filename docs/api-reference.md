@@ -2,16 +2,55 @@
 
 Base URL: `http://localhost:4000/v1`
 
-This document lists primary endpoints, request/response schemas, authentication requirements, and examples.
+This document lists the versioned API endpoints, request/response schemas,
+authentication requirements, and executable examples. Every example below is
+exercised against a local test stack by
+`backend/test/api-reference.examples.test.ts`; if you change an endpoint,
+update that test and this document together.
 
-## Authentication
+## Conventions
+
+### Authentication
 
 - SEP-10 flow issues a JWT on successful verification.
-- Include JWT as `Authorization: Bearer <token>` for protected endpoints.
+- Include the JWT as `Authorization: Bearer <token>` for protected endpoints.
+- Third-party verifiers may authenticate with an API key via `X-API-Key`
+  instead of a JWT (see [Verifier API Keys](#verifier-api-keys)).
 
----
+### Error shape
 
-## Rate limiting
+All error responses use the same envelope:
+
+```json
+{
+  "error": "Human-readable summary",
+  "code": "VALIDATION_FAILED",
+  "requestId": "req_01HZX8Y7V6QK3M2N4P5R6S7T8U",
+  "details": { "field": "limit" }
+}
+```
+
+- `error`: human-readable message; do not branch on this string.
+- `code`: stable machine-readable error code (table below).
+- `requestId`: correlation id, also returned in the `X-Request-Id` response header.
+- `details`: optional object with field-level context; may be omitted.
+
+| `code` | HTTP status | Meaning |
+|--------|-------------|---------|
+| `VALIDATION_FAILED` | 400 | Request body or query failed schema validation |
+| `UNAUTHENTICATED` | 401 | Missing or malformed credentials |
+| `TOKEN_INVALID` | 401 | JWT signature invalid, expired, or challenge verification failed |
+| `FORBIDDEN` | 403 | Authenticated but not permitted (role, scope, or issuer state) |
+| `NOT_FOUND` | 404 | Resource does not exist |
+| `RATE_LIMITED` | 429 | Rate limit exceeded |
+| `RPC_ERROR` | 502 | Stellar RPC or contract call failed |
+| `INTERNAL_ERROR` | 500 | Unexpected server error |
+
+Domain-specific codes (`DUPLICATE_RECORD`, `CONSENT_ABSENT`, `CONSENT_REVOKED`,
+`CONSENT_CHANGED`, `ISSUER_UNAUTHORIZED`) are documented with the endpoints
+that emit them.
+
+### Rate limiting
 
 Sensitive endpoints are rate limited per trusted client identity. The client
 identity is derived from the connection's remote address; forwarding headers
@@ -21,9 +60,9 @@ untrusted peers are ignored.
 
 Rate-limited endpoints:
 
-- `POST /auth/sep10`
-- `POST /auth/verify`
-- `GET /verify/:wallet` (public verification)
+- `POST /v1/auth/sep10`
+- `POST /v1/auth/verify`
+- `GET /v1/verify/:wallet` (public verification)
 - Onboarding endpoints
 - `POST /batch/verify` (analytics service)
 
@@ -34,55 +73,72 @@ Every rate-limited response includes:
 - `RateLimit-Reset`: seconds until the window resets
 - `Retry-After`: seconds to wait before retrying (present on 429 responses)
 
-When a limit is exceeded the endpoint returns 429 with a documented body:
+When a limit is exceeded the endpoint returns 429 with the standard error
+envelope:
 
 ```json
 {
-  "error": "rate_limited",
-  "retryAfter": 30
+  "error": "Too many requests",
+  "code": "RATE_LIMITED",
+  "requestId": "req_01HZX8Y7V6QK3M2N4P5R6S7T8U",
+  "details": { "retryAfter": 30 }
 }
 ```
 
-`retryAfter` is the number of seconds until the client may retry, matching the
-`Retry-After` header.
+`details.retryAfter` is the number of seconds until the client may retry,
+matching the `Retry-After` header.
 
 ---
 
-## POST /auth/sep10
+## POST /v1/auth/sep10
 
 Generates a SEP-10 challenge transaction for the provided public key.
 
 Request:
 ```json
-{ "public_key": "G..." }
+{ "public_key": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7" }
 ```
 
 Response (200):
 ```json
-{ "challenge": "<base64-xdr>" }
+{
+  "transaction": "AAAAAgAAAAB...",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "nonce": "b7f3c2e1-9a4d-4c8e-8f1a-2d6e7c9b0a11"
+}
 ```
 
 Errors:
-- 400: missing or invalid `public_key`
+- 400 `VALIDATION_FAILED`: missing or invalid `public_key`
+- 429 `RATE_LIMITED`: see Rate limiting
 
 ---
 
-## POST /auth/verify
+## POST /v1/auth/verify
 
-Verify signed SEP-10 challenge and return JWT.
+Verify a signed SEP-10 challenge and return a JWT.
 
 Request:
 ```json
-{ "signed_xdr": "<base64-xdr>" }
+{ "transaction": "AAAAAgAAAAB..." }
 ```
 
 Response (200):
 ```json
-{ "token": "<jwt>", "expires_in": 3600 }
+{
+  "token": "<jwt>",
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "role": "patient",
+  "expires_in": 3600
+}
 ```
 
+`role` is one of `patient`, `issuer`, `admin`.
+
 Errors:
-- 401: invalid signature or expired challenge
+- 400 `VALIDATION_FAILED`: missing `transaction`
+- 401 `TOKEN_INVALID`: invalid signature, unknown nonce, or expired challenge
+- 429 `RATE_LIMITED`: see Rate limiting
 
 ---
 
@@ -153,7 +209,7 @@ Errors:
 
 ---
 
-## POST /vaccination/issue
+## POST /v1/vaccination/issue
 
 Mint a vaccination NFT for a patient. Issuer-only action.
 
@@ -164,7 +220,7 @@ Headers:
 Request body:
 ```json
 {
-  "patient_wallet": "G...",
+  "patient_wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
   "vaccine": "COVID-19",
   "date": "2026-05-01",
   "batch": "BATCH-123",
@@ -190,16 +246,19 @@ Response (201):
 ```json
 {
   "token_id": "abc123",
-  "contract_tx": "<hash>",
+  "contract_tx": "5f2b1c0d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c",
   "issued_at": "2026-05-01T12:34:56Z"
 }
 ```
 
 Errors:
-- 400: validation error (missing fields, ambiguous or invalid date/timestamp)
-- 403: issuer not authorized (issuer not `Active`)
-- 409: duplicate record detected (see Duplicate-record detection)
-- 429: rate limited (see Rate limiting)
+- 400 `VALIDATION_FAILED`: missing fields, ambiguous or invalid date/timestamp
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid issuer JWT
+- 403 `ISSUER_UNAUTHORIZED`: issuer not authorized (issuer not `Active`)
+- 409 `DUPLICATE_RECORD`: duplicate record detected (see Duplicate-record detection)
+- 422 `CONSENT_ABSENT` / `CONSENT_REVOKED` / `CONSENT_CHANGED`: see Consent & Allowlist Semantics
+- 429 `RATE_LIMITED`: see Rate limiting
+- 502 `RPC_ERROR`: contract call failed
 
 ### Idempotency contract
 
@@ -214,12 +273,15 @@ Mint requests are idempotent end to end when an `Idempotency-Key` header is supp
 
 ---
 
-## GET /vaccination/:wallet
+## GET /v1/vaccination/:wallet
 
 Fetch vaccination records for a wallet, paginated.
 
+Headers:
+- `Authorization: Bearer <jwt>` (or `X-API-Key` with the `records:read` scope)
+
 Query parameters:
-- `page` (integer, default `1`, minimum `1`): 1-based page number.
+- `offset` (integer, default `0`, minimum `0`): number of records to skip.
 - `limit` (integer, default `20`, minimum `1`, maximum `100`): page size. Requests above the maximum are rejected.
 
 Ordering is stable: records are sorted by `created_at` descending, then by `token_id` descending as a tiebreaker. This ordering is deterministic across pages, so records added during pagination appear at the front and do not cause existing records to be skipped or duplicated within a page boundary.
@@ -227,39 +289,49 @@ Ordering is stable: records are sorted by `created_at` descending, then by `toke
 Response (200):
 ```json
 {
-  "wallet": "G...",
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
   "data": [
-    { "token_id": "abc123", "vaccine":"COVID-19", "date":"2026-05-01", "issuer":"G..." }
+    {
+      "token_id": "abc123",
+      "vaccine": "COVID-19",
+      "date": "2026-05-01",
+      "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H"
+    }
   ],
-  "total": 42,
-  "page": 1,
-  "limit": 20,
-  "has_more": true,
-  "next_page": 2
+  "pagination": {
+    "offset": 0,
+    "limit": 20,
+    "total": 42,
+    "has_more": true,
+    "next_offset": 20
+  }
 }
 ```
 
 Metadata fields:
 - `data`: records for the current page.
-- `total`: total number of records for the wallet.
-- `page`: current page number.
-- `limit`: effective page size.
-- `has_more`: `true` when further pages exist.
-- `next_page`: next page number, or `null` on the last page.
+- `pagination.offset`: offset used for this page.
+- `pagination.limit`: effective page size.
+- `pagination.total`: total number of records for the wallet.
+- `pagination.has_more`: `true` when further pages exist.
+- `pagination.next_offset`: offset to request the next page, or `null` on the last page.
 
-An empty dataset returns `200` with `data: []`, `total: 0`, `has_more: false`, and `next_page: null`. A page beyond the last page returns `200` with an empty `data` array.
+An empty dataset returns `200` with `data: []`, `pagination.total: 0`, `pagination.has_more: false`, and `pagination.next_offset: null`. An offset beyond the last record returns `200` with an empty `data` array.
 
 Errors:
-- 400: invalid `page` or `limit` (non-integer, below minimum, or above the maximum page size)
-- 404: wallet not found (no records)
+- 400 `VALIDATION_FAILED`: invalid `offset` or `limit` (non-integer, below minimum, or above the maximum page size)
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid credentials
+- 403 `FORBIDDEN`: API key lacks the `records:read` scope
+- 404 `NOT_FOUND`: wallet not found (no records)
 
-Revoked records are excluded from `records`; see Revocation semantics.
+Revoked records are excluded from `data`; see Revocation semantics.
 
 ---
 
-## GET /verify/:wallet
+## GET /v1/verify/:wallet
 
-Public endpoint returning aggregated verification result.
+Public endpoint returning aggregated verification result. Authenticate with a
+JWT or with `X-API-Key` carrying the `verify:read` scope.
 
 The response always includes a `status` field that distinguishes the four possible data states. Clients MUST branch on `status` and MUST NOT treat `verified` alone as a medical determination.
 
@@ -273,36 +345,61 @@ The response always includes a `status` field that distinguishes the four possib
 Response (200) — valid:
 ```json
 {
-  "wallet": "G...",
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
   "status": "valid",
   "verified": true,
-  "records": [ { "vaccine":"COVID-19", "date":"2026-05-01", "issuer":"G..." } ]
+  "records": [
+    {
+      "vaccine": "COVID-19",
+      "date": "2026-05-01",
+      "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H"
+    }
+  ]
 }
 ```
 
 Response (200) — revoked:
 ```json
 {
-  "wallet": "G...",
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
   "status": "revoked",
   "verified": false,
-  "records": [ { "vaccine":"COVID-19", "date":"2026-05-01", "issuer":"G...", "revoked": true } ]
+  "records": [
+    {
+      "vaccine": "COVID-19",
+      "date": "2026-05-01",
+      "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+      "revoked": true
+    }
+  ]
 }
 ```
 
 Response (200) — absent:
 ```json
-{ "wallet": "G...", "status": "absent", "verified": false, "records": [] }
+{
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "status": "absent",
+  "verified": false,
+  "records": []
+}
 ```
 
 Response (200) — unavailable:
 ```json
-{ "wallet": "G...", "status": "unavailable", "verified": false, "records": [] }
+{
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "status": "unavailable",
+  "verified": false,
+  "records": []
+}
 ```
 
 Errors:
-- 400: malformed wallet address
-- 429: rate limited (see Rate limiting)
+- 400 `VALIDATION_FAILED`: malformed wallet address
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid credentials
+- 403 `FORBIDDEN`: API key lacks the `verify:read` scope
+- 429 `RATE_LIMITED`: see Rate limiting
 
 Revoked records are excluded and never counted as valid; see Revocation semantics.
 
@@ -325,15 +422,176 @@ not private; this endpoint only limits what the API surfaces.
 Issuance requires the patient wallet to be allowlisted and consent to be granted.
 Consent state transitions and API behavior:
 
-| Consent state | Issuance (`POST /vaccination/issue`) | Verification (`GET /verify/:wallet`) |
-|---------------|--------------------------------------|--------------------------------------|
-| Absent        | 422 `CONSENT_ABSENT`                 | Records hidden; `verified: false`    |
-| Granted       | 201 (allowed)                        | Records returned (public fields only)|
-| Revoked       | 422 `CONSENT_REVOKED`                | Records hidden; `verified: false`    |
-| Changed       | 422 `CONSENT_CHANGED` (re-consent required) | Reflects latest granted scope |
+| Consent state | Issuance (`POST /v1/vaccination/issue`) | Verification (`GET /v1/verify/:wallet`) |
+|---------------|-----------------------------------------|-----------------------------------------|
+| Absent        | 422 `CONSENT_ABSENT`                    | Records hidden; `verified: false`       |
+| Granted       | 201 (allowed)                           | Records returned (public fields only)   |
+| Revoked       | 422 `CONSENT_REVOKED`                   | Records hidden; `verified: false`       |
+| Changed       | 422 `CONSENT_CHANGED` (re-consent required) | Reflects latest granted scope       |
 
 An unauthorized issuance (issuer not allowlisted or consent not granted) is
 rejected before any contract call is made.
+
+### POST /v1/consent/grant
+
+Record patient consent for an issuer. Patient-only action.
+
+Headers:
+- `Authorization: Bearer <patient_jwt>`
+
+Request:
+```json
+{
+  "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  "scope": ["issue", "verify"]
+}
+```
+
+Response (200):
+```json
+{
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  "state": "granted",
+  "scope": ["issue", "verify"],
+  "updated_at": "2026-05-01T12:34:56Z"
+}
+```
+
+### POST /v1/consent/revoke
+
+Revoke previously granted consent. Patient-only action.
+
+Headers:
+- `Authorization: Bearer <patient_jwt>`
+
+Request:
+```json
+{ "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H" }
+```
+
+Response (200):
+```json
+{
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  "state": "revoked",
+  "updated_at": "2026-05-01T12:34:56Z"
+}
+```
+
+### GET /v1/consent/:wallet
+
+Return the consent state for a wallet. Authenticated patient or admin.
+
+Response (200):
+```json
+{
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "consents": [
+    {
+      "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+      "state": "granted",
+      "scope": ["issue", "verify"],
+      "updated_at": "2026-05-01T12:34:56Z"
+    }
+  ]
+}
+```
+
+Errors (all consent endpoints):
+- 400 `VALIDATION_FAILED`: malformed wallet or issuer address
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid JWT
+- 403 `FORBIDDEN`: caller is not the wallet owner or an admin
+
+---
+
+## POST /v1/vaccination/:tokenId/revoke
+
+Revoke a single vaccination record. Issuer-only action; see Revocation semantics.
+
+Headers:
+- `Authorization: Bearer <issuer_jwt>`
+
+Request:
+```json
+{ "reason": "issued in error" }
+```
+
+Response (200):
+```json
+{
+  "token_id": "abc123",
+  "revoked": true,
+  "revoked_at": "2026-05-02T09:00:00Z",
+  "contract_tx": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b"
+}
+```
+
+Errors:
+- 400 `VALIDATION_FAILED`: missing `tokenId`
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid issuer JWT
+- 403 `ISSUER_UNAUTHORIZED`: caller did not issue the record or is not `Active`
+- 404 `NOT_FOUND`: unknown `tokenId`
+- 409 `DUPLICATE_RECORD`: record was already revoked (idempotent replay returns 200)
+- 502 `RPC_ERROR`: contract call failed
+
+---
+
+## Onboarding
+
+### POST /v1/onboarding/issuer
+
+Register an issuer for allowlisting. Admin-only.
+
+Headers:
+- `Authorization: Bearer <admin_jwt>`
+
+Request:
+```json
+{
+  "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  "name": "Clinic A"
+}
+```
+
+Response (201):
+```json
+{
+  "issuer": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  "name": "Clinic A",
+  "state": "Active",
+  "created_at": "2026-05-01T12:34:56Z"
+}
+```
+
+### POST /v1/onboarding/patient
+
+Register a patient wallet for allowlisting. Admin-only.
+
+Headers:
+- `Authorization: Bearer <admin_jwt>`
+
+Request:
+```json
+{ "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7" }
+```
+
+Response (201):
+```json
+{
+  "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "allowlisted": true,
+  "created_at": "2026-05-01T12:34:56Z"
+}
+```
+
+Errors (both onboarding endpoints):
+- 400 `VALIDATION_FAILED`: malformed address or missing fields
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid admin JWT
+- 403 `FORBIDDEN`: caller is not an admin
+- 409 `DUPLICATE_RECORD`: address already registered
+- 429 `RATE_LIMITED`: see Rate limiting
 
 ---
 
@@ -393,11 +651,12 @@ Each key is created with an explicit list of scopes. Supported scopes:
 
 | Scope | Grants access to |
 | --- | --- |
-| `verify:read` | `GET /verify/:wallet` |
-| `records:read` | `GET /vaccination/:wallet` |
-| `records:write` | `POST /vaccination/issue` (issuer keys only) |
+| `verify:read` | `GET /v1/verify/:wallet` |
+| `records:read` | `GET /v1/vaccination/:wallet` |
+| `records:write` | `POST /v1/vaccination/issue` (issuer keys only) |
 
-Requests to endpoints outside the key's scopes return `403`.
+Requests to endpoints outside the key's scopes return `403` with code
+`FORBIDDEN`.
 
 ### Lifecycle
 
@@ -421,7 +680,7 @@ prefix, actor, timestamp, and outcome. Emitted events:
 
 ---
 
-## POST /admin/api-keys
+## POST /v1/admin/api-keys
 
 Provision a new verifier API key. Admin-only.
 
@@ -439,7 +698,7 @@ Request:
 Response (201):
 ```json
 {
-  "id": "key_01H...",
+  "id": "key_01HZX8Y7V6QK3M2N4P5R6S7T8U",
   "prefix": "vck_ab12cd",
   "api_key": "vck_ab12cd_<secret>",
   "scopes": ["verify:read", "records:read"],
@@ -448,12 +707,13 @@ Response (201):
 ```
 
 Errors:
-- 400: missing label or unknown scope
-- 403: caller is not an admin
+- 400 `VALIDATION_FAILED`: missing label or unknown scope
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid admin JWT
+- 403 `FORBIDDEN`: caller is not an admin
 
 ---
 
-## POST /admin/api-keys/:id/rotate
+## POST /v1/admin/api-keys/:id/rotate
 
 Rotate the secret for an existing key. Admin-only.
 
@@ -468,7 +728,7 @@ Request:
 Response (200):
 ```json
 {
-  "id": "key_01H...",
+  "id": "key_01HZX8Y7V6QK3M2N4P5R6S7T8U",
   "prefix": "vck_ab12cd",
   "api_key": "vck_ab12cd_<new_secret>",
   "previous_valid_until": "2026-05-02T12:34:56Z"
@@ -476,12 +736,14 @@ Response (200):
 ```
 
 Errors:
-- 404: key not found
-- 409: key is revoked
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid admin JWT
+- 403 `FORBIDDEN`: caller is not an admin
+- 404 `NOT_FOUND`: key not found
+- 409 `DUPLICATE_RECORD`: key is revoked
 
 ---
 
-## DELETE /admin/api-keys/:id
+## DELETE /v1/admin/api-keys/:id
 
 Revoke a key immediately. Admin-only.
 
@@ -491,7 +753,9 @@ Headers:
 Response (204): no body.
 
 Errors:
-- 404: key not found
+- 401 `UNAUTHENTICATED` / `TOKEN_INVALID`: missing or invalid admin JWT
+- 403 `FORBIDDEN`: caller is not an admin
+- 404 `NOT_FOUND`: key not found
 
 ---
 
@@ -506,13 +770,39 @@ Response:
 ```
 
 ### POST /batch/verify
-Request: `{"wallets": ["G...", "G..."]}`
-Response: `{"results": [{"wallet":"G...","status":"valid","verified":true}]}`
+Request:
+```json
+{
+  "wallets": [
+    "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+    "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H"
+  ]
+}
+```
 
-Each result carries the same `status` enum as `GET /verify/:wallet` (`valid`, `revoked`, `absent`, `unavailable`). Entries with `status: "unavailable"` indicate a retrieval failure and MUST NOT be interpreted as valid verification.
+Response:
+```json
+{
+  "results": [
+    {
+      "wallet": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+      "status": "valid",
+      "verified": true
+    },
+    {
+      "wallet": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+      "status": "absent",
+      "verified": false
+    }
+  ]
+}
+```
+
+Each result carries the same `status` enum as `GET /v1/verify/:wallet` (`valid`, `revoked`, `absent`, `unavailable`). Entries with `status: "unavailable"` indicate a retrieval failure and MUST NOT be interpreted as valid verification.
 
 Errors:
-- 429: rate limited (see Rate limiting)
+- 400 `VALIDATION_FAILED`: `wallets` missing or not an array of valid addresses
+- 429 `RATE_LIMITED`: see Rate limiting
 
 ---
 

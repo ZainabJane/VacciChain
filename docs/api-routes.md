@@ -33,5 +33,26 @@ preserving method, body and query string, with `Deprecation: true` and a
 | POST | `/v1/onboarding/apply` | `/onboarding/apply` |
 | GET | `/v1/onboarding/applications` | `/onboarding/applications` |
 | POST | `/v1/onboarding/applications/:id/review` | `/onboarding/applications/:id/review` |
+| POST | `/v1/verify/batch` | `/verify/batch` |
+| GET | `/v1/analytics/rates` | `/analytics/rates` |
+| GET | `/v1/analytics/issuers` | `/analytics/issuers` |
+| GET | `/v1/analytics/anomalies` | `/analytics/anomalies` |
 
-`/health` and the Swagger UI are infrastructure routes: unversioned, never redirected.
+## Legacy redirect contract
+
+Every legacy (unversioned) path in the table above is answered with
+`308 Permanent Redirect` to its canonical `/v1` path. The redirect:
+
+- preserves the HTTP method, request body and query string;
+- carries `Deprecation: true`;
+- carries `Link: </v1/...>; rel="successor-version"` pointing at the canonical path;
+- carries `API-Version: 1`.
+
+Canonical `/v1` responses also send `API-Version: 1`. Clients should follow the
+`Link` header rather than string-replacing the path prefix.
+
+## Infrastructure routes
+
+`/health`, `/health/live`, `/health/ready`, `/ready` and the Swagger UI are
+infrastructure routes: unversioned, never redirected, and not listed in the table
+above.
