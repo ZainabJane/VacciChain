@@ -84,6 +84,51 @@ Every state transition is recorded with audit metadata so there is a clear, tamp
 
 Invalid transitions (e.g., approving an already-approved application) and unauthorized transitions (e.g., an issuer attempting to approve themselves) are rejected by the system and are not persisted.
 
+### Onboarding Status Notifications
+
+VacciChain keeps you informed as your issuer application moves through review. Notifications are sent automatically when your application status changes.
+
+#### When You'll Be Notified
+
+| Status Change | Notification Sent | What It Means |
+|---------------|-------------------|---------------|
+| **Application received** | Yes | Your application was submitted successfully and is now **Pending** review. |
+| **Needs changes** | Yes | An administrator has requested changes before your application can be approved. Follow the instructions in your notification and resubmit. |
+| **Approved** | Yes | Your application has been approved. You can now issue and revoke records. |
+| **Rejected** | Yes | Your application has been rejected. Contact your administrator to discuss next steps. |
+
+#### Approved Notification Channel
+
+Status notifications are delivered through the **email address registered on your issuer application** — the only channel approved for onboarding status updates. Notifications are never sent via unapproved channels (such as social media or third-party messaging apps).
+
+> **Tip:** Keep your registered email address up to date. If it changes, contact your VacciChain administrator so future notifications reach you.
+
+#### What the Notification Includes
+
+To protect your privacy, notifications contain only the **minimal details** needed to understand the status change:
+
+- ✅ Your application status (received, needs changes, approved, or rejected)
+- ✅ The date of the status change
+- ✅ A link to sign in to the VacciChain application for full details
+- ✅ For "needs changes" or "rejected" statuses, a brief summary of the reason
+
+Notifications **never** include:
+
+- ❌ Your wallet recovery phrase or private keys
+- ❌ Patient data or records
+- ❌ Full administrative notes or internal review details
+
+Always sign in to the VacciChain application to view the complete status and any administrator notes.
+
+#### If a Notification Fails to Deliver
+
+Notification delivery is handled separately from your application state:
+
+- **Your application status is never changed or rolled back** because a notification could not be delivered. If your application shows **Approved**, it is approved — even if you did not receive the email.
+- **Delivery failures are recorded and visible to administrators**, who can follow up with you directly or resend the notification.
+- If you believe you missed a notification, sign in to the VacciChain application to check your current status, or contact your administrator.
+=======
+
 ### Understanding Your Role
 
 As an issuer, you have:
@@ -275,6 +320,16 @@ All revocations are logged with:
 5. If you have not applied yet, submit an application with your Stellar public key
 6. Refresh the page after your application is approved
 
+### "I Didn't Receive a Status Notification"
+
+**Problem**: Your application status changed, but you did not receive an email notification.
+
+**Solution**:
+1. Check your spam or junk folder
+2. Confirm the email address registered on your application is correct
+3. Sign in to the VacciChain application to view your current status — your application state is not affected by notification delivery failures
+4. Contact your VacciChain administrator; failed deliveries are visible to them and they can resend the notification
+
 ### "Transaction Failed"
 
 **Problem**: Issuing a record failed.
@@ -362,6 +417,12 @@ A: No. Only VacciChain administrators can approve or reject issuer applications.
 
 **Q: What happens if my application is rejected?**  
 A: You cannot issue records while rejected. Contact your VacciChain administrator to understand the reason and discuss next steps.
+
+**Q: Will I be notified when my application status changes?**  
+A: Yes. You'll receive an email at the address registered on your application when your application is received, needs changes, is approved, or is rejected. See [Onboarding Status Notifications](#onboarding-status-notifications) for details.
+
+**Q: I didn't receive a status notification. What should I do?**  
+A: First, check your spam or junk folder and confirm your registered email address is correct. Then sign in to the VacciChain application to view your current status. Notification delivery failures never change your application state, and administrators can see failed deliveries and follow up with you.
 
 ---
 

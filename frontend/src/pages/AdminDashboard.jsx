@@ -22,7 +22,15 @@ const s = {
   },
   section: { marginTop: '2.5rem' },
   h3:      { color: 'var(--text)', marginBottom: '1rem', fontSize: '1.1rem' },
+  select:  { padding: '0.4rem 0.6rem', background: '#1e293b', border: '1px solid #334155', borderRadius: 6, color: '#e2e8f0', fontSize: '0.85rem' },
+  smallInput: { padding: '0.4rem 0.6rem', background: '#1e293b', border: '1px solid #334155', borderRadius: 6, color: '#e2e8f0', fontSize: '0.85rem', width: '100%', boxSizing: 'border-box' },
+  btnSmall: { padding: '0.35rem 0.7rem', background: '#0ea5e9', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: '0.8rem' },
+  muted:   { color: '#94a3b8', fontSize: '0.85rem' },
 };
+
+const FEEDBACK_CATEGORIES = ['general', 'keyboard', 'screen_reader', 'contrast', 'motion', 'other'];
+const FEEDBACK_STATUSES = ['new', 'triaged', 'in_progress', 'resolved', 'closed'];
+=======
 
 export default function AdminDashboard() {
   const { publicKey, role, apiFetch } = useAuth();
@@ -35,6 +43,14 @@ export default function AdminDashboard() {
   const [reviewError, setReviewErr] = useState(null);
   const [keysState, setKeysState]   = useState({ status: 'idle', error: null });
   const [appsState, setAppsState]   = useState({ status: 'idle', error: null });
+  const [notifications, setNotifications] = useState([]);
+  const [notifState, setNotifState] = useState({ status: 'idle', error: null });
+  const [notifActionError, setNotifActionError] = useState(null);
+  const [feedback, setFeedback]     = useState([]);
+  const [feedbackState, setFeedbackState] = useState({ status: 'idle', error: null });
+  const [feedbackError, setFeedbackError] = useState(null);
+  const [feedbackDrafts, setFeedbackDrafts] = useState({});
+=======
 
   const fetchKeys = useCallback(async () => {
     setKeysState({ status: 'loading', error: null });
@@ -62,14 +78,43 @@ export default function AdminDashboard() {
     }
   }, [apiFetch]);
 
+  const fetchNotifications = useCallback(async () => {
+    setNotifState({ status: 'loading', error: null });
+    try {
+      const res = await apiFetch('/v1/admin/notifications?status=failed');
+      if (!res.ok) throw new Error(`Failed to load notification deliveries (${res.status})`);
+      const data = await res.json();
+      setNotifications(Array.isArray(data) ? data : []);
+      setNotifState({ status: 'success', error: null });
+    } catch (err) {
+      setNotifState({ status: 'error', error: err.message || 'Failed to load notification deliveries' });
+    }
+  }, [apiFetch]);
+
+  const fetchFeedback = useCallback(async () => {
+    setFeedbackState({ status: 'loading', error: null });
+    try {
+      const res = await apiFetch('/v1/admin/accessibility-feedback');
+      if (!res.ok) throw new Error(`Failed to load accessibility feedback (${res.status})`);
+      const data = await res.json();
+      setFeedback(Array.isArray(data) ? data : []);
+      setFeedbackState({ status: 'success', error: null });
+    } catch (err) {
+      setFeedbackState({ status: 'error', error: err.message || 'Failed to load accessibility feedback' });
+    }
+  }, [apiFetch]);
+
   useEffect(() => {
     // Disconnected, loading, and denied states are owned by the route-level
     // RoleGuard; only fetch once the authenticated role is confirmed.
     if (publicKey && role === 'issuer') {
       fetchKeys();
       fetchApplications();
+      fetchNotifications();
+      fetchFeedback();
     }
-  }, [publicKey, role, fetchKeys, fetchApplications]);
+  }, [publicKey, role, fetchKeys, fetchApplications, fetchNotifications, fetchFeedback]);
+=======
 
   if (!publicKey) {
     return (
@@ -126,10 +171,58 @@ export default function AdminDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       await fetchApplications();
+      // Notification delivery failures are surfaced separately and never
+      // roll back the review decision that was just recorded.
+      await fetchNotifications();
     } catch (err) {
       setReviewErr(err.message);
     }
   };
+
+  const handleRetryNotification = async (id) => {
+    setNotifActionError(null);
+    try {
+      const res = await apiFetch(`/v1/admin/notifications/${id}/retry`, { method: 'POST' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Retry failed (${res.status})`);
+      }
+      await fetchNotifications();
+    } catch (err) {
+      setNotifActionError(err.message);
+    }
+  };
+
+  const getFeedbackDraft = (id) => feedbackDrafts[id] || {};
+
+  const updateFeedbackDraft = (id, patch) => {
+    setFeedbackDrafts((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
+  };
+
+  const handleFeedbackUpdate = async (report) => {
+    const draft = getFeedbackDraft(report.id);
+    const payload = {
+      category: draft.category ?? report.category,
+      status: draft.status ?? report.status,
+      remediation_issue: (draft.remediation_issue ?? report.remediation_issue ?? '').trim() || null,
+    };
+    setFeedbackError(null);
+    try {
+      const res = await apiFetch(`/v1/admin/accessibility-feedback/${report.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Update failed (${res.status})`);
+      }
+      await fetchFeedback();
+    } catch (err) {
+      setFeedbackError(err.message);
+    }
+  };
+=======
 
   return (
     <div className="page-container page-section content-medium" style={{ ...s.page, ...pageContainerNarrow }}>
@@ -247,6 +340,156 @@ export default function AdminDashboard() {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+          </>
+        )}
+      </div>
+
+      {/* ── Failed Notification Deliveries ── */}
+      <div style={s.section}>
+        <h3 style={s.h3}>Failed Notification Deliveries</h3>
+        <p style={{ ...s.muted, marginBottom: '0.75rem' }}>
+          Delivery failures are recorded for visibility only and do not change application state.
+        </p>
+        {notifActionError && <p style={{ color: '#f87171', marginBottom: '0.75rem' }} role="alert">{notifActionError}</p>}
+        {notifState.status === 'loading' && notifications.length === 0 ? (
+          <p style={{ color: '#94a3b8' }} role="status">Loading notification deliveries…</p>
+        ) : notifState.status === 'error' ? (
+          <div role="alert" style={{ marginBottom: '1rem' }}>
+            <p style={{ color: '#f87171', marginBottom: '0.5rem' }}>{notifState.error}</p>
+            <button style={s.btn} onClick={fetchNotifications}>Retry</button>
+          </div>
+        ) : notifications.length === 0 ? (
+          <p style={{ color: '#64748b' }}>No failed notification deliveries.</p>
+        ) : (
+          <>
+          {notifState.status === 'loading' && (
+            <p style={{ color: '#94a3b8', marginBottom: '0.5rem' }} role="status">Refreshing notification deliveries…</p>
+          )}
+          <table style={s.table} aria-label="Failed notification deliveries">
+            <thead>
+              <tr>
+                <th style={s.th}>Recipient</th>
+                <th style={s.th}>Status</th>
+                <th style={s.th}>Error</th>
+                <th style={s.th}>Timestamp</th>
+                <th style={s.th}>Retry</th>
+              </tr>
+            </thead>
+            <tbody>
+              {notifications.map((n) => (
+                <tr key={n.id}>
+                  <td style={s.td}>{n.recipient || '—'}</td>
+                  <td style={s.td}><span style={s.statusBadge(n.status)}>{n.status}</span></td>
+                  <td style={s.td}>{n.error || '—'}</td>
+                  <td style={s.td}>{n.created_at ? new Date(n.created_at).toLocaleString() : '—'}</td>
+                  <td style={s.td}>
+                    <span style={{ ...s.muted, display: 'block', marginBottom: '0.35rem' }}>
+                      Attempts: {n.attempts ?? 0}
+                    </span>
+                    <button
+                      style={s.btnSmall}
+                      onClick={() => handleRetryNotification(n.id)}
+                      aria-label={`Retry notification delivery to ${n.recipient || 'recipient'}`}
+                    >
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          </>
+        )}
+      </div>
+
+      {/* ── Accessibility Feedback Triage ── */}
+      <div style={s.section}>
+        <h3 style={s.h3}>Accessibility Feedback Triage</h3>
+        {feedbackError && <p style={{ color: '#f87171', marginBottom: '0.75rem' }} role="alert">{feedbackError}</p>}
+        {feedbackState.status === 'loading' && feedback.length === 0 ? (
+          <p style={{ color: '#94a3b8' }} role="status">Loading accessibility feedback…</p>
+        ) : feedbackState.status === 'error' ? (
+          <div role="alert" style={{ marginBottom: '1rem' }}>
+            <p style={{ color: '#f87171', marginBottom: '0.5rem' }}>{feedbackState.error}</p>
+            <button style={s.btn} onClick={fetchFeedback}>Retry</button>
+          </div>
+        ) : feedback.length === 0 ? (
+          <p style={{ color: '#64748b' }}>No accessibility feedback reports.</p>
+        ) : (
+          <>
+          {feedbackState.status === 'loading' && (
+            <p style={{ color: '#94a3b8', marginBottom: '0.5rem' }} role="status">Refreshing accessibility feedback…</p>
+          )}
+          <table style={s.table} aria-label="Accessibility feedback reports">
+            <thead>
+              <tr>
+                <th style={s.th}>Report</th>
+                <th style={s.th}>Category</th>
+                <th style={s.th}>Status</th>
+                <th style={s.th}>Remediation issue</th>
+                <th style={s.th}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {feedback.map((report) => {
+                const draft = getFeedbackDraft(report.id);
+                return (
+                  <tr key={report.id}>
+                    <td style={s.td}>
+                      {report.description || report.message || '—'}
+                      {report.created_at && (
+                        <span style={{ ...s.muted, display: 'block', marginTop: '0.25rem' }}>
+                          {new Date(report.created_at).toLocaleString()}
+                        </span>
+                      )}
+                    </td>
+                    <td style={s.td}>
+                      <select
+                        style={s.select}
+                        value={draft.category ?? report.category ?? 'general'}
+                        onChange={(e) => updateFeedbackDraft(report.id, { category: e.target.value })}
+                        aria-label={`Category for report ${report.id}`}
+                      >
+                        {FEEDBACK_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td style={s.td}>
+                      <select
+                        style={s.select}
+                        value={draft.status ?? report.status ?? 'new'}
+                        onChange={(e) => updateFeedbackDraft(report.id, { status: e.target.value })}
+                        aria-label={`Status for report ${report.id}`}
+                      >
+                        {FEEDBACK_STATUSES.map((st) => (
+                          <option key={st} value={st}>{st}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td style={s.td}>
+                      <input
+                        style={s.smallInput}
+                        placeholder="e.g. #123"
+                        value={draft.remediation_issue ?? report.remediation_issue ?? ''}
+                        onChange={(e) => updateFeedbackDraft(report.id, { remediation_issue: e.target.value })}
+                        aria-label={`Remediation issue for report ${report.id}`}
+                      />
+                    </td>
+                    <td style={s.td}>
+                      <button
+                        style={s.btnSmall}
+                        onClick={() => handleFeedbackUpdate(report)}
+                        aria-label={`Save triage for report ${report.id}`}
+                      >
+                        Save
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           </>

@@ -140,6 +140,34 @@ const schema = z.object({
 
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // Feature flags (#239) — staged product rollouts.
+  // See docs/feature-flags.md for ownership, targeting, expiry and
+  // emergency-disable policy. Flags gate UI/API *behavior only*; they must
+  // never be consulted before or instead of authorization or contract
+  // enforcement.
+  //
+  // JSON array of flag definitions:
+  //   [{
+  //     "name": "new-verification-ui",          // required, unique, kebab-case
+  //     "enabled": true,                        // required, default state
+  //     "owner": "team-verification",           // required, accountable owner
+  //     "description": "Staged rollout of ...", // optional
+  //     "expiresAt": "2025-12-31",              // required, ISO date (YYYY-MM-DD)
+  //     "targeting": {                          // optional
+  //       "environments": ["testnet"],          //   allow-list of STELLAR_NETWORK
+  //       "roles": ["admin"],                   //   allow-list of caller roles
+  //       "accounts": ["G..."],                 //   allow-list of Stellar accounts
+  //       "percentage": 10                      //   0..100 deterministic bucket
+  //     }
+  //   }]
+  FEATURE_FLAGS: z.string().default('[]'),
+  // Global emergency kill-switch: when true, every flag evaluates to false
+  // regardless of its own definition. Intended for incident response.
+  FEATURE_FLAGS_KILL_SWITCH: z.coerce.boolean().default(false),
+  // Fail startup when a flag definition is malformed, unowned, or expired.
+  // Set to false only to keep a degraded instance serving during an incident.
+  FEATURE_FLAGS_STRICT: z.coerce.boolean().default(true),
 }).superRefine((val, ctx) => {
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
@@ -288,6 +316,24 @@ function validateConfig(cfg) {
       errors.push(`DATABASE_PATH parent directory "${parent}" does not exist.`);
     } else if (!isWritableDir(parent)) {
       errors.push(`DATABASE_PATH parent directory "${parent}" is not writable.`);
+    }
+  }
+
+  // --- Feature flag definitions (#239) ---
+  const flagResult = parseFeatureFlags(cfg.FEATURE_FLAGS);
+  if (!flagResult.ok) {
+    errors.push(...flagResult.errors);
+  } else {
+    const today = new Date().toISOString().slice(0, 10);
+    for (const flag of flagResult.flags) {
+      if (flag.expiresAt < today) {
+        const msg = `FEATURE_FLAGS: flag "${flag.name}" expired on ${flag.expiresAt}; remove it or extend expiresAt.`;
+        if (cfg.FEATURE_FLAGS_STRICT) {
+          errors.push(msg);
+        } else {
+          console.warn(`[config] ${msg}`);
+        }
+      }
     }
   }
 
@@ -450,7 +496,184 @@ function resolveClientIp(req, trustProxy = config.TRUST_PROXY) {
   return peer;
 }
 
+// ---------------------------------------------------------------------------
+// Feature flags (#239)
+// ---------------------------------------------------------------------------
+
+const FLAG_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Parse and validate the FEATURE_FLAGS JSON string.
+ *
+ * @param {string} raw
+ * @returns {{ ok: true, flags: Array<object> } | { ok: false, errors: string[] }}
+ */
+function parseFeatureFlags(raw) {
+  const errors = [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw === undefined || raw === null || raw === '' ? '[]' : raw);
+  } catch (err) {
+    return { ok: false, errors: [`FEATURE_FLAGS is not valid JSON: ${err.message}`] };
+  }
+  if (!Array.isArray(parsed)) {
+    return { ok: false, errors: ['FEATURE_FLAGS must be a JSON array of flag definitions.'] };
+  }
+
+  const seen = new Set();
+  const flags = [];
+
+  parsed.forEach((entry, index) => {
+    const where = `FEATURE_FLAGS[${index}]`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`${where} must be an object.`);
+      return;
+    }
+
+    const { name, enabled, owner, description, expiresAt, targeting } = entry;
+
+    if (typeof name !== 'string' || !FLAG_NAME_RE.test(name)) {
+      errors.push(`${where}.name must be a kebab-case string (got ${JSON.stringify(name)}).`);
+    } else if (seen.has(name)) {
+      errors.push(`${where}.name "${name}" is duplicated.`);
+    } else {
+      seen.add(name);
+    }
+
+    if (typeof enabled !== 'boolean') {
+      errors.push(`${where}.enabled must be a boolean.`);
+    }
+
+    if (typeof owner !== 'string' || owner.trim() === '') {
+      errors.push(`${where}.owner is required (accountable team or person).`);
+    }
+
+    if (description !== undefined && typeof description !== 'string') {
+      errors.push(`${where}.description must be a string when provided.`);
+    }
+
+    if (typeof expiresAt !== 'string' || !ISO_DATE_RE.test(expiresAt)) {
+      errors.push(`${where}.expiresAt is required and must be an ISO date (YYYY-MM-DD).`);
+    } else {
+      const date = new Date(`${expiresAt}T00:00:00Z`);
+      if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== expiresAt) {
+        errors.push(`${where}.expiresAt "${expiresAt}" is not a valid calendar date.`);
+      }
+    }
+
+    if (targeting !== undefined) {
+      if (!targeting || typeof targeting !== 'object' || Array.isArray(targeting)) {
+        errors.push(`${where}.targeting must be an object when provided.`);
+      } else {
+        const { environments, roles, accounts, percentage } = targeting;
+        for (const key of ['environments', 'roles', 'accounts']) {
+          if (targeting[key] !== undefined) {
+            if (
+              !Array.isArray(targeting[key]) ||
+              targeting[key].some(v => typeof v !== 'string' || v.trim() === '')
+            ) {
+              errors.push(`${where}.targeting.${key} must be an array of non-empty strings.`);
+            }
+          }
+        }
+        if (percentage !== undefined) {
+          if (
+            typeof percentage !== 'number' ||
+            !Number.isFinite(percentage) ||
+            percentage < 0 ||
+            percentage > 100
+          ) {
+            errors.push(`${where}.targeting.percentage must be a number between 0 and 100.`);
+          }
+        }
+      }
+    }
+
+    flags.push(entry);
+  });
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, flags };
+}
+
+/**
+ * Deterministic 0..99 bucket for a flag/subject pair, so a given subject
+ * consistently lands on the same side of a percentage rollout.
+ */
+function flagBucket(flagName, subject) {
+  const input = `${flagName}:${subject || ''}`;
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 100;
+}
+
+/**
+ * Evaluate a feature flag for a request context.
+ *
+ * IMPORTANT: flags gate UI/API *behavior only*. Callers must run
+ * authentication, authorization and contract enforcement first; a flag must
+ * never be used to skip or weaken those checks.
+ *
+ * @param {string} name Flag name
+ * @param {object} [context]
+ * @param {string} [context.account] Stellar account (G...) of the caller
+ * @param {string} [context.role] Caller role, e.g. 'admin'
+ * @param {string} [context.environment] Override for STELLAR_NETWORK
+ * @param {object} [options]
+ * @param {object} [options.config] Config object (defaults to loaded config)
+ * @param {Date} [options.now] Clock override for tests
+ * @returns {boolean}
+ */
+function isFeatureEnabled(name, context = {}, options = {}) {
+  const cfg = options.config || config;
+  const now = options.now || new Date();
+
+  // Emergency kill-switch disables every flag.
+  if (cfg.FEATURE_FLAGS_KILL_SWITCH) return false;
+
+  const parsed = parseFeatureFlags(cfg.FEATURE_FLAGS);
+  if (!parsed.ok) return false;
+
+  const flag = parsed.flags.find(f => f.name === name);
+  if (!flag) return false;
+
+  // Expired flags evaluate to false so stale flags cannot linger.
+  const today = now.toISOString().slice(0, 10);
+  if (typeof flag.expiresAt === 'string' && flag.expiresAt < today) return false;
+
+  if (!flag.enabled) return false;
+
+  const targeting = flag.targeting;
+  if (!targeting) return true;
+
+  const environment = context.environment || cfg.STELLAR_NETWORK;
+  if (Array.isArray(targeting.environments) && targeting.environments.length > 0) {
+    if (!targeting.environments.includes(environment)) return false;
+  }
+
+  if (Array.isArray(targeting.roles) && targeting.roles.length > 0) {
+    if (!context.role || !targeting.roles.includes(context.role)) return false;
+  }
+
+  if (Array.isArray(targeting.accounts) && targeting.accounts.length > 0) {
+    if (!context.account || !targeting.accounts.includes(context.account)) return false;
+  }
+
+  if (typeof targeting.percentage === 'number') {
+    const subject = context.account || context.role || '';
+    if (flagBucket(flag.name, subject) >= targeting.percentage) return false;
+  }
+
+  return true;
+}
+
 module.exports = config;
 module.exports.validateEnv = validateEnv;
 module.exports.resolveClientIp = resolveClientIp;
 module.exports.isTrustedProxy = isTrustedProxy;
+module.exports.parseFeatureFlags = parseFeatureFlags;
+module.exports.isFeatureEnabled = isFeatureEnabled;

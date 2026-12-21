@@ -663,6 +663,110 @@ When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_U
 
 ---
 
+## Issuer onboarding notifications
+
+Applicants are notified when an issuer application is received, needs changes, approved, or rejected. Notifications are dispatched through a single approved channel and contain only minimal status information — the application reference, the new status, and a link back to the applicant portal. No personal data, documents, or credentials are included in the message body.
+
+Delivery is best-effort and decoupled from the application state machine: a failed send never rolls back or alters the application's stored status. Every delivery attempt is recorded, and failures are surfaced to administrators via the alerting channel described in [Webhook alerts](#webhook-alerts) and the audit log (`action: onboarding.notification_failed`).
+
+### `ONBOARDING_NOTIFICATION_CHANNEL`
+- Required: no
+- Default: `email`
+- Allowed values: `email` | `webhook`
+- Description: Approved channel used for issuer onboarding status notifications. `email` sends through the configured relay; `webhook` POSTs a JSON payload to `ONBOARDING_NOTIFICATION_WEBHOOK_URL`. Any other value is rejected at startup.
+- Example: `ONBOARDING_NOTIFICATION_CHANNEL=email`
+
+### `ONBOARDING_NOTIFICATION_WEBHOOK_URL`
+- Required: when `ONBOARDING_NOTIFICATION_CHANNEL=webhook`
+- Format: valid HTTPS URL
+- Description: Endpoint that receives onboarding status notification POSTs. Must accept `application/json`. The payload contains only the application reference, status, and portal link.
+- Example: `ONBOARDING_NOTIFICATION_WEBHOOK_URL=https://notify.example.com/onboarding`
+
+### `ONBOARDING_NOTIFICATION_FROM`
+- Required: when `ONBOARDING_NOTIFICATION_CHANNEL=email`
+- Format: valid email address
+- Description: Sender address used for onboarding status emails. Must be on a domain authorised by the mail relay (SPF/DKIM aligned).
+- Example: `ONBOARDING_NOTIFICATION_FROM=no-reply@vaccichain.example.com`
+
+### `ONBOARDING_NOTIFICATION_RELAY_URL`
+- Required: when `ONBOARDING_NOTIFICATION_CHANNEL=email`
+- Format: valid HTTPS URL
+- Description: HTTP-to-email relay endpoint used to deliver onboarding status emails. Same relay contract as `ALERT_WEBHOOK_URL` for `ALERT_WEBHOOK_TYPE=email`.
+- Example: `ONBOARDING_NOTIFICATION_RELAY_URL=https://relay.example.com/send`
+
+### `ONBOARDING_NOTIFICATION_TIMEOUT_MS`
+- Required: no
+- Default: `5000`
+- Format: positive integer (milliseconds)
+- Description: Per-attempt timeout for a notification delivery. A timeout is treated as a delivery failure: the application state is unchanged and the failure is recorded for administrators.
+- Example: `ONBOARDING_NOTIFICATION_TIMEOUT_MS=5000`
+
+### `ONBOARDING_NOTIFICATION_MAX_ATTEMPTS`
+- Required: no
+- Default: `3`
+- Format: positive integer
+- Description: Maximum delivery attempts per notification before the failure is escalated to administrators. Retries use exponential backoff and never re-run application state transitions.
+- Example: `ONBOARDING_NOTIFICATION_MAX_ATTEMPTS=3`
+
+---
+
+## Feature-flag policy
+
+Feature flags control staged rollouts of risky UI and API features. They are governed by the policy below so that rollouts stay reversible and flags do not accumulate indefinitely.
+
+### Ownership
+
+- Every flag has a named **owner** (a team or individual) recorded in the flag registry alongside the flag definition. A flag without an owner cannot be merged.
+- The owner is responsible for the flag's targeting rules, its expiry date, and removing the flag once the rollout is complete.
+- Ownership transfers require an update to the registry in the same change that transfers responsibility.
+
+### Targeting
+
+- Flags may target by environment, issuer/account allowlist, or a deterministic percentage rollout (stable hash of the account identifier).
+- Targeting rules must be declared in the flag registry, not hard-coded in application logic.
+- Percentage rollouts must be deterministic per account so a user's experience does not flip between requests.
+
+### Expiry
+
+- Every flag must declare an **expiry date** at creation. The default maximum lifetime is 90 days.
+- A flag past its expiry date is treated as a release blocker: CI fails and the flag must either be removed or its expiry explicitly renewed with a documented reason.
+- When a rollout reaches 100% and is stable, the flag is removed and the enabled behaviour becomes the default — flags are not left in place indefinitely.
+
+### Emergency disable (kill switch)
+
+- Every flag must support an emergency disable that forces the feature off for all targets, regardless of rollout percentage or allowlists.
+- The kill switch is operated by setting the flag's override to `off` in the flag registry (or via the admin endpoint) and takes effect without a redeploy.
+- Emergency disables are recorded in the audit log with the operator identity and reason, and are reviewed after the incident.
+
+### Flags never bypass authorization or contract enforcement
+
+- Feature flags only gate **presentation and optional behaviour**. They cannot grant access, elevate a role, or skip a check.
+- Backend authorization (SEP-10 session, role checks, rate limits) and on-chain contract enforcement (issuer authorization, record validity) always run regardless of flag state. A flag that is `on` for a user who is not authorized must still be denied.
+- Flags must not be used to disable audit logging, integrity checks, or contract validation.
+
+### `FEATURE_FLAG_REGISTRY_PATH`
+- Required: no
+- Default: `./feature-flags.json` (relative to the backend working directory)
+- Format: valid file path; the parent directory must be readable
+- Description: Path to the flag registry file declaring each flag's owner, targeting rules, expiry date, and emergency-disable override. Validated at startup; a flag missing an owner or expiry date fails validation.
+- Example: `FEATURE_FLAG_REGISTRY_PATH=/etc/vaccichain/feature-flags.json`
+
+### `FEATURE_FLAG_ENFORCE_EXPIRY`
+- Required: no
+- Default: `true`
+- Format: boolean (`true` | `false`)
+- Description: When `true`, the backend refuses to start (and CI fails) if any flag in the registry is past its expiry date. Set to `false` only for a documented, time-boxed exception.
+- Example: `FEATURE_FLAG_ENFORCE_EXPIRY=true`
+
+### `FEATURE_FLAG_KILL_SWITCH`
+- Required: no
+- Default: unset (no global override)
+- Format: comma-separated list of flag names
+- Description: Emergency global override. Every listed flag is forced `off` for all targets, regardless of registry targeting or rollout percentage, without a redeploy. Intended for incident response; changes are audited.
+- Example: `FEATURE_FLAG_KILL_SWITCH=new-onboarding-ui,batch-verify-v2`
+
+---
+
 ## Deployment and smoke-test requirements
 
 Deployment tooling enforces the following before and after submitting a deployment:
@@ -736,6 +840,15 @@ The smoke test exits non-zero if the contract ID is not found on the expected ne
 | `ALERT_WEBHOOK_TYPE` | no | runtime | enum: `slack` \| `pagerduty` \| `email`, default `slack` |
 | `PAGERDUTY_ROUTING_KEY` | when type=pagerduty | runtime | 32-char hex string |
 | `ALERT_EMAIL_TO` | when type=email | runtime | valid email address |
+| `ONBOARDING_NOTIFICATION_CHANNEL` | no | Zod (backend) | enum: `email` \| `webhook`, default `email` |
+| `ONBOARDING_NOTIFICATION_WEBHOOK_URL` | when channel=webhook | Zod (backend) | valid HTTPS URL |
+| `ONBOARDING_NOTIFICATION_FROM` | when channel=email | Zod (backend) | valid email address |
+| `ONBOARDING_NOTIFICATION_RELAY_URL` | when channel=email | Zod (backend) | valid HTTPS URL |
+| `ONBOARDING_NOTIFICATION_TIMEOUT_MS` | no | Zod (backend) | positive integer (ms), default 5000 |
+| `ONBOARDING_NOTIFICATION_MAX_ATTEMPTS` | no | Zod (backend) | positive integer, default 3 |
+| `FEATURE_FLAG_REGISTRY_PATH` | no | Zod (backend) | readable file path, default `./feature-flags.json` |
+| `FEATURE_FLAG_ENFORCE_EXPIRY` | no | Zod (backend) | boolean, default `true` |
+| `FEATURE_FLAG_KILL_SWITCH` | no | Zod (backend) | comma-separated flag names, default unset |
 | `EGRESS_ALLOWLIST` | no | runtime | comma-separated DNS names |
 | `INTERNAL_API_ALLOWLIST` | no | runtime | comma-separated internal DNS names |
 | `NAT_GATEWAY_ENABLED` | no | runtime | boolean, default `true` |

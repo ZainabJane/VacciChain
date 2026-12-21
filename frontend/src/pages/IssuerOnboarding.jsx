@@ -16,7 +16,27 @@ const s = {
   success:{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#14532d', borderRadius: 8, color: '#86efac', fontSize: '0.9rem' },
   error:  { marginTop: '0.5rem', color: '#f87171', fontSize: '0.9rem' },
   fieldError: { color: '#f87171', fontSize: '0.8rem' },
+  notice: { marginTop: '1rem', padding: '0.75rem 1rem', background: '#0f172a', border: '1px solid #334155', borderRadius: 8, color: '#94a3b8', fontSize: '0.85rem' },
+  noticeTitle: { color: '#e2e8f0', fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.35rem' },
+  noticeList: { margin: 0, paddingLeft: '1.1rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' },
+  delivery: { marginTop: '0.75rem', padding: '0.6rem 0.85rem', background: '#1e293b', border: '1px solid #334155', borderRadius: 6, color: '#cbd5e1', fontSize: '0.85rem' },
+  deliveryWarn: { marginTop: '0.75rem', padding: '0.6rem 0.85rem', background: '#3b2f0b', border: '1px solid #a16207', borderRadius: 6, color: '#fde68a', fontSize: '0.85rem' },
 };
+
+// Human-readable labels for notification states returned by the API. Only
+// non-sensitive, applicant-facing wording is shown here.
+const NOTIFICATION_STATUS_LABELS = {
+  received: 'Application received',
+  needs_changes: 'Changes requested',
+  approved: 'Application approved',
+  rejected: 'Application rejected',
+};
+
+function describeNotificationStatus(status) {
+  if (!status) return null;
+  const label = NOTIFICATION_STATUS_LABELS[status] || 'Application status updated';
+  return label;
+}
 
 export default function IssuerOnboarding() {
   useDocumentTitle('Apply as Issuer — VacciChain');
@@ -26,6 +46,7 @@ export default function IssuerOnboarding() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(null);
   const [error, setError] = useState(null);
+  const [notification, setNotification] = useState(null);
 
   if (!publicKey) {
     return (
@@ -65,6 +86,7 @@ export default function IssuerOnboarding() {
     setFieldErrors(errors);
     setError(null);
     setSuccess(null);
+    setNotification(null);
     if (Object.keys(errors).length > 0) {
       const firstInvalid = Object.keys(errors)[0];
       const el = document.getElementById(firstInvalid);
@@ -81,6 +103,17 @@ export default function IssuerOnboarding() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Submission failed');
       setSuccess(data.message);
+      // The API may report whether the status notification was delivered. A
+      // delivery failure never changes the application state; it is surfaced
+      // here so the applicant knows an administrator will follow up.
+      if (data.notification) {
+        setNotification({
+          status: data.notification.status || 'received',
+          delivered: data.notification.delivered !== false,
+        });
+      } else {
+        setNotification({ status: 'received', delivered: true });
+      }
       setForm({ name: '', license_number: '', country: '' });
     } catch (err) {
       setError(err.message);
@@ -96,6 +129,16 @@ export default function IssuerOnboarding() {
         Submit your details below. An admin will review your application and add you to the
         contract allowlist upon approval.
       </p>
+
+      <div style={s.notice}>
+        <div style={s.noticeTitle}>How we keep you informed</div>
+        <ul style={s.noticeList}>
+          <li>Status notifications are sent through our approved channel (the contact details on your application).</li>
+          <li>You will be notified when your application is received, needs changes, is approved, or is rejected.</li>
+          <li>Notifications contain only minimal details — never your license number or wallet address.</li>
+          <li>If a notification cannot be delivered, your application is unaffected and an administrator is alerted.</li>
+        </ul>
+      </div>
 
       <form onSubmit={handleSubmit} noValidate>
         <div style={s.field}>
@@ -172,6 +215,17 @@ export default function IssuerOnboarding() {
 
       {error   && <p style={s.error} role="alert">{error}</p>}
       {success && <div style={s.success} role="status" aria-live="polite">{success}</div>}
+      {notification && (
+        <div
+          style={notification.delivered ? s.delivery : s.deliveryWarn}
+          role="status"
+          aria-live="polite"
+        >
+          {notification.delivered
+            ? `Status notification sent: ${describeNotificationStatus(notification.status)}.`
+            : 'We could not deliver your status notification. Your application is still being processed and an administrator has been alerted.'}
+        </div>
+      )}
     </div>
   );
 }

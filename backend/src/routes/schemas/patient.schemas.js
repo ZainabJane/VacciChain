@@ -61,7 +61,50 @@ function depthLimitedObject(shape = {}, depth = 0) {
 // POST /patient/register has no body parameters, but we define an empty schema for consistency
 const registerSchema = depthLimitedObject({});
 
+// Supported portable export formats and schema versions for GET /patient/export.
+const EXPORT_FORMATS = ['json'];
+const EXPORT_SCHEMA_VERSION = '1.0';
+
+// Query parameters for GET /patient/export. All fields are optional; unknown
+// parameters are rejected so clients cannot smuggle unexpected options.
+const exportQuerySchema = depthLimitedObject({
+  format: z
+    .enum(EXPORT_FORMATS, {
+      errorMap: () => ({
+        message: `format must be one of: ${EXPORT_FORMATS.join(', ')}`,
+      }),
+    })
+    .optional(),
+  version: z
+    .string()
+    .regex(/^\d+(\.\d+)?$/, 'version must be a numeric schema version such as 1.0')
+    .optional(),
+});
+
+// Documented schema for the portable patient export payload. Sections are
+// optional because data may be empty, partial, or temporarily unavailable.
+const exportDocumentSchema = depthLimitedObject({
+  schemaVersion: z.string(),
+  generatedAt: z.string(),
+  patient: depthLimitedObject({
+    id: z.string(),
+    name: z.string().optional(),
+    email: z.string().optional(),
+  }),
+  sections: depthLimitedObject({
+    profile: z.record(z.any()).optional(),
+    appointments: z.array(z.record(z.any())).optional(),
+    documents: z.array(z.record(z.any())).optional(),
+    prescriptions: z.array(z.record(z.any())).optional(),
+  }),
+  unavailable: z.array(z.string()).optional(),
+});
+
 module.exports = {
   registerSchema,
   depthLimitedObject,
+  exportQuerySchema,
+  exportDocumentSchema,
+  EXPORT_FORMATS,
+  EXPORT_SCHEMA_VERSION,
 };

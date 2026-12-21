@@ -320,6 +320,91 @@ not private; this endpoint only limits what the API surfaces.
 
 ---
 
+## GET /patient/export
+
+Download a portable copy of the authenticated patient's own records. Patient-only action.
+
+Headers:
+- `Authorization: Bearer <patient_jwt>`
+
+The export is scoped to the wallet bound to the presented JWT. The wallet is
+derived from the token and cannot be overridden by any query parameter or
+request body; requests that attempt to supply a different wallet are rejected
+with `400`. Only records belonging to the connected patient are included, and
+only records for which the patient's consent is currently granted are
+exported. Records belonging to other wallets, revoked records, and records
+hidden by consent state are never included.
+
+Query parameters:
+- `format` (string, optional, default `json`): only `json` is supported in
+  schema version `1`. Any other value is rejected with `400`.
+
+Response (200):
+```json
+{
+  "schema_version": "1",
+  "exported_at": "2026-05-01T12:34:56Z",
+  "wallet": "G...",
+  "status": "complete",
+  "records": [
+    {
+      "token_id": "abc123",
+      "vaccine": "COVID-19",
+      "date": "2026-05-01",
+      "batch": "BATCH-123",
+      "issuer": "G...",
+      "issued_at": "2026-05-01T12:34:56Z",
+      "metadata": { "lot": "L-123" }
+    }
+  ],
+  "count": 1
+}
+```
+
+Schema fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `schema_version` | string | Version of this export schema. Currently `"1"`. Clients MUST check this value before parsing. |
+| `exported_at` | string | UTC RFC 3339 timestamp of when the export was generated. |
+| `wallet` | string | Canonical Stellar public key of the authenticated patient. |
+| `status` | string | One of `complete`, `empty`, `partial`, `unavailable` (see below). |
+| `records` | array | Exported records, ordered by `date` descending then `token_id` descending. |
+| `count` | integer | Number of entries in `records`. |
+
+Per-record fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `token_id` | string | Unique record identifier. |
+| `vaccine` | string | Vaccine name. |
+| `date` | string | Date-only vaccination date in ISO 8601 `YYYY-MM-DD` form. |
+| `batch` | string | Batch/lot identifier as recorded at issuance. |
+| `issuer` | string | Issuer public key. |
+| `issued_at` | string | UTC RFC 3339 timestamp of issuance. |
+| `metadata` | object | Free-form issuer metadata captured at issuance; may be `{}`. |
+
+Status semantics:
+
+| `status` | Meaning | `records` |
+|----------|---------|-----------|
+| `complete` | All of the patient's authorized records were retrieved. | Populated (non-empty). |
+| `empty` | The patient has no authorized records to export. | `[]`, `count: 0`. |
+| `partial` | Some records could not be retrieved (e.g. an indexer or contract read failed for part of the dataset). | Contains only the records that were successfully retrieved; `count` reflects the partial set. |
+| `unavailable` | Records could not be retrieved at all (RPC/contract failure, timeout, or indexer error). | `[]`, `count: 0`. |
+
+Clients MUST branch on `status` and MUST NOT treat an `unavailable` or
+`partial` export as a complete copy of the patient's records. An `unavailable`
+export is never reported as `complete`, and a `partial` export never silently
+drops the fact that data is missing.
+
+Errors:
+- 400: unsupported `format`, or a request attempting to specify a wallet other than the authenticated patient's
+- 401: missing or invalid patient JWT
+- 429: rate limited (see Rate limiting)
+
+---
+
 ## Consent & Allowlist Semantics
 
 Issuance requires the patient wallet to be allowlisted and consent to be granted.

@@ -74,6 +74,24 @@ const SENSITIVE_KEYS = new Set([
   'session',
   'sessionid',
   'session_id',
+  'recipient',
+  'recipientemail',
+  'recipient_email',
+  'recipientaddress',
+  'recipient_address',
+  'recipientphone',
+  'recipient_phone',
+  'email',
+  'emailaddress',
+  'email_address',
+  'phone',
+  'phonenumber',
+  'phone_number',
+  'mobile',
+  'applicantemail',
+  'applicant_email',
+  'applicantphone',
+  'applicant_phone',
 ]);
 
 // Health-related fields that are unnecessary in logs.
@@ -220,7 +238,80 @@ function createRequestLogger(requestId) {
   return logger.child({ requestId });
 }
 
+/**
+ * Log a notification delivery failure so administrators can observe it.
+ * The application state is never mutated here; this is purely observability.
+ * Recipient details are passed through the redaction pipeline.
+ *
+ * @param {object} details
+ * @param {string} details.channel - Approved delivery channel (e.g. 'email').
+ * @param {string} [details.notificationType] - e.g. 'issuer_application_received'.
+ * @param {string} [details.applicationId] - Issuer application identifier.
+ * @param {string} [details.recipient] - Recipient address (redacted in output).
+ * @param {string} [details.error] - Error message from the delivery provider.
+ * @param {number} [details.attempt] - Delivery attempt number.
+ * @param {string} [details.requestId] - Request correlation identifier.
+ */
+function logNotificationDeliveryFailure(details = {}) {
+  const {
+    channel,
+    notificationType,
+    applicationId,
+    recipient,
+    error,
+    attempt,
+    requestId,
+  } = details;
+
+  const meta = {
+    event: 'notification.delivery_failed',
+    channel,
+    notificationType,
+    applicationId,
+    recipient,
+    attempt,
+    error: error instanceof Error ? error.message : error,
+    requestId,
+  };
+
+  const target = requestId ? logger.child({ requestId }) : logger;
+  target.error('Notification delivery failed', meta);
+}
+
+/**
+ * Log a feature-flag evaluation event for rollout observability.
+ * Flags are advisory only and never bypass backend authorization or
+ * contract enforcement; this records the evaluation outcome.
+ *
+ * @param {object} details
+ * @param {string} details.flag - Feature flag key.
+ * @param {boolean} details.enabled - Whether the flag evaluated to enabled.
+ * @param {string} [details.reason] - Evaluation reason (e.g. 'targeting', 'expired').
+ * @param {string} [details.owner] - Flag owner for accountability.
+ * @param {string} [details.subject] - Subject identifier (redacted in output).
+ * @param {string} [details.requestId] - Request correlation identifier.
+ */
+function logFeatureFlagEvaluation(details = {}) {
+  const { flag, enabled, reason, owner, subject, requestId } = details;
+
+  const meta = {
+    event: 'feature_flag.evaluated',
+    flag,
+    enabled: Boolean(enabled),
+    reason,
+    owner,
+    subject,
+    requestId,
+  };
+
+  const target = requestId ? logger.child({ requestId }) : logger;
+  target.info('Feature flag evaluated', meta);
+}
+
 module.exports = logger;
 module.exports.redactSensitive = redactSensitive;
 module.exports.redactString = redactString;
 module.exports.REDACTED = REDACTED;
+module.exports.createRequestLogger = createRequestLogger;
+module.exports.logNotificationDeliveryFailure = logNotificationDeliveryFailure;
+module.exports.logFeatureFlagEvaluation = logFeatureFlagEvaluation;

@@ -20,6 +20,8 @@ const { getIndexerStatus, pauseIndexer, resumeIndexer, reconcileRange } = requir
 const validate = require('../middleware/validate');
 const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSchema, purgeRetentionSchema } = require('./schemas/admin.schemas');
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
+const { listFailedNotifications } = require('../notifications');
+const { listFeedback, updateFeedback } = require('../accessibilityFeedback');
 
 const router = express.Router();
 
@@ -621,6 +623,88 @@ router.post('/retention/purge', adminAuthMiddleware, adminOnly, validate(purgeRe
       result: 'failure',
       meta: { error: err.message },
     });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Notification delivery failures ────────────────────────────────────────────
+
+/**
+ * GET /admin/notification-failures
+ * Lists failed notification deliveries (recipient, status, error, timestamp,
+ * retry count) so administrators can see delivery problems. Delivery failures
+ * never alter the underlying application state.
+ */
+router.get('/notification-failures', adminAuthMiddleware, adminOnly, (req, res) => {
+  const limit = Math.min(parseInt(req.query.limit || '100', 10), 1000);
+  const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+
+  try {
+    const failures = listFailedNotifications();
+    const page = failures.slice(offset, offset + limit);
+    res.json({ total: failures.length, offset, limit, failures: page });
+  } catch (err) {
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
+});
+
+// ── Accessibility feedback triage ─────────────────────────────────────────────
+
+/**
+ * GET /admin/accessibility-feedback
+ * Lists accessibility feedback reports for triage. Supports optional
+ * filtering by category and status.
+ */
+router.get('/accessibility-feedback', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { category, status } = req.query;
+  const limit = Math.min(parseInt(req.query.limit || '100', 10), 1000);
+  const offset = Math.max(parseInt(req.query.offset || '0', 10), 0);
+
+  try {
+    const reports = listFeedback({ category, status });
+    const page = reports.slice(offset, offset + limit);
+    res.json({ total: reports.length, offset, limit, reports: page });
+  } catch (err) {
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
+});
+
+/**
+ * PATCH /admin/accessibility-feedback/:id
+ * Body: { category?: string, status?: string, remediation_issue?: string }
+ *
+ * Updates the triage state of an accessibility feedback report and optionally
+ * links it to a remediation issue reference.
+ */
+router.patch('/accessibility-feedback/:id', adminAuthMiddleware, adminOnly, (req, res) => {
+  const id = req.params.id;
+  const { category, status, remediation_issue: remediationIssue } = req.body || {};
+
+  if (category === undefined && status === undefined && remediationIssue === undefined) {
+    return res.status(400).json({ error: 'At least one of category, status or remediation_issue is required' });
+  }
+
+  try {
+    const updated = updateFeedback(id, {
+      category,
+      status,
+      remediation_issue: remediationIssue,
+      updated_by: req.user.wallet,
+    });
+    if (!updated) {
+      audit({ actor: req.user.wallet, action: 'accessibility_feedback.update', target: id, result: 'failure', meta: { error: 'not found' } });
+      return res.status(404).json({ error: 'Feedback report not found' });
+    }
+    audit({
+      actor: req.user.wallet,
+      action: 'accessibility_feedback.update',
+      target: id,
+      result: 'success',
+      meta: { category: updated.category, status: updated.status, remediation_issue: updated.remediation_issue },
+    });
+    res.json(updated);
+  } catch (err) {
+    audit({ actor: req.user.wallet, action: 'accessibility_feedback.update', target: id, result: 'failure', meta: { error: err.message } });
     res.status(500).json({ error: err.message });
   }
 });

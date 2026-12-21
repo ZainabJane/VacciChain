@@ -8,6 +8,7 @@ Welcome to VacciChain! This guide will help you view and manage your vaccination
 - [Connecting Your Wallet](#connecting-your-wallet)
 - [Viewing Your Records](#viewing-your-records)
 - [Exporting Your Certificate](#exporting-your-certificate)
+- [Downloading Your Patient Data](#downloading-your-patient-data)
 - [Sharing Your Status](#sharing-your-status)
 - [Troubleshooting](#troubleshooting)
 
@@ -130,6 +131,83 @@ Your certificate contains:
 
 ---
 
+## Downloading Your Patient Data
+
+The **Export My Data** feature gives you a portable copy of your own records in a documented, machine-readable format. It is separate from the certificate export above: a certificate is a single proof document, while a data export contains everything VacciChain holds for the wallet you are currently connected with.
+
+### What the Export Contains
+
+The export is scoped to the connected wallet only. It never includes records belonging to other patients, issuer-side notes, or any data you have not authorized VacciChain to read.
+
+| Section | Contents |
+|---------|----------|
+| `exportMetadata` | Schema version, export timestamp, and the wallet address the export was generated for |
+| `patient` | Your wallet address and any profile fields you have chosen to share |
+| `vaccinationRecords` | One entry per vaccination NFT: vaccine name, date administered, issuer, token ID, and on-chain verification link |
+| `status` | Per-record fetch outcome (`ok`, `unavailable`, or `partial`) so you can tell what is complete |
+
+### Export Schema and Version
+
+Exports are JSON documents identified by a schema version so that tools and clinicians can parse them reliably:
+
+```json
+{
+  "exportMetadata": {
+    "schema": "vaccichain.patient-export",
+    "schemaVersion": "1.0",
+    "exportedAt": "2026-03-15T12:00:00Z",
+    "walletAddress": "G...",
+    "recordCount": 2,
+    "complete": true
+  },
+  "patient": {
+    "walletAddress": "G..."
+  },
+  "vaccinationRecords": [
+    {
+      "tokenId": "1234",
+      "vaccineName": "COVID-19 (Pfizer-BioNTech)",
+      "dateAdministered": "2026-03-15",
+      "issuer": "City Health Department",
+      "verificationUrl": "https://vaccichain.example.com/verify/1234",
+      "fetchStatus": "ok"
+    }
+  ]
+}
+```
+
+- `schema` is always `vaccichain.patient-export`.
+- `schemaVersion` follows semantic versioning. The current version is `1.0`; a new major version is only issued if existing fields change meaning or are removed.
+- `complete` is `true` only when every record for your wallet was retrieved successfully.
+
+### How to Request an Export
+
+1. Connect your wallet and open your **Patient Dashboard**.
+2. Click **Export My Data**.
+3. Review the summary dialog, which lists how many records will be included and the schema version.
+4. Confirm the export by clicking **Confirm Export**. Nothing is downloaded until you confirm.
+5. Your browser downloads a file named `vaccichain-export-<wallet>-<timestamp>.json`.
+
+The confirmation step is deliberate: it makes the intent to copy your records explicit, and it is the only point at which data leaves the application. Closing or dismissing the dialog cancels the export and downloads nothing.
+
+### Empty, Partial, and Unavailable Data
+
+VacciChain handles incomplete data conservatively rather than failing silently:
+
+- **No records** — If your wallet has no vaccination records, the export still succeeds and produces a valid document with `recordCount: 0`, an empty `vaccinationRecords` array, and `complete: true`. You are told the export is empty before confirming.
+- **Partial data** — If some records could not be retrieved (for example, a network timeout), the export includes the records that were fetched, marks the missing entries with `fetchStatus: "unavailable"`, and sets `complete: false`. The confirmation dialog warns you that the export is incomplete.
+- **Unavailable data** — If the record service cannot be reached at all, no file is generated. You see an error explaining that the export is unavailable and can retry later. VacciChain never writes a file that looks complete but is missing your records.
+
+### Privacy Notes
+
+- The export is generated in your browser from data tied to your connected wallet.
+- Treat the downloaded file as sensitive: it contains your wallet address and vaccination history.
+- Store it somewhere you control, and delete copies you no longer need.
+
+**Screenshot**: Export My Data confirmation dialog
+
+---
+
 ## Sharing Your Status
 
 ### Public Verification Link
@@ -217,6 +295,17 @@ When someone verifies your status, they see:
 3. Try a different browser
 4. Contact support if the problem persists
 
+### "Data Export Is Incomplete or Unavailable"
+
+**Problem**: Your downloaded data export is missing records, or the export could not be generated.
+
+**Solution**:
+1. Check your internet connection and that you're on the correct network
+2. If the export shows `complete: false`, wait a moment and export again
+3. If the export is unavailable, retry later — no file is produced until all records can be read
+4. Confirm you are connected with the wallet whose records you expect to see
+5. Contact support if the problem persists
+
 ---
 
 ## Security Tips
@@ -249,6 +338,9 @@ A: If you have your recovery phrase, you can restore your wallet on any device. 
 
 **Q: Can I delete my records?**  
 A: No. Records are permanent on the blockchain. However, you can request revocation from the issuing healthcare provider.
+
+**Q: Can I get a copy of my own data?**  
+A: Yes. Use **Export My Data** on your Patient Dashboard to download a versioned JSON copy of your records. You must confirm the export before anything is downloaded, and the file only ever contains data for the wallet you are connected with.
 
 **Q: How much does this cost?**  
 A: VacciChain is free. You only pay minimal Stellar network fees (typically <$0.01).

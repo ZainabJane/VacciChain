@@ -12,6 +12,7 @@ const NAV_LINKS = [
   { to: '/admin', label: 'Admin' },
   { to: '/apply', label: 'Apply as Issuer' },
   { to: '/analytics', label: 'Analytics' },
+  { to: '/accessibility-feedback', label: 'Accessibility Feedback' },
 ];
 
 const EXTERNAL_LINKS = [
