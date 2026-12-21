@@ -87,30 +87,32 @@ const SUPPORT_URL = 'https://github.com/Stellar-Vaccination/Stellar-Vaccination/
 export default function IssuerDashboard() {
   const { t } = useTranslation();
   const { publicKey, role, connect, networkMismatch, expectedNetwork, walletNetwork } = useAuth();
+  const mismatch = Boolean(networkMismatch);
   const { issueVaccination, checkIssuerStatus, loading } = useVaccination();
+  const busy = loading || isSubmitting;
 
   useDocumentTitle('Issue Vaccination — VacciChain');
 
-  const [form, setForm] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem(FORM_KEY);
-      return saved ? { ...EMPTY_FORM, ...JSON.parse(saved) } : EMPTY_FORM;
-    } catch {
-      return EMPTY_FORM;
-    }
-  });
+  const [form, setForm] = useState(readDraft);
   const [touched, setTouched] = useState({});
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
   const [mintResult, setMintResult] = useState(null);
   const [txState, setTxState] = useState(null); // 'pending' | 'confirmed' | 'failed' | 'expired'
   const [txError, setTxError] = useState(null);
+  const [txHash, setTxHash] = useState(null);
+  const [txPending, setTxPending] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [pendingMint, setPendingMint] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionLock, setSubmissionLock] = useState(false);
   const [isAuthorized, setIsAuthorized] = useState(null);
   const [authStatus, setAuthStatus] = useState('idle');
   const [authError, setAuthError] = useState(null);
+  const [lastSubmitted, setLastSubmitted] = useState(null);
+  const [submissionCount, setSubmissionCount] = useState(0);
+  const [lastError, setLastError] = useState(null);
+  const [lastAction, setLastAction] = useState(null);
 
   const validate = (f) => {
     const errors = {};
@@ -161,7 +163,15 @@ export default function IssuerDashboard() {
     setError(null);
     setSuccess(null);
     setMintResult(null);
+    setTxState(null);
+    setTxError(null);
+    setTxHash(null);
+    setTxPending(false);
+    setLastError(null);
     setConfirming(false);
+    setLastSubmitted(null);
+    setSubmissionLock(false);
+    setSubmissionCount(0);
     setIsAuthorized(null);
     setAuthError(null);
     setAuthStatus('idle');
@@ -183,7 +193,11 @@ export default function IssuerDashboard() {
   }
 
   if (role !== 'issuer') {
-    return <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}><p style={{ color: '#f87171' }}>{t('issuer.accessDenied')}</p></div>;
+    return (
+      <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}>
+        <p role="alert" data-testid="access-denied" style={{ color: '#f87171' }}>{t('issuer.accessDenied')}</p>
+      </div>
+    );
   }
 
   if (authStatus === 'loading' || authStatus === 'idle') {
@@ -206,47 +220,128 @@ export default function IssuerDashboard() {
     );
   }
 
+  if (isAuthorized === false) {
+    return (
+      <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}>
+        <div style={styles.warning} role="alert" data-testid="not-authorized">
+          {t('issuer.notAuthorized', 'This wallet is not authorized to issue vaccinations.')}
+        </div>
+      </div>
+    );
+  }
+
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (isSubmitting || loading || !isAuthorized) return;
+    if (busy || submissionLock || !isAuthorized) return;
+    if (isAuthorized === false) return;
+    if (mismatch) {
+      const message = t('issuer.networkMismatch', 'Wallet network mismatch. Expected {{expected}} but wallet is on {{actual}}.', {
+        expected: expectedNetwork || 'unknown',
+        actual: walletNetwork || 'unknown',
+      });
+      setError(message);
+      setLastError(message);
+      setLastAction('network-mismatch');
+      return;
+    }
     if (errors.dose_number || errors.dose_series) return;
     if (!isValid) {
       setTouched({ patient_address: true, vaccine_name: true, date_administered: true });
+      setLastAction('invalid');
       return;
     }
-    setPendingMint({
+    const payload = {
       patient_address: form.patient_address.trim(),
       vaccine_name: form.vaccine_name.trim(),
       date_administered: form.date_administered,
-    });
+    };
+    if (
+      lastSubmitted &&
+      lastSubmitted.patient_address === payload.patient_address &&
+      lastSubmitted.vaccine_name === payload.vaccine_name &&
+      lastSubmitted.date_administered === payload.date_administered
+    ) {
+      const message = t('issuer.duplicateSubmission', 'This vaccination has already been submitted.');
+      setError(message);
+      setLastError(message);
+      setLastAction('duplicate');
+      return;
+    }
+    setLastAction('confirm');
+    setPendingMint(payload);
     setConfirming(true);
   };
 
   const handleConfirmMint = async () => {
-    if (isSubmitting || !pendingMint) return;
+    if (busy || submissionLock || !pendingMint) return;
+    if (isAuthorized === false) {
+      setConfirming(false);
+      setPendingMint(null);
+      return;
+    }
+    if (mismatch) {
+      const message = t('issuer.networkMismatch', 'Wallet network mismatch. Expected {{expected}} but wallet is on {{actual}}.', {
+        expected: expectedNetwork || 'unknown',
+        actual: walletNetwork || 'unknown',
+      });
+      setError(message);
+      setLastError(message);
+      setLastAction('network-mismatch');
+      setConfirming(false);
+      setPendingMint(null);
+      return;
+    }
+    setLastAction('submit');
+    setSubmissionLock(true);
+    setSubmissionCount((c) => c + 1);
     setIsSubmitting(true);
+    setTxPending(true);
+    setTxState('pending');
     setError(null);
     try {
       const result = await issueVaccination(pendingMint);
       if (result) {
+        setLastSubmitted(pendingMint);
         setMintResult(result);
+        setTxHash(result.transactionHash || null);
+        setTxState('confirmed');
+        setTxError(null);
         setForm(EMPTY_FORM);
         sessionStorage.removeItem(FORM_KEY);
       } else {
         setError(t('issuer.mintFailed', 'Mint failed. Please try again.'));
       }
     } catch (err) {
-      setError(err?.message || t('issuer.mintFailed', 'Mint failed. Please try again.'));
+      const message = err?.message || '';
+      const normalized = /reject|denied|cancel/i.test(message)
+        ? t('issuer.rejected', 'Transaction was rejected in your wallet.')
+        : message || t('issuer.mintFailed', 'Mint failed. Please try again.');
+      setError(normalized);
+      setLastError(normalized);
+      setTxState('failed');
+      setTxError(message || null);
     } finally {
+      setTxPending(false);
       setIsSubmitting(false);
+      setSubmissionLock(false);
       setConfirming(false);
       setPendingMint(null);
     }
   };
 
   const handleCancelMint = () => {
+    if (submissionLock) return;
     setConfirming(false);
     setPendingMint(null);
+  };
+
+  const handleRetry = () => {
+    setTxState(null);
+    setTxError(null);
+    setError(null);
+    setTxHash(null);
+    setTxPending(false);
+    setLastError(null);
   };
 
   const fields = [
@@ -257,7 +352,11 @@ export default function IssuerDashboard() {
 
   return (
     <RoleGuard requiredRole="issuer">
-      <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}>
+      <div
+        style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}
+        data-submission-count={submissionCount}
+        data-last-error={lastError || ''}
+      >
         <div style={{ borderLeft: '4px solid #22c55e', paddingLeft: '0.75rem', marginBottom: '1.5rem' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' }}>
             <h2 style={{ color: '#e2e8f0', margin: 0 }}>Issue Vaccination NFT</h2>
@@ -268,9 +367,12 @@ export default function IssuerDashboard() {
           <p style={{ color: '#94a3b8' }}>Checking authorization status...</p>
         ) : (
           <>
-            {!isAuthorized && (
-              <div style={styles.warning} role="alert">
-                {t('issuer.notAuthorized', 'This wallet is not authorized to issue vaccinations.')}
+            {mismatch && (
+              <div style={styles.warning} role="alert" data-testid="network-mismatch">
+                {t('issuer.networkMismatch', 'Wallet network mismatch. Expected {{expected}} but wallet is on {{actual}}.', {
+                  expected: expectedNetwork || 'unknown',
+                  actual: walletNetwork || 'unknown',
+                })}
               </div>
             )}
             <form style={styles.form} onSubmit={handleSubmit} role="form">
@@ -307,12 +409,13 @@ export default function IssuerDashboard() {
           </div>
         ))}
         <button
-          style={isAuthorized && !isSubmitting ? styles.btn : styles.btnDisabled}
+          style={isAuthorized && !busy && !mismatch ? styles.btn : styles.btnDisabled}
           type="submit"
-          disabled={loading || isSubmitting || !isAuthorized}
-          aria-disabled={loading || isSubmitting || !isAuthorized}
+          disabled={busy || !isAuthorized || mismatch}
+          aria-disabled={busy || !isAuthorized || mismatch}
+          data-testid="submit-mint"
         >
-          {loading || isSubmitting ? 'Minting…' : 'Issue Vaccination NFT'}
+          {busy ? 'Minting…' : 'Issue Vaccination NFT'}
         </button>
       </form>
       <ConfirmMintDialog
@@ -322,21 +425,26 @@ export default function IssuerDashboard() {
         onConfirm={handleConfirmMint}
         onCancel={handleCancelMint}
       />
+      {(busy || txPending) && (
+        <p role="status" data-testid="tx-pending" style={{ marginTop: '0.75rem', color: '#94a3b8', fontSize: '0.85rem' }}>
+          {t('issuer.submitting', 'Submitting transaction…')}
+        </p>
+      )}
       <div aria-live="polite" aria-atomic="true">
         {error && (
-          <div role="alert" style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#7f1d1d', borderRadius: 8, color: '#f87171' }}>
+          <div role="alert" data-testid="mint-error" style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#7f1d1d', borderRadius: 8, color: '#f87171' }}>
             {error}
           </div>
         )}
         {mintResult && (
-          <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#0f172a', borderRadius: 8, color: '#4ade80' }}>
+          <div data-testid="mint-result" style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#0f172a', borderRadius: 8, color: '#4ade80' }}>
             <p>✅ {t('issuer.lifecycle.confirmed')}</p>
             <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '0.25rem', display: 'flex', alignItems: 'center' }}>
               Token ID: {mintResult.tokenId}
               <CopyButton text={String(mintResult.tokenId)} label="token ID" />
             </p>
             {(() => {
-              const explorerUrl = getExplorerUrl(mintResult.network, mintResult.transactionHash);
+              const explorerUrl = getExplorerUrl(mintResult.network, txHash || mintResult.transactionHash);
               return explorerUrl ? (
                 <a
                   href={explorerUrl}
@@ -351,7 +459,7 @@ export default function IssuerDashboard() {
           </div>
         )}
         {txState === 'failed' && (
-          <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#7f1d1d', borderRadius: 8, color: '#fecaca' }}>
+          <div data-testid="tx-failed" style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#7f1d1d', borderRadius: 8, color: '#fecaca' }}>
             <p>⚠️ {t('issuer.lifecycle.failed')}</p>
             {txError && <p style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>{txError}</p>}
             <button type="button" style={{ ...styles.btn, marginTop: '0.5rem' }} onClick={handleRetry}>
@@ -360,7 +468,7 @@ export default function IssuerDashboard() {
           </div>
         )}
         {txState === 'expired' && (
-          <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#78350f', borderRadius: 8, color: '#fde68a' }}>
+          <div data-testid="tx-expired" style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#78350f', borderRadius: 8, color: '#fde68a' }}>
             <p>⏱️ {t('issuer.lifecycle.expired')}</p>
             {txError && <p style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>{txError}</p>}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.5rem' }}>
@@ -378,25 +486,7 @@ export default function IssuerDashboard() {
             </div>
           </div>
         )}
-        <div aria-live="polite" aria-atomic="true">
-          {mintResult && (
-            <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#0f172a', borderRadius: 8, color: '#4ade80' }}>
-              <p>✅ Vaccination NFT minted!</p>
-              <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '0.25rem', display: 'flex', alignItems: 'center' }}>
-                Token ID: {mintResult.tokenId}
-                <CopyButton text={String(mintResult.tokenId)} label="token ID" />
-              </p>
-              <a
-                href={`https://stellar.expert/explorer/testnet/tx/${mintResult.transactionHash}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ fontSize: '0.85rem', color: '#0ea5e9' }}
-              >
-                View on Stellar Explorer ↗
-              </a>
-            </div>
-          )}
-        </div>
+
       </div>
     </RoleGuard>
   );

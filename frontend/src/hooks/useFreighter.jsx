@@ -95,6 +95,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [walletError, setWalletError] = useState(null);
+  const [walletNetwork, setWalletNetwork] = useState(null);
   const [freighterInstalled, setFreighterInstalled] = useState(() => typeof window !== 'undefined' && !!window.freighter);
   // True while restoring persisted identity on mount; route guards can render a loading state
   const [restoring, setRestoring] = useState(() => {
@@ -125,6 +126,8 @@ export function AuthProvider({ children }) {
     activeKeyRef.current = null;
     setRole(null);
     setError(null);
+    setWalletError(null);
+    setWalletNetwork(null);
     localStorage.removeItem(STORAGE_KEY);
     clearPrivateCaches();
     setWalletChangeCounter((c) => c + 1);
@@ -150,7 +153,10 @@ export function AuthProvider({ children }) {
   const assertNetworkMatch = useCallback(async () => {
     const current = await refreshNetwork();
     if (current && current !== CONFIGURED_NETWORK) {
-      throw new Error(NETWORK_MISMATCH_MESSAGE);
+      const mismatchErr = makeWalletError('network_mismatch');
+      setWalletError(mismatchErr);
+      setError(mismatchErr.message);
+      throw new Error(mismatchErr.message);
     }
     return current;
   }, [refreshNetwork]);
@@ -193,7 +199,9 @@ export function AuthProvider({ children }) {
         throw new Error(walletErr.message);
       }
       const pk = await getPublicKey();
-      await refreshNetwork();
+      // Verify the wallet network matches the configured network before any
+      // signing happens; a mismatch must not produce a signed transaction.
+      await assertNetworkMatch();
       const data = await runSep10(pk);
       setPublicKey(pk);
       activeKeyRef.current = pk;
@@ -207,6 +215,8 @@ export function AuthProvider({ children }) {
       return data;
     } catch (e) {
       const msg = e.message || 'Failed to connect wallet.';
+      // Preserve a more specific wallet error (e.g. network mismatch) if one was set
+      setWalletError((prev) => prev || classifyWalletError(e));
       setError(msg);
       toast(msg, 'error');
       announce(`Wallet connection failed. ${msg}`, { assertive: true });
@@ -214,7 +224,7 @@ export function AuthProvider({ children }) {
     } finally {
       setLoading(false);
     }
-  }, [runSep10, toast, announce, refreshNetwork]);
+  }, [runSep10, toast, announce, assertNetworkMatch]);
 
   const disconnect = useCallback(() => {
     clearWalletState();
@@ -361,6 +371,11 @@ export function AuthProvider({ children }) {
       loading,
       roleLoading,
       error,
+      walletError,
+      walletNetwork,
+      configuredNetwork: CONFIGURED_NETWORK,
+      isNetworkMismatch,
+      refreshNetwork,
       // Increments on account change/disconnect so consumers can key data loads
       walletChangeCounter,
     }}>

@@ -31,3 +31,123 @@ process.env.RATE_LIMIT_BATCH_VERIFY_WINDOW_MS = '60000';
 process.env.DB_PATH = process.env.DB_PATH || ':memory:';
 process.env.DB_INTEGRITY_CHECK_ON_STARTUP = 'true';
 process.env.DB_SCHEMA_VERSION = process.env.DB_SCHEMA_VERSION || '1';
+
+// ---------------------------------------------------------------------------
+// Cross-service integration test support (Backlog #164)
+// ---------------------------------------------------------------------------
+// Integration tests exercise the full mint -> index -> retrieve -> revoke ->
+// verify flow against real external dependencies (Soroban RPC / Horizon and a
+// database). They must fail loudly with an actionable diagnostic when those
+// dependencies are unavailable, rather than silently passing or timing out.
+//
+// Set INTEGRATION_TESTS=1 to opt in. When unset, integration suites are skipped
+// with a clear message instead of failing the default unit test run.
+
+const INTEGRATION_ENABLED = process.env.INTEGRATION_TESTS === '1';
+const INTEGRATION_TIMEOUT_MS = Number(process.env.INTEGRATION_TIMEOUT_MS || 15000);
+
+function integrationSkipReason() {
+  if (!INTEGRATION_ENABLED) {
+    return 'Integration tests disabled. Set INTEGRATION_TESTS=1 to run cross-service contract-to-API tests.';
+  }
+  return null;
+}
+
+/**
+ * Probe a URL with a short timeout. Returns { ok, status, error }.
+ */
+async function probeEndpoint(url, timeoutMs = INTEGRATION_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'GET', signal: controller.signal });
+    return { ok: res.ok || res.status < 500, status: res.status, error: null };
+  } catch (err) {
+    return { ok: false, status: null, error: err && err.message ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Assert that external dependencies required by integration tests are reachable.
+ * Throws an Error with an actionable diagnostic listing every unavailable
+ * dependency so the failure is obvious in CI logs.
+ */
+async function assertIntegrationDependencies() {
+  const skip = integrationSkipReason();
+  if (skip) {
+    throw new Error(skip);
+  }
+
+  const failures = [];
+
+  const rpc = await probeEndpoint(process.env.SOROBAN_RPC_URL);
+  if (!rpc.ok) {
+    failures.push(
+      `Soroban RPC unavailable at ${process.env.SOROBAN_RPC_URL} ` +
+        `(${rpc.error || `HTTP ${rpc.status}`}). ` +
+        'Check network access or set SOROBAN_RPC_URL to a reachable endpoint.'
+    );
+  }
+
+  const horizon = await probeEndpoint(process.env.HORIZON_URL);
+  if (!horizon.ok) {
+    failures.push(
+      `Horizon unavailable at ${process.env.HORIZON_URL} ` +
+        `(${horizon.error || `HTTP ${horizon.status}`}). ` +
+        'Check network access or set HORIZON_URL to a reachable endpoint.'
+    );
+  }
+
+  if (failures.length > 0) {
+    throw new Error(
+      'Integration test dependencies are unavailable:\n  - ' + failures.join('\n  - ')
+    );
+  }
+}
+
+/**
+ * Reset in-memory / isolated database state between integration tests.
+ * Uses the configured DB_PATH; for ':memory:' databases the caller is expected
+ * to re-open a fresh connection. Returns true when cleanup ran.
+ */
+async function resetIntegrationDatabase() {
+  const dbPath = process.env.DB_PATH;
+  if (!dbPath || dbPath === ':memory:') {
+    // In-memory DBs are isolated per connection; nothing to clean on disk.
+    return true;
+  }
+  const fs = require('fs');
+  try {
+    if (fs.existsSync(dbPath)) {
+      fs.unlinkSync(dbPath);
+    }
+    return true;
+  } catch (err) {
+    throw new Error(
+      `Failed to clean integration database at ${dbPath}: ${err.message}. ` +
+        'Ensure the test process has write access to the DB_PATH directory.'
+    );
+  }
+}
+
+/**
+ * Generate a unique ledger memo/tag so integration runs do not collide with
+ * pre-existing ledger state. Callers should record this value and use it to
+ * scope cleanup/assertions.
+ */
+function uniqueLedgerTag(prefix = 'itest') {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now()}-${rand}`;
+}
+
+module.exports = {
+  INTEGRATION_ENABLED,
+  INTEGRATION_TIMEOUT_MS,
+  integrationSkipReason,
+  probeEndpoint,
+  assertIntegrationDependencies,
+  resetIntegrationDatabase,
+  uniqueLedgerTag,
+};

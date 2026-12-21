@@ -1,4 +1,39 @@
-export const handlers = []
+// Tracks every contract transaction the app attempts to submit so E2E tests can
+// assert that denied or invalid actions never reach the chain.
+export const contractTransactions = []
+
+export function resetContractTransactions() {
+  contractTransactions.length = 0
+}
+
+// Per-test scenario overrides. Tests can mutate these (or call the helpers
+// below) to simulate rejection, duplicate submission and wallet/network
+// mismatch without re-registering handlers.
+export const mockScenario = {
+  // 'issuer' | 'patient' | 'none'
+  role: 'issuer',
+  // When true, the issue endpoint rejects the submission.
+  rejectIssue: false,
+  // When true, the issue endpoint responds as a duplicate submission.
+  duplicateIssue: false,
+  // When true, the wallet/network reported by the client does not match.
+  walletNetworkMismatch: false,
+  // Expected network the mock backend is running on.
+  expectedNetwork: 'TESTNET',
+  // Delay (ms) before the issue endpoint responds.
+  issueDelayMs: 0,
+}
+
+export function resetMockScenario() {
+  mockScenario.role = 'issuer'
+  mockScenario.rejectIssue = false
+  mockScenario.duplicateIssue = false
+  mockScenario.walletNetworkMismatch = false
+  mockScenario.expectedNetwork = 'TESTNET'
+  mockScenario.issueDelayMs = 0
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export const handlers = [
   // Authentication
@@ -15,7 +50,7 @@ export const handlers = [
     return HttpResponse.json({
       token: 'mock-jwt-token',
       publicKey: 'GA...',
-      role: 'patient'
+      role: mockScenario.role === 'none' ? 'patient' : mockScenario.role
     });
   }),
 
@@ -45,10 +80,80 @@ export const handlers = [
 
   http.post('/v1/vaccination/issue', async ({ request }) => {
     const payload = await request.json();
+
+    if (mockScenario.issueDelayMs > 0) {
+      await sleep(mockScenario.issueDelayMs);
+    }
+
+    // Wallet / network mismatch: the client reports a network that does not
+    // match the one the backend expects. No contract transaction is created.
+    if (
+      mockScenario.walletNetworkMismatch ||
+      (payload?.network && payload.network !== mockScenario.expectedNetwork)
+    ) {
+      return HttpResponse.json(
+        {
+          success: false,
+          code: 'WALLET_NETWORK_MISMATCH',
+          error: `Wallet network does not match expected network ${mockScenario.expectedNetwork}`,
+        },
+        { status: 409 }
+      );
+    }
+
+    // Role check: only issuers may mint. Denied actions must not create a
+    // contract transaction.
+    if (mockScenario.role !== 'issuer') {
+      return HttpResponse.json(
+        {
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Only issuers can mint vaccination records',
+        },
+        { status: 403 }
+      );
+    }
+
+    // Duplicate submission: the same payload was already submitted.
+    if (mockScenario.duplicateIssue) {
+      return HttpResponse.json(
+        {
+          success: false,
+          code: 'DUPLICATE_SUBMISSION',
+          error: 'This vaccination record has already been issued',
+        },
+        { status: 409 }
+      );
+    }
+
+    // Explicit rejection from the issuer wallet / contract.
+    if (mockScenario.rejectIssue) {
+      return HttpResponse.json(
+        {
+          success: false,
+          code: 'TRANSACTION_REJECTED',
+          error: 'Transaction was rejected by the wallet',
+        },
+        { status: 422 }
+      );
+    }
+
+    const transactionHash = 'hash-' + Math.random().toString(36).substring(7);
+    const tokenId = 'token-' + Math.floor(Math.random() * 1000);
+
+    // Record the successful contract transaction so tests can assert on it.
+    contractTransactions.push({
+      type: 'issue',
+      payload,
+      tokenId,
+      transactionHash,
+      timestamp: Date.now(),
+    });
+
     return HttpResponse.json({
       success: true,
-      tokenId: 'token-' + Math.floor(Math.random() * 1000),
-      transactionHash: 'hash-' + Math.random().toString(36).substring(7)
+      tokenId,
+      transactionHash
     });
   }),
 
@@ -104,6 +209,14 @@ export const handlers = [
 
   http.delete('/v1/admin/api-keys/:id', () => {
     return HttpResponse.json({ revoked: true });
+  }),
+
+  // Wallet / network status used by the mint journey to detect mismatches.
+  http.get('/v1/wallet/network', () => {
+    return HttpResponse.json({
+      network: mockScenario.expectedNetwork,
+      mismatch: mockScenario.walletNetworkMismatch,
+    });
   }),
 
   // Health check

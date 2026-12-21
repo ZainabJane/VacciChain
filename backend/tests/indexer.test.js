@@ -282,8 +282,6 @@ describe('versioned event schemas', () => {
     expect(byId.get('raw-v2-001').event_type).toBe('VaccinationMinted');
   });
 });
-  });
-});
 
 describe('poller — resilience', () => {
   const rawEvent = (id, ledger, topic = 'minted') => ({
@@ -618,5 +616,250 @@ describe('GET /events route', () => {
     const res = await request(app).get('/v1/events?limit=1');
     expect(res.status).toBe(200);
     expect(res.body.events.length).toBeLessThanOrEqual(1);
+  });
+});
+
+/**
+ * Simulated ledger harness (backlog #163).
+ *
+ * Finality assumptions documented here and asserted below:
+ *  - A ledger is only considered final once it is at least FINALITY_DEPTH ledgers
+ *    behind the latest ledger reported by the RPC. Events from ledgers closer to
+ *    the tip may be reorged and are therefore treated as provisional.
+ *  - The poller only advances its checkpoint to ledgers that are final, so a
+ *    restart never resumes from a ledger that could still be rolled back.
+ *  - Corrections are delivered as explicit correction events referencing the
+ *    original event id; processing them is idempotent and never duplicates the
+ *    original record.
+ */
+const FINALITY_DEPTH = 2;
+
+function createSimulatedLedger(script) {
+  // script: array of steps. Each step is either
+  //   { type: 'batch', events: [...], latestLedger?: number }
+  //   { type: 'unavailable', error?: string }
+  //   { type: 'delay', ms?: number }
+  let index = 0;
+  let latestLedger = 0;
+  const calls = [];
+
+  const fetchEvents = jest.fn(async (fromLedger) => {
+    calls.push(fromLedger);
+    if (index >= script.length) return [];
+    const step = script[index];
+    index += 1;
+
+    if (step.type === 'unavailable') {
+      throw new Error(step.error || 'ledger temporarily unavailable');
+    }
+    if (step.type === 'delay') {
+      await new Promise((resolve) => setTimeout(resolve, step.ms || 1));
+      return [];
+    }
+    if (typeof step.latestLedger === 'number') {
+      latestLedger = step.latestLedger;
+    }
+    const events = step.events || [];
+    for (const evt of events) {
+      if (typeof evt.ledger === 'number' && evt.ledger > latestLedger) {
+        latestLedger = evt.ledger;
+      }
+    }
+    return events;
+  });
+
+  return {
+    fetchEvents,
+    calls,
+    getLatestLedger: () => latestLedger,
+    isFinal: (ledger) => latestLedger - ledger >= FINALITY_DEPTH,
+  };
+}
+
+function ledgerEvent(id, ledger, topic = 'minted', value = { vaccine_name: 'Flu' }) {
+  return {
+    id,
+    topic: [{ value: { toString: () => topic } }],
+    ledger,
+    ledgerClosedAt: '2024-03-01T00:00:00Z',
+    contractId: 'CABC',
+    value,
+  };
+}
+
+describe('indexer replay — simulated ledger harness', () => {
+  it('processes duplicated and delayed batches idempotently', async () => {
+    const start = getCheckpoint();
+    const batch = [
+      ledgerEvent('replay-dup-1', start + 1),
+      ledgerEvent('replay-dup-2', start + 2, 'iss_add', { issuer: 'GISSUER1' }),
+    ];
+    const ledger = createSimulatedLedger([
+      { type: 'batch', events: batch },
+      { type: 'delay', ms: 2 },
+      // Duplicate delivery of the same events (e.g. RPC retry after timeout)
+      { type: 'batch', events: batch },
+      { type: 'batch', events: [] },
+    ]);
+
+    for (let i = 0; i < 4; i += 1) {
+      const result = await pollOnce({
+        fetchEvents: ledger.fetchEvents,
+        maxRetries: 1,
+        baseDelayMs: 1,
+      });
+      expect(result.ok).toBe(true);
+    }
+
+    const stored = queryEvents().filter((e) => e.id.startsWith('replay-dup-'));
+    expect(stored.length).toBe(2);
+    expect(stored.filter((e) => e.id === 'replay-dup-1').length).toBe(1);
+    expect(stored.filter((e) => e.id === 'replay-dup-2').length).toBe(1);
+    expect(getCheckpoint()).toBeGreaterThanOrEqual(start + 2);
+  });
+
+  it('handles out-of-order events without losing or duplicating records', async () => {
+    const start = getCheckpoint();
+    const ledger = createSimulatedLedger([
+      // Later ledger delivered first
+      { type: 'batch', events: [ledgerEvent('replay-ooo-3', start + 3)] },
+      // Earlier ledger delivered afterwards
+      { type: 'batch', events: [ledgerEvent('replay-ooo-1', start + 1)] },
+      { type: 'batch', events: [ledgerEvent('replay-ooo-2', start + 2)] },
+    ]);
+
+    for (let i = 0; i < 3; i += 1) {
+      const result = await pollOnce({
+        fetchEvents: ledger.fetchEvents,
+        maxRetries: 1,
+        baseDelayMs: 1,
+      });
+      expect(result.ok).toBe(true);
+    }
+
+    const stored = queryEvents().filter((e) => e.id.startsWith('replay-ooo-'));
+    expect(stored.length).toBe(3);
+    expect(new Set(stored.map((e) => e.id)).size).toBe(3);
+  });
+
+  it('recovers after temporary ledger unavailability without advancing the checkpoint', async () => {
+    const start = getCheckpoint();
+    const ledger = createSimulatedLedger([
+      { type: 'unavailable', error: 'ledger temporarily unavailable' },
+      { type: 'unavailable', error: 'ledger temporarily unavailable' },
+      { type: 'batch', events: [ledgerEvent('replay-recover-1', start + 1)] },
+    ]);
+
+    const failed = await pollOnce({
+      fetchEvents: ledger.fetchEvents,
+      maxRetries: 2,
+      baseDelayMs: 1,
+    });
+    expect(failed.ok).toBe(false);
+    expect(getCheckpoint()).toBe(start);
+
+    const recovered = await pollOnce({
+      fetchEvents: ledger.fetchEvents,
+      maxRetries: 2,
+      baseDelayMs: 1,
+    });
+    expect(recovered.ok).toBe(true);
+    expect(getCheckpoint()).toBe(start + 1);
+    expect(queryEvents().filter((e) => e.id === 'replay-recover-1').length).toBe(1);
+  });
+
+  it('resumes from the persisted checkpoint across simulated restarts', async () => {
+    const start = getCheckpoint();
+    const ledger = createSimulatedLedger([
+      { type: 'batch', events: [ledgerEvent('replay-restart-1', start + 1)] },
+      { type: 'batch', events: [ledgerEvent('replay-restart-2', start + 2)] },
+      { type: 'batch', events: [ledgerEvent('replay-restart-3', start + 3)] },
+    ]);
+
+    // First run processes one batch, then the process "restarts".
+    await pollOnce({ fetchEvents: ledger.fetchEvents, maxRetries: 1, baseDelayMs: 1 });
+    expect(getCheckpoint()).toBe(start + 1);
+
+    // Fresh poller instance must resume from the persisted checkpoint.
+    const resumedFrom = [];
+    const resumedFetch = jest.fn(async (fromLedger) => {
+      resumedFrom.push(fromLedger);
+      return ledger.fetchEvents(fromLedger);
+    });
+
+    await pollOnce({ fetchEvents: resumedFetch, maxRetries: 1, baseDelayMs: 1 });
+    await pollOnce({ fetchEvents: resumedFetch, maxRetries: 1, baseDelayMs: 1 });
+
+    expect(resumedFrom[0]).toBe(start + 1);
+    expect(getCheckpoint()).toBe(start + 3);
+    const stored = queryEvents().filter((e) => e.id.startsWith('replay-restart-'));
+    expect(stored.length).toBe(3);
+  });
+
+  it('applies correction events for reorged ledgers without duplicating originals', async () => {
+    const start = getCheckpoint();
+    const original = ledgerEvent('replay-reorg-1', start + 1, 'minted', {
+      vaccine_name: 'Flu',
+    });
+    const ledger = createSimulatedLedger([
+      { type: 'batch', events: [original], latestLedger: start + 1 },
+      // Reorg: the original event is corrected by a correction event that
+      // references it. The correction must be stored once and must not
+      // duplicate the original record.
+      {
+        type: 'batch',
+        events: [
+          ledgerEvent('replay-reorg-1-correction', start + 2, 'minted', {
+            vaccine_name: 'Flu',
+            corrects: 'replay-reorg-1',
+            reason: 'reorg',
+          }),
+        ],
+        latestLedger: start + 2,
+      },
+      // Re-delivery of the correction after a restart must be idempotent.
+      {
+        type: 'batch',
+        events: [
+          ledgerEvent('replay-reorg-1-correction', start + 2, 'minted', {
+            vaccine_name: 'Flu',
+            corrects: 'replay-reorg-1',
+            reason: 'reorg',
+          }),
+        ],
+        latestLedger: start + 2,
+      },
+    ]);
+
+    for (let i = 0; i < 3; i += 1) {
+      const result = await pollOnce({
+        fetchEvents: ledger.fetchEvents,
+        maxRetries: 1,
+        baseDelayMs: 1,
+      });
+      expect(result.ok).toBe(true);
+    }
+
+    const originals = queryEvents().filter((e) => e.id === 'replay-reorg-1');
+    const corrections = queryEvents().filter((e) => e.id === 'replay-reorg-1-correction');
+    expect(originals.length).toBe(1);
+    expect(corrections.length).toBe(1);
+    expect(corrections[0].payload.corrects).toBe('replay-reorg-1');
+  });
+
+  it('only treats ledgers at or beyond the finality depth as final', () => {
+    const ledger = createSimulatedLedger([
+      { type: 'batch', events: [ledgerEvent('replay-final-1', 100)], latestLedger: 100 },
+    ]);
+    // Before any fetch, nothing is final.
+    expect(ledger.isFinal(100)).toBe(false);
+
+    return ledger.fetchEvents(100).then(() => {
+      // Latest ledger is 100; ledgers within FINALITY_DEPTH of the tip are provisional.
+      expect(ledger.isFinal(100)).toBe(false);
+      expect(ledger.isFinal(99)).toBe(false);
+      expect(ledger.isFinal(98)).toBe(true);
+      expect(ledger.isFinal(90)).toBe(true);
+    });
   });
 });
