@@ -6,6 +6,31 @@ variable "backend_image"   { type = string }
 variable "frontend_image"  { type = string }
 variable "analytics_image" { type = string }
 variable "secret_arns"     { type = map(string) }
+# ── Signing key management (#198) ─────────────────────────────────────────────
+# Long-lived signing secrets must not be injected into task environment or
+# secrets. High-impact on-chain operations sign via a managed, non-exportable
+# key (AWS KMS) using short-lived task-role credentials. The task only receives
+# the key identifier and the backend selector; it never sees key material.
+variable "signing_backend" {
+  description = "Signing backend used by the backend task (e.g. \"kms\")."
+  type        = string
+  default     = "kms"
+}
+
+variable "kms_signing_key_id" {
+  description = "ARN or ID of the KMS asymmetric signing key used for on-chain operations."
+  type        = string
+}
+
+# Secret names that must never be injected into tasks as long-lived signing
+# material. Any entry in `secret_arns` matching one of these names is rejected
+# at plan time so signing secrets cannot regress into task definitions.
+variable "forbidden_signing_secret_names" {
+  description = "Secret names that must not be injected into tasks (signing material must live in KMS)."
+  type        = list(string)
+  default     = ["SIGNING_KEY", "SIGNER_PRIVATE_KEY", "PRIVATE_KEY", "WALLET_PRIVATE_KEY"]
+}
+
 variable "backend_cpu"     { type = number; default = 512 }
 variable "backend_memory"  { type = number; default = 1024 }
 variable "desired_count"   { type = number; default = 1 }
@@ -121,6 +146,13 @@ locals {
   backend_max   = min(var.autoscaling["backend"].max_capacity, var.autoscaling["backend"].cost_cap_max_tasks)
   frontend_max  = min(var.autoscaling["frontend"].max_capacity, var.autoscaling["frontend"].cost_cap_max_tasks)
   analytics_max = min(var.autoscaling["analytics"].max_capacity, var.autoscaling["analytics"].cost_cap_max_tasks)
+
+  # Signing secrets must not be injected into tasks (#198). Fail the plan if a
+  # long-lived signing secret is still present in `secret_arns`.
+  forbidden_signing_secrets = [
+    for k in keys(var.secret_arns) : k
+    if contains(var.forbidden_signing_secret_names, upper(k))
+  ]
 }
 
 data "aws_region" "current" {}
@@ -162,6 +194,37 @@ resource "aws_iam_role_policy" "secrets_read" {
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
       Resource = values(var.secret_arns)
+    }]
+  })
+}
+
+# ── IAM: backend task role (managed signing, #198) ────────────────────────────
+# The backend signs on-chain operations with a non-exportable KMS key. The task
+# role is granted only Sign and GetPublicKey on that single key; key material
+# is never exported to the task. CloudTrail records every kms:Sign call with
+# the task role identity, providing an auditable signing authorization trail.
+resource "aws_iam_role" "backend_task" {
+  name = "${var.name}-backend-task"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "backend_signing" {
+  name = "${var.name}-backend-signing"
+  role = aws_iam_role.backend_task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "SignWithManagedKey"
+      Effect   = "Allow"
+      Action   = ["kms:Sign", "kms:GetPublicKey"]
+      Resource = var.kms_signing_key_id
     }]
   })
 }
@@ -408,6 +471,14 @@ resource "aws_ecs_task_definition" "backend" {
   cpu                      = var.backend_cpu
   memory                   = var.backend_memory
   execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.backend_task.arn
+
+  lifecycle {
+    precondition {
+      condition     = length(local.forbidden_signing_secrets) == 0
+      error_message = "Long-lived signing secrets must not be injected into tasks (#198): ${join(", ", local.forbidden_signing_secrets)}. Use the managed KMS signing key instead."
+    }
+  }
 
   dynamic "volume" {
     for_each = var.persistence_backend == "sqlite-efs" ? [1] : []
@@ -438,6 +509,10 @@ resource "aws_ecs_task_definition" "backend" {
         # Trust-proxy settings must match the ALB topology (single ALB hop).
         { name = "TRUST_PROXY_HOPS", value = tostring(var.trust_proxy_hops) },
         { name = "TRUSTED_PROXY_CIDRS", value = join(",", var.trusted_proxy_cidrs) },
+        # Managed signing (#198): the task references the KMS key by ID and
+        # signs via its task role; no signing secret material is injected.
+        { name = "SIGNING_BACKEND", value = var.signing_backend },
+        { name = "AWS_KMS_SIGNING_KEY_ID", value = var.kms_signing_key_id },
       ],
       var.persistence_backend == "sqlite-efs" ? [
         { name = "DATABASE_PATH", value = "/data/vaccichain.db" },
@@ -624,3 +699,5 @@ output "persistence_backend" { value = var.persistence_backend }
 output "database_endpoint" {
   value = var.persistence_backend == "postgres-rds" ? aws_db_instance.db[0].endpoint : null
 }
+output "backend_task_role_arn" { value = aws_iam_role.backend_task.arn }
+output "signing_backend"       { value = var.signing_backend }
