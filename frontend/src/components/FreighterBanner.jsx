@@ -3,6 +3,7 @@ import { useAuth } from '../hooks/useFreighter';
 import ExternalLink from './ExternalLink';
 
 const INSTALL_URL = 'https://www.freighter.app/';
+const COMPATIBILITY_DOCS_URL = '/docs/compatibility';
 
 const ERROR_CONTENT = {
   missing_extension: {
@@ -32,7 +33,15 @@ function t(key, fallback) {
 }
 
 export default function FreighterBanner() {
-  const { freighterInstalled, publicKey } = useAuth();
+  const {
+    freighterInstalled,
+    publicKey,
+    walletError,
+    networkMismatch,
+    configuredNetwork,
+    walletNetwork,
+    refreshWalletNetwork,
+  } = useAuth();
   const [dismissed, setDismissed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -61,8 +70,7 @@ export default function FreighterBanner() {
           ⚠️ Network mismatch: this app is configured for{' '}
           <strong>{configuredNetwork || 'an unknown network'}</strong>, but your wallet is on{' '}
           <strong>{walletNetwork || 'an unknown network'}</strong>. Signing is blocked until the
-          networks match. Switch networks in Freighter to match the app configuration, or update
-          the app configuration to match your wallet, then retry.
+          networks match. Switch networks in Freighter to match the app configuration, then retry.
         </span>
         <button
           onClick={handleRefresh}
@@ -125,11 +133,16 @@ export default function FreighterBanner() {
       }}
     >
       <span>
-        🦊 Freighter wallet not detected.{' '}
+        🦊 Freighter wallet not detected. Freighter is required to connect your wallet and issue
+        or view records.{' '}
         <ExternalLink href={INSTALL_URL} style={{ color: '#e9d5ff', fontWeight: 600 }}>
           Install the Freighter wallet extension (opens in a new tab)
         </ExternalLink>{' '}
-        to connect your wallet and issue or view records.
+        and review the{' '}
+        <ExternalLink href={COMPATIBILITY_DOCS_URL} style={{ color: '#e9d5ff', fontWeight: 600 }}>
+          supported browser and wallet versions (opens in a new tab)
+        </ExternalLink>{' '}
+        for supported versions and fallback behavior.
       </span>
       <button
         onClick={() => setDismissed(true)}

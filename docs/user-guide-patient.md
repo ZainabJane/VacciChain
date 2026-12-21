@@ -9,6 +9,7 @@ Welcome to VacciChain! This guide will help you view and manage your vaccination
 - [Viewing Your Records](#viewing-your-records)
 - [Exporting Your Certificate](#exporting-your-certificate)
 - [Sharing Your Status](#sharing-your-status)
+- [Supported Browsers and Wallets](#supported-browsers-and-wallets)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -31,6 +32,37 @@ VacciChain stores your vaccination records as **soulbound NFTs** on the Stellar 
 2. **A Stellar Account** — Created automatically when you install Freighter
 
 3. **Internet Connection** — To access the VacciChain application
+
+4. **A Supported Browser and Freighter Version** — See [Supported Browsers and Wallets](#supported-browsers-and-wallets) below
+
+### Supported Browsers and Freighter Versions
+
+VacciChain works best with the following minimum versions. Older versions may connect but can fail during signing or record loading.
+
+| Browser | Minimum Version | Notes |
+|---------|-----------------|-------|
+| Chrome | 110+ | Recommended |
+| Firefox | 110+ | |
+| Edge | 110+ | |
+| Brave | 1.48+ | Chromium 110+ required |
+
+| Freighter | Minimum Version | Notes |
+|-----------|-----------------|-------|
+| Freighter extension | 2.0.0+ | Required for Testnet/Mainnet switching and transaction signing |
+
+**Tested critical wallet flows** (verified against the versions above):
+
+- Connecting a wallet and approving the connection prompt
+- Viewing vaccination records for the connected address
+- Exporting a certificate (PDF and JSON)
+- Sharing a public verification link
+- Signing a transaction (e.g., record revocation request)
+
+**Network settings**: VacciChain defaults to **Testnet** for staging deployments and **Mainnet** for production. The network selected in Freighter must match the network the app is configured for; signing is blocked until they match.
+
+**Fallback behavior for unsupported clients**: If your browser or Freighter version is below the minimum, the app shows a compatibility warning and disables wallet actions (connect, sign, export). You can still browse the public verification pages. Update your browser or Freighter to restore full functionality.
+
+For the full compatibility matrix, including issuer and verifier flows, see [Compatibility Matrix](./compatibility.md).
 
 ---
 
@@ -207,6 +239,41 @@ When someone verifies your status, they see:
 3. Reinstall Freighter if the problem persists
 4. Check [Freighter support](https://www.freighter.app/support)
 
+### "Freighter Extension Not Detected" or "Unsupported Browser"
+
+**Problem**: The app cannot find Freighter, or shows a compatibility warning saying your browser is unsupported.
+
+**Solution**:
+1. Confirm Freighter is installed and enabled in your browser's extensions page
+2. Check your browser version against the [Supported Browsers and Wallets](#supported-browsers-and-wallets) table and update if needed
+3. If you use a private/incognito window, open VacciChain in a normal window — extensions are often disabled there
+4. Make sure you are not using a browser that Freighter does not support (e.g., older Safari or mobile browsers without extension support)
+5. Reload the VacciChain page after enabling Freighter
+6. If the warning persists, try a supported browser from the compatibility matrix
+
+### "Outdated Freighter Version"
+
+**Problem**: The app warns that your Freighter version is below the minimum supported version, or signing fails unexpectedly.
+
+**Solution**:
+1. Open your browser's extensions page and check for a Freighter update, or visit [freighter.app](https://www.freighter.app/) to reinstall the latest version
+2. After updating, close and reopen your browser
+3. Reconnect your wallet on VacciChain
+4. If the warning remains, compare your version against the [Compatibility Matrix](./compatibility.md)
+
+### "Network Mismatch"
+
+**Problem**: The app says your wallet is on a different network than VacciChain, or signing is blocked.
+
+**Solution**:
+1. Check the network shown in the app (Testnet or Mainnet) — it is displayed near the connect button and in the dashboard header
+2. Open Freighter and click the network selector (top-right)
+3. Select the same network the app is using (e.g., "Testnet" for staging, "Public" for Mainnet)
+4. Return to VacciChain and refresh the page
+5. Reconnect your wallet if prompted
+6. **Note**: Signing and other wallet actions are blocked until the wallet network and app network match — this is a safety feature to prevent transactions on the wrong network
+7. If the networks still do not match, confirm with your administrator which network this deployment uses
+
 ### "Certificate Export Not Working"
 
 **Problem**: You cannot export your certificate.
@@ -254,7 +321,10 @@ A: No. Records are permanent on the blockchain. However, you can request revocat
 A: VacciChain is free. You only pay minimal Stellar network fees (typically <$0.01).
 
 **Q: Can I use this on mobile?**  
-A: Yes, if your mobile browser supports Freighter (iOS Safari, Android Chrome).
+A: Yes, if your mobile browser supports Freighter (iOS Safari, Android Chrome). See the [Compatibility Matrix](./compatibility.md) for tested mobile browsers.
+
+**Q: Which browsers and Freighter versions are supported?**  
+A: See [Supported Browsers and Wallets](#supported-browsers-and-wallets) above and the full [Compatibility Matrix](./compatibility.md).
 
 ---
 
@@ -269,5 +339,6 @@ A: Yes, if your mobile browser supports Freighter (iOS Safari, Android Chrome).
 ## Next Steps
 
 - [View the Issuer Guide](./user-guide-issuer.md) if you're a healthcare provider
+- [Check the Compatibility Matrix](./compatibility.md) for supported browsers and wallet versions
 - [Learn about Stellar](https://developers.stellar.org/learn) for technical details
 - [Verify someone's status](../README.md#verification) using the public verification endpoint

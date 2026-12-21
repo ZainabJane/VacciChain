@@ -34,21 +34,33 @@ const CONFIGURED_NETWORK = (
   'TESTNET'
 ).toUpperCase();
 
+// Link to the compatibility matrix / troubleshooting guide (see docs).
+const COMPATIBILITY_DOCS_HINT =
+  'See the compatibility matrix and troubleshooting guide in docs/compatibility.md for supported browsers and Freighter versions.';
+
 const NETWORK_MISMATCH_MESSAGE =
   `Your wallet is connected to a different Stellar network than this app (expected ${CONFIGURED_NETWORK}). ` +
-  'Open Freighter, switch to the correct network, then retry. No transaction was signed.';
+  'Signing is blocked until your Freighter network matches the configured network. ' +
+  'Open Freighter, switch to the correct network, then retry. No transaction was signed. ' +
+  COMPATIBILITY_DOCS_HINT;
 
 // Sanitized, user-facing messages per error category. Never surface raw
 // provider internals or secrets to the UI.
 const WALLET_ERROR_MESSAGES = {
   missing_extension:
-    'Freighter wallet not found. Install the Freighter browser extension, then reload this page and try again.',
+    'Freighter wallet not found. Install a supported Freighter browser extension version, then reload this page and try again. ' +
+    COMPATIBILITY_DOCS_HINT,
   rejected:
-    'Connection request was declined. Open Freighter and approve the request, then try again.',
+    'Connection request was declined. Open Freighter and approve the request, then try again. ' +
+    'If the prompt never appears, check that your browser and Freighter version are supported. ' +
+    COMPATIBILITY_DOCS_HINT,
   locked:
-    'Your Freighter wallet is locked. Unlock Freighter with your password, then try again.',
+    'Your Freighter wallet is locked. Unlock Freighter with your password, then try again. ' +
+    COMPATIBILITY_DOCS_HINT,
   provider_error:
-    'The wallet could not complete the request. Please try again, or reload the page if the problem persists.',
+    'The wallet could not complete the request. Please try again, or reload the page if the problem persists. ' +
+    'If this keeps happening, confirm your browser and Freighter version are supported. ' +
+    COMPATIBILITY_DOCS_HINT,
 };
 
 function makeWalletError(category) {
