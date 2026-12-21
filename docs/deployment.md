@@ -34,6 +34,8 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 17. [Terraform Dependency Scanning](#17-terraform-dependency-scanning)
 18. [Canary / Blue-Green Deployment and Rollback Drills](#18-canary--blue-green-deployment-and-rollback-drills)
 19. [Image and Artifact Retention Policy](#19-image-and-artifact-retention-policy)
+20. [Container Integration Tests (Docker Compose)](#20-container-integration-tests-docker-compose)
+21. [Release Smoke Tests for Contract Network Identity](#21-release-smoke-tests-for-contract-network-identity)
 
 ---
 
@@ -44,6 +46,8 @@ Complete these steps before touching any infrastructure.
 - [ ] External security audit completed and all critical findings resolved
 - [ ] All tests passing: `npm test` (backend), `cargo test` (contracts), `pytest` (python-service)
 - [ ] Staging smoke tests passing (`npm run smoke:staging` against staging) — production promotion is blocked otherwise
+- [ ] Container integration tests passing against the supported Compose profile (see [section 20](#20-container-integration-tests-docker-compose))
+- [ ] Release smoke tests for contract network identity passing against the target network (see [section 21](#21-release-smoke-tests-for-contract-network-identity))
 - [ ] Dependency scans clean: `npm audit`, `cargo audit`, `pip audit`
 - [ ] Terraform provider/module scan clean (see [section 14](#14-terraform-dependency-scanning))
 - [ ] Base images pinned to controlled tags or digests (see [section 13](#13-base-image-pinning-and-update-cadence))
@@ -975,6 +979,8 @@ npm run smoke:staging
 
 **Promotion is blocked when any smoke test fails.** Do not override the gate to ship a release; fix the failing check on staging (or roll back the staging deployment) and re-run the suite until it passes.
 
+The release smoke tests also verify the deployed contract's network identity, contract ID, and artifact hash before promotion — see [section 21](#21-release-smoke-tests-for-contract-network-identity). A mismatched network, contract ID, or artifact hash blocks promotion in the same way as any other failing smoke check.
+
 ### 11.1 Service Health
 
 ```bash
@@ -1581,6 +1587,84 @@ Cleanup jobs run in dry-run mode first and log every candidate for deletion; any
 
 ---
 
+## 20. Container Integration Tests (Docker Compose)
+
+Before a release is promoted, CI runs the container integration test suite against the supported Docker Compose profile in a clean environment. The suite verifies the real service network, health checks, mounted configuration, and startup ordering — not mocks.
+
+### 20.1 What the Suite Covers
+
+| Check | What it verifies |
+|---|---|
+| **Service network** | Backend, frontend, and Python analytics containers resolve each other by Compose service name on the private network (e.g. `http://backend:4000` from the analytics container) |
+| **Health checks** | Each service's container health check reports healthy; `/health/live` and `/health/ready` return the documented responses |
+| **Mounted configuration** | Configuration and data volumes are mounted at the expected paths (`/data/vaccichain.db`, `/data/audit.log`) and the services read the mounted values |
+| **Startup ordering** | Dependencies start in order (e.g. the backend becomes ready before the analytics service reports healthy) and the stack converges without manual intervention |
+
+### 20.2 Running Locally
+
+```bash
+# Start the supported Compose profile in a clean environment
+docker compose -f docker-compose.yml --profile integration up -d --build
+
+# Wait for all services to report healthy
+docker compose -f docker-compose.yml --profile integration ps
+
+# Run the integration test suite against the running stack
+npm run test:integration:compose
+```
+
+### 20.3 Teardown and Cleanup
+
+Teardown **must** leave no persistent test credentials or shared production resources behind:
+
+- `docker compose down --volumes --remove-orphans` removes containers, networks, and named volumes created by the test run.
+- Test credentials are generated per run (ephemeral, never committed) and are discarded with the volumes; no test secret is written to a shared secret store or reused across runs.
+- The suite never targets production AWS resources, the production ECR registry, or the mainnet Stellar network. It uses isolated, throwaway identifiers only.
+- CI runs the suite in a job-scoped environment; a failed run still executes teardown so no credentials or volumes persist.
+
+A teardown that leaves credentials or shared resources behind is treated as a test failure.
+
+---
+
+## 21. Release Smoke Tests for Contract Network Identity
+
+Before application promotion, the release smoke tests confirm that the expected contract code and contract are deployed to the configured Stellar network. This gate is required in addition to the staging smoke tests in [section 9.0](#90-staging-smoke-test-gate).
+
+### 21.1 What the Gate Verifies
+
+| Check | What it verifies |
+|---|---|
+| **Expected network** | The configured `STELLAR_NETWORK`, `STELLAR_NETWORK_PASSPHRASE`, `SOROBAN_RPC_URL`, and `HORIZON_URL` form a consistent set for the target network (see [section 5.2](#network-specific-configuration-validation)) |
+| **Contract identity** | The deployed contract at `VACCINATIONS_CONTRACT_ID` exists on that network and matches the contract ID recorded in the release checklist and deployment manifest (`contracts/deployments/<network>.json`) |
+| **Safe read-only method** | A read-only contract method (e.g. `verify_vaccination` for a known empty wallet) succeeds and returns the expected shape |
+| **Artifact hash** | The on-chain WASM hash matches the SHA-256 hash of the reviewed artifact recorded in the release checklist (see [section 3](#3-artifact-provenance-verification)) |
+
+### 21.2 Running the Smoke Tests
+
+```bash
+# Point the suite at the target network and expected identity
+export STELLAR_NETWORK=mainnet
+export STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
+export SOROBAN_RPC_URL=https://mainnet.sorobanrpc.com
+export VACCINATIONS_CONTRACT_ID=<CONTRACT_ID>
+export EXPECTED_WASM_SHA256=<SHA256_FROM_RELEASE_CHECKLIST>
+
+npm run smoke:release
+```
+
+### 21.3 Promotion Blocking
+
+**Promotion is blocked** when any of the following is true:
+
+- The queried network does not match the configured `STELLAR_NETWORK` / passphrase / RPC URL set.
+- The contract ID returned by the network differs from `VACCINATIONS_CONTRACT_ID` or the deployment manifest.
+- The on-chain WASM hash differs from `EXPECTED_WASM_SHA256` recorded in the release checklist.
+- The safe read-only method call fails or returns an unexpected response.
+
+A mismatch is a **NO-GO** for the release (see [section 2.1](#21-gono-go-gates)). Do not override the gate to ship a release; reconcile the network identifiers, contract ID, and artifact hash, then re-run the smoke tests until they pass.
+
+---
+
 ## 13. Multisig Admin Configuration
 
 On-chain admin operations are protected by a multisignature policy. The authoritative record of the signer set, threshold, key custody, and approval procedures lives in [`docs/admin-multisig.md`](./admin-multisig.md) (issue #83).
@@ -1612,6 +1696,8 @@ If a signer key is lost or a custodian is unavailable, follow the recovery proce
 - [Persistence Migration](./persistence-migration.md) — Moving the event index to PostgreSQL
 - [Staging Setup](./staging-setup.md) — Staging environment reference
 - [Staging Smoke Tests](./staging-setup.md#smoke-tests) — Release-level smoke-test gate that blocks production promotion
+- [Container Integration Tests](#20-container-integration-tests-docker-compose) — Docker Compose integration suite run in CI
+- [Release Smoke Tests](#21-release-smoke-tests-for-contract-network-identity) — Contract network identity gate that blocks promotion
 - [Infra Security Exceptions](../infra/security-exceptions.md) — Documented scan exceptions
 - [Stellar Documentation](https://developers.stellar.org/)
 - [AWS ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)

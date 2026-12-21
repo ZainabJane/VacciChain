@@ -486,6 +486,29 @@ The suite covers:
 | **API health** | `GET /health` on the backend returns `200` with a healthy status payload. |
 | **Analytics reachability** | The analytics endpoint is reachable and responds successfully from the deployed environment. |
 | **Public verification** | A safe, read-only public verification case: `GET /verify/{wallet}` for a known staging wallet returns `200` with the expected response shape. No writes, mints, or revocations are performed. |
+| **Network identity** | The configured Stellar network passphrase, RPC/Horizon URLs, contract ID, and deployed WASM artifact hash match the expected values for this release. |
+
+#### Contract network identity smoke test
+
+Before a release is promoted, the smoke suite queries the configured Stellar
+network and confirms the deployed contract is the one that was built and tested:
+
+1. **Network passphrase** — the backend-reported passphrase must equal
+   `Test SDF Network ; September 2015` for staging (and the mainnet passphrase
+   only for a production promotion run). Any other value fails the check.
+2. **Contract ID** — the contract ID reported by the backend must equal the
+   expected contract ID recorded for the current deployment.
+3. **Artifact hash** — the on-chain WASM hash (read via a read-only Soroban RPC
+   call) must equal the artifact hash produced by the CI build for the deployed
+   commit.
+4. **Safe read-only method** — the suite invokes a read-only contract method
+   (e.g. a `get_*` view call) against the expected network to confirm the
+   contract is live and responds with the expected shape. No state-changing
+   methods are called.
+
+A mismatch in **network**, **contract ID**, or **artifact hash** fails the smoke
+suite and **blocks promotion** — the production deployment will not proceed
+until the staging deployment is corrected and the suite passes again.
 
 #### Run the smoke tests manually
 
@@ -513,6 +536,46 @@ Staging smoke tests are a **required gate for production promotion**:
 
 Do not bypass the gate by triggering production deployment manually unless the
 failure has been investigated and explicitly waived by a maintainer.
+
+### Container Integration Tests (Docker Compose)
+
+In addition to the live staging smoke tests, CI runs container integration tests
+that bring up the full service stack with Docker Compose in a clean environment.
+These tests verify the real service network, health checks, mounted
+configuration, and startup ordering — not mocks.
+
+The suite covers:
+
+| Check | What it verifies |
+|---|---|
+| **Service network** | Frontend, backend, and python-service can reach each other over the Compose network using their service names. |
+| **Health checks** | Each service's Compose `healthcheck` reports healthy within its configured start period. |
+| **Mounted configuration** | Configuration files mounted into the containers are present and parsed by the services at startup. |
+| **Startup ordering** | Services that depend on others (e.g. backend waiting for the database) start in the declared order via `depends_on` conditions. |
+| **Critical routes** | Key routes (`/health`, frontend root, and a read-only verification route) respond with the expected status codes. |
+
+#### Run the container integration tests locally
+
+```bash
+# From project root — starts the supported Compose profile, runs the checks,
+# and tears the stack down afterwards
+docker compose --profile integration up --build --wait
+npm run test:integration:compose
+docker compose --profile integration down --volumes --remove-orphans
+```
+
+#### Teardown expectations
+
+Test teardown must leave no persistent test credentials or shared production
+resources behind:
+
+- `docker compose down --volumes --remove-orphans` removes all containers,
+  networks, and named volumes created by the test run.
+- Any test credentials generated during the run are ephemeral and scoped to the
+  Compose stack; they are never written to shared secret stores or committed.
+- The integration profile never points at production endpoints, production
+  contract IDs, or shared staging secrets — it uses throwaway local values only.
+- CI fails the job if teardown leaves orphaned containers or volumes behind.
 
 ## Monitoring Staging
 

@@ -26,6 +26,7 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 | Expected contract ID | |
 | Expected network passphrase | |
 | Expected RPC URL | |
+| Expected artifact SHA-256 | |
 | Release commit SHA | |
 | Release manager | |
 
@@ -162,6 +163,7 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 
 **Go/No-Go criteria (all required):**
 - [ ] **Smoke tests** pass against the deployed contract.
+- [ ] **Release smoke test** (Section 7a) passes against the configured network.
 - [ ] **Event checks** confirm expected events are emitted.
 - [ ] **Post-deploy verification** completed (state, balances, admin config as expected).
 - [ ] Rollback / incident plan confirmed.
@@ -177,6 +179,39 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 
 ---
 
+## 7a. Release Smoke Test Gate (Network Identity)
+
+> Confirms that the expected code and contract are deployed to the configured Stellar network **before application promotion**. A mismatch in network, contract ID, or artifact hash is a **NO-GO** and blocks promotion.
+
+**Go/No-Go criteria (all required):**
+- [ ] Smoke test executed against the **configured target network** (network passphrase and RPC URL match the release metadata and Section 5).
+- [ ] **Contract identity verified**: the contract ID returned by the network matches the expected contract ID recorded above.
+- [ ] **Artifact hash verified**: the deployed WASM hash matches the expected artifact SHA-256 recorded in Section 4.
+- [ ] A **safe read-only method** on the contract was invoked successfully and returned the expected result (no state-changing calls).
+- [ ] Smoke test output (network, contract ID, artifact hash, method result, exit code) attached to the release record.
+
+**Smoke test results**
+
+| Check | Expected | Observed | Pass |
+|---|---|---|---|
+| Network passphrase | | | ☐ |
+| RPC URL | | | ☐ |
+| Contract ID | | | ☐ |
+| Artifact SHA-256 | | | ☐ |
+| Read-only method result | | | ☐ |
+
+| Result | ☐ GO | ☐ NO-GO |
+|---|---|---|
+
+**Sign-off**
+
+| Name | Role | Date | Approval reference |
+|---|---|---|---|
+| | QA / Verification Lead | | |
+| | Contracts Release Manager | | |
+
+---
+
 ## 8. Mainnet Gate (MANDATORY)
 
 > **Mainnet release cannot proceed without recorded approval and the expected contract/network identifiers.**
@@ -187,6 +222,7 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 - [ ] **Expected contract ID** recorded and present in the release record.
 - [ ] **Expected network passphrase** recorded and present in the release record.
 - [ ] **Expected RPC URL** recorded and present in the release record.
+- [ ] **Release smoke test** (Section 7a) passed with matching network, contract ID, and artifact hash; any mismatch blocks promotion.
 - [ ] `scripts/check-release-gates.sh` executed and returned success (exit code 0).
 
 **Approval records**
@@ -210,13 +246,15 @@ Mainnet deployment is **refused** unless approval records and the expected contr
 scripts/check-release-gates.sh
 ```
 
-The script validates the release record (approval records + expected contract ID, network passphrase, and RPC URL) and exits non-zero if any are missing, blocking the mainnet deployment step in CI. Run it as a mandatory step before any mainnet deploy:
+The script validates the release record (approval records + expected contract ID, network passphrase, RPC URL, and artifact hash) and exits non-zero if any are missing, blocking the mainnet deployment step in CI. Run it as a mandatory step before any mainnet deploy:
 
 ```
 ./scripts/check-release-gates.sh --network mainnet --release-record <path>
 ```
 
 Document the script output (exit code and summary) in the release record.
+
+In addition, the **release smoke test** (Section 7a) must be run against the configured network before promotion. It verifies the network identity, contract ID, deployed artifact hash, and a safe read-only method; a mismatch in any of these blocks promotion.
 
 ---
 

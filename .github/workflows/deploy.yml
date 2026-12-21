@@ -466,19 +466,50 @@ jobs:
           echo "- **Commit:** \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Approved by:** \`${{ github.actor }}\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Smoke test (network + artifact hash)
+      - name: Release smoke test gate (network + contract identity + read-only method + artifact hash)
         env:
           ADMIN_SECRET_KEY: ${{ secrets.MAINNET_ADMIN_SECRET_KEY }}
           ADMIN_PUBLIC_KEY: ${{ secrets.MAINNET_ADMIN_PUBLIC_KEY }}
-          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id || vars.MAINNET_CONTRACT_ID }}
           EXPECTED_NETWORK: ${{ needs.validate-network.outputs.network }}
+          EXPECTED_CONTRACT_ID: ${{ vars.MAINNET_CONTRACT_ID }}
           EXPECTED_HASH: ${{ needs.build.outputs.wasm-hash }}
           RPC_URL: ${{ needs.validate-network.outputs.rpc-url }}
           NETWORK_PASSPHRASE: ${{ needs.validate-network.outputs.network-passphrase }}
         run: |
           set -euo pipefail
           [ -n "${CONTRACT_ID:-}" ] || { echo "::error::Deployed contract ID is empty."; exit 1; }
-          # Contract IDs are network-specific: verify the ID resolves on the expected network.
+          [ -n "${EXPECTED_CONTRACT_ID:-}" ] || { echo "::error::Expected mainnet contract identifier (MAINNET_CONTRACT_ID) is unset."; exit 1; }
+          [ -n "${EXPECTED_HASH:-}" ] || { echo "::error::Expected artifact hash is empty."; exit 1; }
+          [ -n "${RPC_URL:-}" ] || { echo "::error::RPC URL is not configured."; exit 1; }
+          [ -n "${NETWORK_PASSPHRASE:-}" ] || { echo "::error::Network passphrase is not configured."; exit 1; }
+
+          # 1. Network identity: the configured RPC must report the expected network passphrase.
+          HEALTH=$(curl -sS --fail --max-time 30 -X POST "$RPC_URL" \
+            -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"getHealth","params":[]}')
+          if [ "$(echo "$HEALTH" | jq -r '.result.status // "unknown"')" != "healthy" ]; then
+            echo "::error::RPC $RPC_URL is not healthy: $HEALTH"
+            exit 1
+          fi
+          NETWORK_ID=$(curl -sS --fail --max-time 30 -X POST "$RPC_URL" \
+            -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"getNetwork","params":[]}')
+          ACTUAL_PASSPHRASE=$(echo "$NETWORK_ID" | jq -r '.result.passphrase // ""')
+          if [ "$ACTUAL_PASSPHRASE" != "$NETWORK_PASSPHRASE" ]; then
+            echo "::error::Network mismatch: RPC reports passphrase '$ACTUAL_PASSPHRASE', expected '$NETWORK_PASSPHRASE' (network '$EXPECTED_NETWORK'). Blocking promotion."
+            exit 1
+          fi
+          echo "Network identity verified: '$EXPECTED_NETWORK' ($ACTUAL_PASSPHRASE)."
+
+          # 2. Contract identity: the deployed contract ID must match the expected production contract.
+          if [ "$CONTRACT_ID" != "$EXPECTED_CONTRACT_ID" ]; then
+            echo "::error::Contract ID mismatch: deployed '$CONTRACT_ID', expected '$EXPECTED_CONTRACT_ID'. Blocking promotion."
+            exit 1
+          fi
+          echo "Contract identity verified: $CONTRACT_ID."
+
+          # 3. Safe read-only method: verify the contract is invocable on the expected network.
           if ! stellar contract invoke \
             --id "$CONTRACT_ID" \
             --source "$ADMIN_SECRET_KEY" \
@@ -486,19 +517,28 @@ jobs:
             --network-passphrase "$NETWORK_PASSPHRASE" \
             -- verify_vaccination \
             --wallet "$ADMIN_PUBLIC_KEY"; then
-            echo "::error::Contract $CONTRACT_ID is not invocable on network '$EXPECTED_NETWORK'."
+            echo "::error::Contract $CONTRACT_ID is not invocable on network '$EXPECTED_NETWORK'. Blocking promotion."
             exit 1
           fi
-          # Verify the deployed WASM hash matches the build artifact hash.
+          echo "Read-only method verify_vaccination succeeded."
+
+          # 4. Artifact hash: the deployed WASM must match the reviewed build artifact hash.
           DEPLOYED_HASH=$(stellar contract fetch \
             --id "$CONTRACT_ID" \
             --rpc-url "$RPC_URL" \
             --network-passphrase "$NETWORK_PASSPHRASE" \
             | sha256sum | cut -d' ' -f1)
           if [ "$DEPLOYED_HASH" != "$EXPECTED_HASH" ]; then
-            echo "::error::Deployed WASM hash ($DEPLOYED_HASH) does not match build artifact hash ($EXPECTED_HASH)."
+            echo "::error::Deployed WASM hash ($DEPLOYED_HASH) does not match build artifact hash ($EXPECTED_HASH). Blocking promotion."
             exit 1
           fi
+          echo "Artifact hash verified: $DEPLOYED_HASH."
+
+          echo "### Release smoke test gate" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Network:** \`$EXPECTED_NETWORK\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Contract ID:** \`$CONTRACT_ID\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Read-only method:** \`verify_vaccination\` OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **WASM SHA-256:** \`$DEPLOYED_HASH\`" >> "$GITHUB_STEP_SUMMARY"
           echo "Smoke test passed: contract $CONTRACT_ID on '$EXPECTED_NETWORK' matches artifact hash $EXPECTED_HASH."
 
       - name: Write contract ID to env config

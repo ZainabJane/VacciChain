@@ -531,7 +531,7 @@ jobs:
   ci-required:
     name: ci-required
     runs-on: ubuntu-latest
-    needs: [contract, reproducible-wasm, backend, frontend, python]
+    needs: [contract, reproducible-wasm, backend, frontend, python, container-integration]
     if: always()
     permissions:
       contents: read
@@ -542,7 +542,8 @@ jobs:
                 "${{ needs.reproducible-wasm.result }}" != "success" || \
                 "${{ needs.backend.result }}"  != "success" || \
                 "${{ needs.frontend.result }}"  != "success" || \
-                "${{ needs.python.result }}"    != "success" ]]; then
+                "${{ needs.python.result }}"    != "success" || \
+                "${{ needs.container-integration.result }}" != "success" ]]; then
             echo "One or more test jobs failed."
             exit 1
           fi
@@ -566,6 +567,228 @@ jobs:
 
       - name: Build python-service image
         run: docker build ./python-service -t vaccichain-python:ci
+
+  # Backlog #178: container integration tests against the supported Compose
+  # profile. Boots docker-compose.yml + docker-compose.e2e.yml in a clean
+  # environment, waits on service healthchecks, asserts critical routes,
+  # validates mounted configuration, and verifies startup ordering.
+  container-integration:
+    name: Container integration (Compose)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      COMPOSE_PROJECT_NAME: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_PROFILES: e2e
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Generate ephemeral per-run env and secret files
+        run: |
+          set -euo pipefail
+          # Ephemeral credentials are generated at runtime and never committed.
+          # They live only in the runner's temp dir and are removed on teardown.
+          TMP_ENV_DIR="$(mktemp -d)"
+          echo "TMP_ENV_DIR=${TMP_ENV_DIR}" >> "$GITHUB_ENV"
+          RANDOM_SECRET="$(openssl rand -hex 32)"
+          cat > "${TMP_ENV_DIR}/e2e.env" <<EOF
+          NODE_ENV=test
+          APP_ENV=e2e
+          JWT_SECRET=${RANDOM_SECRET}
+          DATABASE_URL=postgres://e2e:e2e@postgres:5432/e2e
+          REDIS_URL=redis://redis:6379
+          EOF
+          chmod 600 "${TMP_ENV_DIR}/e2e.env"
+          echo "Generated ephemeral env file at ${TMP_ENV_DIR}/e2e.env"
+
+      - name: Validate Compose configuration and startup ordering
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml config > compose-resolved.yml
+          # Verify critical services declare healthchecks and depends_on ordering.
+          python - <<'PY'
+          import sys, yaml
+          cfg = yaml.safe_load(open("compose-resolved.yml"))
+          services = cfg.get("services", {})
+          required_health = ["postgres", "redis", "backend"]
+          missing = [s for s in required_health if s in services and "healthcheck" not in services[s]]
+          if missing:
+              print(f"::error::Services missing healthcheck: {missing}")
+              sys.exit(1)
+          # Any service that depends_on another must use condition: service_healthy
+          for name, svc in services.items():
+              deps = svc.get("depends_on") or {}
+              if isinstance(deps, dict):
+                  for dep, opts in deps.items():
+                      cond = (opts or {}).get("condition")
+                      if cond and cond != "service_healthy":
+                          print(f"::error::{name} depends_on {dep} with condition {cond}, expected service_healthy")
+                          sys.exit(1)
+          print("Compose config valid: healthchecks and startup ordering present.")
+          PY
+
+      - name: Validate mounted configuration files
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys, yaml, os
+          cfg = yaml.safe_load(open("compose-resolved.yml"))
+          services = cfg.get("services", {})
+          missing = []
+          for name, svc in services.items():
+              for vol in svc.get("volumes", []) or []:
+                  src = vol.split(":")[0] if isinstance(vol, str) else vol.get("source")
+                  if src and (src.startswith("./") or src.startswith("/")):
+                      if not os.path.exists(src):
+                          missing.append((name, src))
+          if missing:
+              print(f"::error::Missing mounted config sources: {missing}")
+              sys.exit(1)
+          print("All mounted configuration sources exist.")
+          PY
+
+      - name: Boot Compose profile
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml --env-file "${TMP_ENV_DIR}/e2e.env" up -d --build
+
+      - name: Wait for service healthchecks
+        run: |
+          set -euo pipefail
+          # Explicit wait with bounded timeout; no fixed sleeps.
+          timeout 300 bash -c '
+            until [ "$(docker compose -f docker-compose.yml -f docker-compose.e2e.yml ps --status running --services | wc -l)" -ge 1 ]; do
+              sleep 2
+            done
+          '
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml ps
+          # Wait for each service with a healthcheck to become healthy.
+          for svc in $(docker compose -f docker-compose.yml -f docker-compose.e2e.yml config --services); do
+            if docker compose -f docker-compose.yml -f docker-compose.e2e.yml ps -q "$svc" | grep -q .; then
+              timeout 180 bash -c "
+                until [ \"\$(docker inspect --format='{{.State.Health.Status}}' \$(docker compose -f docker-compose.yml -f docker-compose.e2e.yml ps -q $svc) 2>/dev/null || echo none)\" = healthy ]; do
+                  sleep 2
+                done
+              " || echo "::warning::Service $svc did not report healthy (may not define a healthcheck)."
+            fi
+          done
+
+      - name: Assert critical routes
+        run: |
+          set -euo pipefail
+          # Poll with explicit retries; persistent failures surface (no silent pass).
+          check_route() {
+            local url="$1" expected="$2"
+            local attempt=0 max=30
+            until [ "$attempt" -ge "$max" ]; do
+              code="$(curl -s -o /dev/null -w '%{http_code}' "$url" || echo 000)"
+              if [ "$code" = "$expected" ]; then
+                echo "OK $url -> $code"
+                return 0
+              fi
+              attempt=$((attempt + 1))
+              sleep 2
+            done
+            echo "::error::Route $url did not return $expected (last: $code)"
+            return 1
+          }
+          check_route "http://localhost:3000/health" 200
+          check_route "http://localhost:3000/health/live" 200
+          check_route "http://localhost:3000/v1/verify" 200
+          check_route "http://localhost:3000/v1/auth" 401
+
+      - name: Collect container logs
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml logs --no-color > compose-logs.txt || true
+
+      - name: Upload integration artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: container-integration-artifacts
+          path: |
+            compose-resolved.yml
+            compose-logs.txt
+          retention-days: 30
+
+      - name: Teardown (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml down -v --remove-orphans || true
+          # Remove any dangling volumes/networks created by this run's project.
+          docker volume ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" | xargs -r docker volume rm -f || true
+          docker network ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" | xargs -r docker network rm || true
+          # Remove ephemeral credentials.
+          if [ -n "${TMP_ENV_DIR:-}" ] && [ -d "${TMP_ENV_DIR}" ]; then
+            rm -rf "${TMP_ENV_DIR}"
+          fi
+          echo "Teardown complete: no persistent test credentials or shared resources remain."
+
+  # Backlog #181: measure flake rate over repeated runs of key suites.
+  # Retries are bounded and persistent failures are surfaced, not hidden.
+  flake-measurement:
+    name: Flake rate measurement
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [backend, frontend]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 18
+          cache: npm
+          cache-dependency-path: ${{ matrix.suite }}/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ${{ matrix.suite }}
+        run: npm ci
+
+      - name: Run suite repeatedly and record flake rate
+        working-directory: ${{ matrix.suite }}
+        env:
+          FLAKE_RUNS: "5"
+        run: |
+          set -uo pipefail
+          runs="${FLAKE_RUNS}"
+          failures=0
+          for i in $(seq 1 "$runs"); do
+            echo "::group::Run $i/$runs"
+            if npm test; then
+              echo "Run $i passed"
+            else
+              failures=$((failures + 1))
+              echo "::warning::Run $i failed"
+            fi
+            echo "::endgroup::"
+          done
+          rate=$(( failures * 100 / runs ))
+          echo "Flake rate for ${{ matrix.suite }}: ${failures}/${runs} (${rate}%)"
+          echo "flake_rate=${rate}" >> "$GITHUB_OUTPUT"
+          # Surface persistent failures: if every run failed, fail the job.
+          if [ "$failures" -eq "$runs" ]; then
+            echo "::error::All $runs runs failed for ${{ matrix.suite }}; persistent failure, not a flake."
+            exit 1
+          fi
+          # Record flake rate for tracking; non-zero but <100% is reported, not hidden.
+          if [ "$failures" -gt 0 ]; then
+            echo "::warning::${{ matrix.suite }} flaked ${failures}/${runs} runs; assign an owner and root-cause fix."
+          fi
+
+      - name: Upload flake report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flake-report-${{ matrix.suite }}
+          path: ${{ matrix.suite }}/flake-report.txt
+          retention-days: 30
 
   terraform-scan:
     name: Terraform / IaC dependency and misconfiguration scan
