@@ -209,12 +209,14 @@ groups:
         labels:
           severity: warning
           team: devops
+          owner: devops
         annotations:
           summary: "ECS high CPU: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} CPU utilization is {{ $value | humanize }}%,
             above its scale-out target for more than 10 minutes. Autoscaling
             may be at max capacity or failing to scale.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # Memory utilization above the scale-out target for a sustained period.
       - alert: ECSServiceHighMemory
@@ -228,12 +230,14 @@ groups:
         labels:
           severity: warning
           team: devops
+          owner: devops
         annotations:
           summary: "ECS high memory: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} memory utilization is {{ $value | humanize }}%,
             above its scale-out target for more than 10 minutes. Risk of OOM
             task restarts.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # Task count pinned at the configured maximum (cost ceiling reached).
       - alert: ECSServiceAtMaxCapacity
@@ -247,12 +251,14 @@ groups:
         labels:
           severity: warning
           team: devops
+          owner: devops
         annotations:
           summary: "ECS at max tasks: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} is running {{ $value | humanize }} tasks,
             at its configured maximum (cost ceiling) for more than 15 minutes.
             Investigate load or raise the limit deliberately.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # Task count below the configured minimum (scaling or deployment issue).
       - alert: ECSServiceBelowMinCapacity
@@ -266,12 +272,14 @@ groups:
         labels:
           severity: critical
           team: devops
+          owner: devops
         annotations:
           summary: "ECS below min tasks: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} is running {{ $value | humanize }} tasks,
             below its configured minimum for more than 5 minutes. Reduced
             redundancy or failed task placements.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # No running tasks at all for a service.
       - alert: ECSServiceNoRunningTasks
@@ -280,11 +288,13 @@ groups:
         labels:
           severity: critical
           team: devops
+          owner: devops
         annotations:
           summary: "ECS no running tasks: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} has had zero running tasks for more than
             2 minutes. The service is effectively down.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
       # Autoscaling activity: frequent scale-in/scale-out churn (flapping).
       - alert: ECSServiceScalingFlapping
@@ -297,11 +307,13 @@ groups:
         labels:
           severity: warning
           team: devops
+          owner: devops
         annotations:
           summary: "ECS scaling flapping: {{ $labels.service }} ({{ $labels.cluster }})"
           description: >
             {{ $labels.service }} task count changed more than 6 times in the
             last 30 minutes. Scaling thresholds or cooldowns may need tuning.
+          runbook_url: "monitoring/runbooks/ecs-capacity.md"
 
   # ---------------------------------------------------------------------------
   # Backend / database concurrency guardrails (Backlog #116)
@@ -323,12 +335,14 @@ groups:
         labels:
           severity: critical
           team: devops
+          owner: devops
         annotations:
           summary: "Database connection saturation: {{ $labels.db }}"
           description: >
             Aggregate database connections are above 80% of the configured
             max_connections budget. Autoscaling may be exceeding safe backend
             concurrency limits; scale-in or raise the DB budget deliberately.
+          runbook_url: "monitoring/runbooks/db-concurrency.md"
 
       # Per-service connection pool usage near its cap.
       - alert: ServiceConnectionPoolNearLimit
@@ -340,11 +354,13 @@ groups:
         labels:
           severity: warning
           team: devops
+          owner: devops
         annotations:
           summary: "Connection pool near limit: {{ $labels.service }}"
           description: >
             {{ $labels.service }} connection pool is above 85% of its maximum.
             Additional tasks may not obtain connections safely.
+          runbook_url: "monitoring/runbooks/db-concurrency.md"
 
   - name: vaccichain_backups
     rules:
@@ -354,12 +370,14 @@ groups:
         for: 15m
         labels:
           severity: critical
+          owner: devops
         annotations:
           summary: "Expected backup missing: {{ $labels.job }}"
           description: >
             No successful backup has been recorded for job={{ $labels.job }}
             (env={{ $labels.env }}) within the expected 24h window. The
             recovery plan's retention may be at risk.
+          runbook_url: "monitoring/runbooks/backup-failure.md"
 
       # Alert when the most recent backup exceeds the recovery point objective
       - alert: BackupStale
@@ -367,12 +385,14 @@ groups:
         for: 15m
         labels:
           severity: critical
+          owner: devops
         annotations:
           summary: "Backup stale: {{ $labels.job }}"
           description: >
             The most recent backup for job={{ $labels.job }}
             (env={{ $labels.env }}) is {{ $value | humanizeDuration }} old,
             exceeding the recovery point objective (RPO) of 24h.
+          runbook_url: "monitoring/runbooks/backup-failure.md"
 
       # Alert when a backup job reports failure
       - alert: BackupFailed
@@ -380,12 +400,14 @@ groups:
         for: 5m
         labels:
           severity: critical
+          owner: devops
         annotations:
           summary: "Backup job failed: {{ $labels.job }}"
           description: >
             Backup job={{ $labels.job }} (env={{ $labels.env }}) reported
             failure (backup_success == 0). Investigate the job logs and
             re-run the backup.
+          runbook_url: "monitoring/runbooks/backup-failure.md"
 
       # Alert when a backup archive fails integrity validation
       - alert: BackupInvalid
@@ -393,9 +415,11 @@ groups:
         for: 5m
         labels:
           severity: critical
+          owner: devops
         annotations:
           summary: "Backup archive invalid: {{ $labels.job }}"
           description: >
             Backup job={{ $labels.job }} (env={{ $labels.env }}) produced an
             archive that failed integrity validation (backup_integrity_ok == 0).
             The backup may be incomplete, unreadable, or improperly encrypted.
+          runbook_url: "monitoring/runbooks/backup-failure.md"

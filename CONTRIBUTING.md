@@ -19,6 +19,8 @@ Thank you for your interest in contributing. This guide covers everything you ne
 - [Pull Request Process](#pull-request-process)
 - [Branch Protection Rules](#branch-protection-rules)
 - [Docker Base Image Pinning](#docker-base-image-pinning)
+- [Architecture Decision Records](#architecture-decision-records)
+- [Releases and Change Management](#releases-and-change-management)
 
 ---
 
@@ -337,7 +339,8 @@ E2E tests run against the full Docker stack. They are also run automatically in 
 2. Run all tests for the services you changed (see [Running Tests](#running-tests)).
 3. Run linters and formatters (see [Code Style and Linting](#code-style-and-linting)).
 4. Update documentation if your changes affect user-facing behavior, environment variables, or API contracts.
-5. Ensure no secrets or `.env` values are included in your commits.
+5. If your change makes a material architecture choice (data storage, privacy, scaling, operational ownership, or similar), add an ADR using the repository template and link it from the [ADR index](#architecture-decision-records).
+6. Ensure no secrets or `.env` values are included in your commits.
 
 ### Submitting
 
@@ -402,6 +405,27 @@ docker inspect node:20-alpine --format '{{index .RepoDigests 0}}'
 ```
 
 [Renovate](renovate.json) runs daily and opens PRs for digest updates automatically. Digest-only updates are auto-merged; version bumps require manual review.
+
+---
+
+## Architecture Decision Records
+
+Design rationale is recorded as Architecture Decision Records (ADRs) so that past choices stay discoverable and open decisions are visible.
+
+- **Index:** [docs/adr/README.md](docs/adr/README.md) links every ADR and labels each one as **accepted**, **superseded**, or **proposed**.
+- **Template:** [docs/adr/template.md](docs/adr/template.md) is the required format for new records.
+
+**When to write an ADR:** any material architecture choice — data storage, privacy, scaling, operational ownership, or a change to an existing decision — must be recorded using the repository ADR template. Copy the template to `docs/adr/NNNN-short-title.md`, fill in context, decision, consequences, and status, and add a row to the index in the same pull request.
+
+Superseded decisions are never deleted: mark the old record as superseded (linking to its replacement) and add the new record as accepted.
+
+---
+
+## Releases and Change Management
+
+Versioning, changelog updates, environment promotion, rollback, and public communication for releases are defined in the [release and change-management guide](docs/release-guide.md).
+
+Before preparing any release, follow the guide's checklist, which covers database, API, frontend, and contract compatibility checks. Contributors whose changes affect versioned behavior, migrations, or public contracts should update the changelog as described there.
 
 ---
 

@@ -116,6 +116,30 @@ See [CHANGELOG](CHANGELOG.md) for release history and versioned feature tracking
 
 ---
 
+##  Architecture Decision Records
+
+Material architecture choices — including data storage, privacy, scaling, and operational ownership — must be recorded as an ADR using the [ADR template](docs/adr/template.md). Decisions that are still open should be committed as **proposed** ADRs so the rationale and trade-offs are discoverable before implementation.
+
+| ADR | Title | Status |
+|---|---|---|
+| [001](docs/adr/001-stellar-soroban-choice.md) | Stellar + Soroban as the contract platform | Accepted |
+| [002](docs/adr/002-soulbound-token-design.md) | Soulbound (non-transferable) token design | Accepted |
+| [003](docs/adr/003-sep10-authentication.md) | SEP-10 authentication for sessions | Accepted |
+| [004](docs/adr/004-python-analytics-separation.md) | Separate Python analytics service | Accepted |
+| [005](docs/adr/005-patient-allowlist.md) | Patient allowlist for record issuance | Proposed |
+| [template](docs/adr/template.md) | ADR template (copy for new decisions) | — |
+
+Status values are `accepted`, `superseded` (link the replacing ADR), or `proposed`.
+
+---
+
+##  Operations & Releases
+
+- [Service Level Objectives and On-Call](docs/slo-oncall.md) — availability, latency, and data freshness goals, error budgets, alert ownership, and support boundaries.
+- [Release and Change-Management Guide](docs/release-guide.md) — versioning, changelog updates, environment promotion, rollback, and release communication.
+
+---
+
 ##  Tech Stack
 
 | Layer | Technology |

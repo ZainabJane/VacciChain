@@ -2,7 +2,9 @@
 
 > **Applies to:** every contract release (testnet and mainnet).
 > **Owner:** Contracts Release Manager.
-> **Related:** [`docs/deployment.md`](./deployment.md), [`docs/mainnet-launch.md`](./mainnet-launch.md), release-gate script [`scripts/check-release-gates.sh`](../scripts/check-release-gates.sh).
+> **Related:** [`docs/release-and-change-management.md`](./release-and-change-management.md), [`docs/deployment.md`](./deployment.md), [`docs/mainnet-launch.md`](./mainnet-launch.md), release-gate script [`scripts/check-release-gates.sh`](../scripts/check-release-gates.sh).
+>
+> This checklist is the **contract layer** of the cross-layer release checklist defined in [`docs/release-and-change-management.md`](./release-and-change-management.md). The contract compatibility checks in Section 3 must be completed alongside the database, API, and frontend compatibility checks in that guide before any release is promoted.
 
 This checklist consolidates **all** prerequisites for a contract release — test, audit, artifact, network, admin-key, and verification — into explicit **go/no-go gates**. A release may only proceed when **every** gate below is marked **GO** with a recorded sign-off. Any **NO-GO** blocks the release.
 
@@ -73,10 +75,13 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 
 ## 3. Compatibility Gate
 
+> **Cross-layer alignment:** these checks are the contract layer of the cross-layer compatibility checklist in [`docs/release-and-change-management.md`](./release-and-change-management.md). Record the results in the release record alongside the database, API, and frontend compatibility checks so the whole release is promoted as one unit.
+
 **Go/No-Go criteria (all required):**
 - [ ] SDK version compatibility verified (contract built and tested against the pinned SDK version).
 - [ ] Network passphrase compatibility verified for the target network.
 - [ ] Contract interface compatibility verified (ABI/interface unchanged or migration documented).
+- [ ] Contract interface changes are reflected in the API and frontend compatibility checks in the release and change-management guide (no consumer left on a removed or renamed interface).
 - [ ] **Testnet dry-run** completed successfully with the release artifact.
 
 | Result | ☐ GO | ☐ NO-GO |
@@ -164,7 +169,7 @@ This checklist consolidates **all** prerequisites for a contract release — tes
 - [ ] **Smoke tests** pass against the deployed contract.
 - [ ] **Event checks** confirm expected events are emitted.
 - [ ] **Post-deploy verification** completed (state, balances, admin config as expected).
-- [ ] Rollback / incident plan confirmed.
+- [ ] Rollback / incident plan confirmed and consistent with the rollback procedure in [`docs/release-and-change-management.md`](./release-and-change-management.md).
 
 | Result | ☐ GO | ☐ NO-GO |
 |---|---|---|
@@ -217,6 +222,8 @@ The script validates the release record (approval records + expected contract ID
 ```
 
 Document the script output (exit code and summary) in the release record.
+
+For the full release process — versioning, changelog updates, environment promotion, rollback, and public communication — see [`docs/release-and-change-management.md`](./release-and-change-management.md). This checklist covers only the contract layer; the release and change-management guide covers the database, API, and frontend layers and the cross-layer compatibility checks that must be completed together.
 
 ---
 
