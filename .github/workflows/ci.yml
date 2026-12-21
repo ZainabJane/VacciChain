@@ -174,20 +174,42 @@ jobs:
           cargo install cargo-audit --locked
           cargo install cargo-deny --locked
 
+      # Backlog #203: audit thresholds and CI exit behavior are documented in
+      # docs/security/dependency-audit-policy.md. Any finding at or above the
+      # documented threshold fails the job; pipes never mask the exit status.
       - name: Dependency audit (cargo-audit)
         working-directory: contracts
-        run: cargo audit | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          # Threshold: any vulnerability advisory (all severities) fails CI.
+          # Approved exceptions live in contracts/audit.toml (cargo-audit ignore).
+          cargo audit --json > audit-report.json || audit_status=$?
+          cargo audit 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem cargo \
+            --input audit-report.json \
+            --exceptions contracts/audit.toml \
+            --threshold any \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Dependency advisories and policy (cargo-deny)
         working-directory: contracts
-        run: cargo deny --all-features check advisories bans licenses sources | tee -a audit-report.txt
+        run: |
+          set -euo pipefail
+          cargo deny --all-features check advisories bans licenses sources 2>&1 | tee -a audit-report.txt
+=======
 
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: contract-audit-report
-          path: contracts/audit-report.txt
+          path: |
+            contracts/audit-report.txt
+            contracts/audit-report.json
+            contracts/audit-summary.md
+=======
 
   # Reproducible WASM build verification (Backlog #93).
   # Rebuilds the contract WASM on a clean runner using the pinned toolchain,
@@ -295,16 +317,32 @@ jobs:
           flags: backend
           token: ${{ secrets.CODECOV_TOKEN }}
 
+      # Backlog #203: threshold is HIGH (see docs/security/dependency-audit-policy.md).
+      # pipefail ensures the npm audit exit status is never masked by tee.
       - name: Dependency audit
         working-directory: backend
-        run: npm audit --audit-level=high | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          npm audit --audit-level=high --json > audit-report.json || audit_status=$?
+          npm audit --audit-level=high 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem npm \
+            --input audit-report.json \
+            --exceptions ../.audit-exceptions.json \
+            --threshold high \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: backend-audit-report
-          path: backend/audit-report.txt
+          path: |
+            backend/audit-report.txt
+            backend/audit-report.json
+            backend/audit-summary.md
+=======
 
   frontend:
     name: Node.js frontend
@@ -348,16 +386,31 @@ jobs:
           flags: frontend
           token: ${{ secrets.CODECOV_TOKEN }}
 
+      # Backlog #203: threshold is HIGH (see docs/security/dependency-audit-policy.md).
       - name: Dependency audit
         working-directory: frontend
-        run: npm audit --audit-level=high | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          npm audit --audit-level=high --json > audit-report.json || audit_status=$?
+          npm audit --audit-level=high 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem npm \
+            --input audit-report.json \
+            --exceptions ../.audit-exceptions.json \
+            --threshold high \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: frontend-audit-report
-          path: frontend/audit-report.txt
+          path: |
+            frontend/audit-report.txt
+            frontend/audit-report.json
+            frontend/audit-summary.md
+=======
 
   python:
     name: Python analytics service
@@ -396,16 +449,31 @@ jobs:
       - name: Install pip-audit
         run: pip install pip-audit
 
+      # Backlog #203: threshold is HIGH (see docs/security/dependency-audit-policy.md).
       - name: Dependency audit
         working-directory: python-service
-        run: pip-audit -r requirements.txt | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          pip-audit -r requirements.txt --format=json > audit-report.json || audit_status=$?
+          pip-audit -r requirements.txt 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem pip \
+            --input audit-report.json \
+            --exceptions ../.audit-exceptions.json \
+            --threshold high \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-audit-report
-          path: python-service/audit-report.txt
+          path: |
+            python-service/audit-report.txt
+            python-service/audit-report.json
+            python-service/audit-summary.md
+=======
 
   dependency-scan:
     name: Dependency security scan
@@ -424,14 +492,28 @@ jobs:
 
       - name: Backend dependency audit
         working-directory: backend
-        run: npm audit --audit-level=high | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          npm audit --audit-level=high --json > audit-report.json || audit_status=$?
+          npm audit --audit-level=high 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem npm \
+            --input audit-report.json \
+            --exceptions ../.audit-exceptions.json \
+            --threshold high \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload backend audit report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: backend-audit-report
-          path: backend/audit-report.txt
+          path: |
+            backend/audit-report.txt
+            backend/audit-report.json
+            backend/audit-summary.md
+=======
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -439,14 +521,28 @@ jobs:
 
       - name: Frontend dependency audit
         working-directory: frontend
-        run: npm audit --audit-level=high | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          npm audit --audit-level=high --json > audit-report.json || audit_status=$?
+          npm audit --audit-level=high 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem npm \
+            --input audit-report.json \
+            --exceptions ../.audit-exceptions.json \
+            --threshold high \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload frontend audit report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: frontend-audit-report
-          path: frontend/audit-report.txt
+          path: |
+            frontend/audit-report.txt
+            frontend/audit-report.json
+            frontend/audit-summary.md
+=======
 
       - name: Install Rust + cargo-audit
         uses: dtolnay/rust-toolchain@stable
@@ -456,14 +552,28 @@ jobs:
 
       - name: Contract dependency audit
         working-directory: contracts
-        run: cargo audit | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          cargo audit --json > audit-report.json || audit_status=$?
+          cargo audit 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem cargo \
+            --input audit-report.json \
+            --exceptions contracts/audit.toml \
+            --threshold any \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload contract audit report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: contract-audit-report
-          path: contracts/audit-report.txt
+          path: |
+            contracts/audit-report.txt
+            contracts/audit-report.json
+            contracts/audit-summary.md
+=======
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -475,14 +585,28 @@ jobs:
 
       - name: Python dependency audit
         working-directory: python-service
-        run: pip-audit -r requirements.txt | tee audit-report.txt
+        run: |
+          set -euo pipefail
+          pip-audit -r requirements.txt --format=json > audit-report.json || audit_status=$?
+          pip-audit -r requirements.txt 2>&1 | tee audit-report.txt || true
+          python3 ../scripts/summarize_audit.py \
+            --ecosystem pip \
+            --input audit-report.json \
+            --exceptions ../.audit-exceptions.json \
+            --threshold high \
+            --output audit-summary.md
+          exit "${audit_status:-0}"
 
       - name: Upload python audit report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: python-audit-report
-          path: python-service/audit-report.txt
+          path: |
+            python-service/audit-report.txt
+            python-service/audit-report.json
+            python-service/audit-summary.md
+=======
 
   terraform:
     name: Terraform format and validate
@@ -567,7 +691,21 @@ jobs:
       - name: Build python-service image
         run: docker build ./python-service -t vaccichain-python:ci
 
+      # Backlog #205: verify least privilege, read-only root filesystem,
+      # non-root user, dropped capabilities, and declared resource limits
+      # for every production image and for Compose / ECS definitions.
+      - name: Container runtime hardening tests
+        run: |
+          set -euo pipefail
+          python3 scripts/test_container_runtime.py \
+            --image vaccichain-backend:ci \
+            --image vaccichain-frontend:ci \
+            --image vaccichain-python:ci \
+            --compose docker-compose.prod.yml \
+            --ecs infra/modules/ecs/task-definitions.json
+
   terraform-scan:
+=======
     name: Terraform / IaC dependency and misconfiguration scan
     runs-on: ubuntu-latest
     steps:

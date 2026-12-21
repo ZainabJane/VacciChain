@@ -1,6 +1,7 @@
 import os
+import time
 from collections import defaultdict
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 import httpx
 from auth import require_analytics_auth
 
@@ -9,6 +10,51 @@ router = APIRouter(tags=["Analytics"], dependencies=[Depends(require_analytics_a
 BACKEND_URL = os.getenv("BACKEND_URL", "http://backend:4000")
 # Anomaly threshold: flag issuers with more than this many mints in the dataset
 ANOMALY_THRESHOLD = int(os.getenv("ANOMALY_THRESHOLD", "50"))
+
+# Abuse-protection bounds for expensive analytics queries.
+MAX_EVENT_LIMIT = int(os.getenv("ANALYTICS_MAX_EVENT_LIMIT", "500"))
+MAX_ANOMALY_THRESHOLD = int(os.getenv("ANALYTICS_MAX_ANOMALY_THRESHOLD", "100000"))
+RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("ANALYTICS_RATE_LIMIT_WINDOW", "60"))
+RATE_LIMIT_MAX_REQUESTS = int(os.getenv("ANALYTICS_RATE_LIMIT_MAX_REQUESTS", "60"))
+
+# Simple in-process sliding-window rate limiter keyed by client identity.
+_rate_limit_buckets: dict[str, list[float]] = defaultdict(list)
+
+
+def _client_key(request: Request) -> str:
+    """Derive a rate-limit key from the authenticated caller or client host."""
+    auth_header = request.headers.get("authorization")
+    if auth_header:
+        return f"auth:{hash(auth_header)}"
+    client = request.client
+    return f"ip:{client.host if client else 'unknown'}"
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    """Raise a safe 429 when the caller exceeds the analytics request budget."""
+    now = time.monotonic()
+    window_start = now - RATE_LIMIT_WINDOW_SECONDS
+    key = _client_key(request)
+    bucket = [ts for ts in _rate_limit_buckets[key] if ts > window_start]
+    if len(bucket) >= RATE_LIMIT_MAX_REQUESTS:
+        _rate_limit_buckets[key] = bucket
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Please retry later.",
+            headers={"Retry-After": str(RATE_LIMIT_WINDOW_SECONDS)},
+        )
+    bucket.append(now)
+    _rate_limit_buckets[key] = bucket
+
+
+def _validate_limit(limit: int) -> int:
+    """Validate a caller-supplied event limit against safe bounds."""
+    if limit < 1 or limit > MAX_EVENT_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"limit must be between 1 and {MAX_EVENT_LIMIT}",
+        )
+    return limit
 
 
 async def _fetch_events(event_type: str, limit: int = 500) -> list:
@@ -89,12 +135,18 @@ async def readiness():
 
 
 @router.get("/rates")
-async def vaccination_rates():
+async def vaccination_rates(
+    request: Request,
+    limit: int = Query(default=MAX_EVENT_LIMIT, description="Maximum events to aggregate"),
+):
     """
     Get vaccination counts grouped by vaccine name.
 
-    Fetches all VaccinationMinted events from the backend and aggregates
+    Fetches VaccinationMinted events from the backend and aggregates
     the count of mints per vaccine type.
+
+    Args:
+        limit (int): Maximum number of events to aggregate (bounded).
 
     Returns:
         dict: A dictionary containing:
@@ -102,9 +154,12 @@ async def vaccination_rates():
             - total_mints (int): Total number of vaccination mints
 
     Raises:
-        HTTPException: If the backend API is unreachable
+        HTTPException: If the backend API is unreachable, the limit is invalid,
+            or the caller is rate limited
     """
-    events = await _fetch_events("VaccinationMinted")
+    _enforce_rate_limit(request)
+    limit = _validate_limit(limit)
+    events = await _fetch_events("VaccinationMinted", limit=limit)
     counts: dict[str, int] = defaultdict(int)
     for e in events:
         vaccine = e.get("payload", {}).get("vaccine_name") or e.get("payload", {}).get("1")
@@ -114,12 +169,18 @@ async def vaccination_rates():
 
 
 @router.get("/issuers")
-async def issuer_activity():
+async def issuer_activity(
+    request: Request,
+    limit: int = Query(default=MAX_EVENT_LIMIT, description="Maximum events to aggregate"),
+):
     """
     Get issuer activity statistics.
 
-    Fetches all VaccinationMinted events and aggregates statistics per issuer,
+    Fetches VaccinationMinted events and aggregates statistics per issuer,
     including total mints and the most recent ledger where they minted.
+
+    Args:
+        limit (int): Maximum number of events to aggregate (bounded).
 
     Returns:
         dict: A dictionary containing:
@@ -129,9 +190,12 @@ async def issuer_activity():
                 - last_ledger (int): Most recent ledger where this issuer minted
 
     Raises:
-        HTTPException: If the backend API is unreachable
+        HTTPException: If the backend API is unreachable, the limit is invalid,
+            or the caller is rate limited
     """
-    events = await _fetch_events("VaccinationMinted")
+    _enforce_rate_limit(request)
+    limit = _validate_limit(limit)
+    events = await _fetch_events("VaccinationMinted", limit=limit)
     stats: dict[str, dict] = {}
     for e in events:
         issuer = e.get("payload", {}).get("issuer") or e.get("payload", {}).get("2")

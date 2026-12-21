@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const db = require('../db');
+const logger = require('../logger');
 
 const AUDIT_LOG_PATH = process.env.AUDIT_LOG_PATH || path.join(__dirname, '../../audit.log');
 const AUDIT_LOG_DIR = path.dirname(AUDIT_LOG_PATH);
@@ -17,6 +18,89 @@ const SENSITIVE_KEY_PATTERN = /(password|passwd|secret|token|private[_-]?key|see
 
 // Genesis hash used as the "previous hash" for the very first entry.
 const GENESIS_HASH = '0'.repeat(64);
+
+/**
+ * Roles permitted to read, export, or write audit records.
+ *
+ * Audit records are restricted to privileged roles only; ordinary
+ * application users must never be able to read or bulk-export the trail.
+ * Configurable via AUDIT_ACCESS_ROLES (comma-separated).
+ */
+const AUDIT_ACCESS_ROLES = new Set(
+  (process.env.AUDIT_ACCESS_ROLES || 'admin,auditor')
+    .split(',')
+    .map(r => r.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+/**
+ * Emit a structured operational security signal for a denied audit access
+ * attempt. Never throws — a logging failure must not mask the denial.
+ */
+function emitAuditAccessDenied({ actor = null, action = null, path: reqPath = null, role = null, reason = null } = {}) {
+  try {
+    logger.warn({
+      event: 'audit.access_denied',
+      actor,
+      action,
+      path: reqPath,
+      role,
+      reason,
+      timestamp: new Date().toISOString(),
+    });
+  } catch {
+    // eslint-disable-next-line no-console
+    console.error('audit: failed to emit access_denied security signal');
+  }
+}
+
+/**
+ * Normalize a role value (string or array of strings) to lowercase strings.
+ */
+function normalizeRoles(role) {
+  if (!role) return [];
+  const list = Array.isArray(role) ? role : [role];
+  return list.filter(Boolean).map(r => String(r).trim().toLowerCase());
+}
+
+/**
+ * Determine whether the supplied role(s) may access audit records.
+ * @param {string|string[]} role
+ * @returns {boolean}
+ */
+function hasAuditAccess(role) {
+  return normalizeRoles(role).some(r => AUDIT_ACCESS_ROLES.has(r));
+}
+
+/**
+ * Assert read permission for audit records. Emits a security signal and
+ * returns false when the role is not authorized.
+ */
+function canReadAudit({ role, actor = null, path: reqPath = null } = {}) {
+  if (hasAuditAccess(role)) return true;
+  emitAuditAccessDenied({ actor, action: 'audit.read', path: reqPath, role: normalizeRoles(role).join(',') || null, reason: 'role_not_authorized' });
+  return false;
+}
+
+/**
+ * Assert export permission for audit records. Export is a bulk-exfiltration
+ * risk, so it is gated the same way as reads and emits a signal on denial.
+ */
+function canExportAudit({ role, actor = null, path: reqPath = null } = {}) {
+  if (hasAuditAccess(role)) return true;
+  emitAuditAccessDenied({ actor, action: 'audit.export', path: reqPath, role: normalizeRoles(role).join(',') || null, reason: 'role_not_authorized' });
+  return false;
+}
+
+/**
+ * Assert write permission for audit records. Ordinary application users
+ * must not be able to write or tamper with audit records directly.
+ */
+function canWriteAudit({ role, actor = null, path: reqPath = null } = {}) {
+  if (hasAuditAccess(role)) return true;
+  emitAuditAccessDenied({ actor, action: 'audit.write', path: reqPath, role: normalizeRoles(role).join(',') || null, reason: 'role_not_authorized' });
+  return false;
+}
 
 /**
  * Recursively redact sensitive values from an arbitrary object so that
@@ -454,6 +538,18 @@ function purgeAuditLog({ now = new Date(), retentionDays = AUDIT_RETENTION_DAYS,
   return result;
 }
 
+/**
+ * Export audit entries as NDJSON for authorized operators.
+ * Callers must have already passed `canExportAudit`.
+ *
+ * @param {object} [filters] - same shape as `queryAuditLog`
+ * @returns {string} NDJSON payload
+ */
+function exportAuditLog(filters = {}) {
+  const entries = queryAuditLog(filters);
+  return entries.map(e => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '');
+}
+
 module.exports = {
   audit,
   auditTx,
@@ -461,6 +557,14 @@ module.exports = {
   queryAuditLog,
   purgeAuditLog,
   isProtectedEntry,
+  verifyAuditLog,
+  exportAuditLog,
+  hasAuditAccess,
+  canReadAudit,
+  canExportAudit,
+  canWriteAudit,
+  emitAuditAccessDenied,
+  AUDIT_ACCESS_ROLES,
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
 };

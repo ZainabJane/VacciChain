@@ -121,6 +121,31 @@ locals {
   backend_max   = min(var.autoscaling["backend"].max_capacity, var.autoscaling["backend"].cost_cap_max_tasks)
   frontend_max  = min(var.autoscaling["frontend"].max_capacity, var.autoscaling["frontend"].cost_cap_max_tasks)
   analytics_max = min(var.autoscaling["analytics"].max_capacity, var.autoscaling["analytics"].cost_cap_max_tasks)
+
+  # ── Container runtime hardening (#205) ──────────────────────────────────────
+  # Shared least-privilege runtime policy applied to every production container
+  # so the ECS task definitions stay consistent with the production-like
+  # Compose stack (read-only root filesystem, non-root user, all capabilities
+  # dropped, no privilege escalation, bounded CPU/memory).
+  container_user = "10001:10001"
+  container_linux_parameters = {
+    readOnlyRootFilesystem = true
+    user                   = local.container_user
+    privileged             = false
+    initProcessEnabled     = true
+    capabilities = {
+      drop = ["ALL"]
+      add  = []
+    }
+  }
+  container_security_opt = ["no-new-privileges:true"]
+
+  # Per-service CPU/memory limits (task-level values are the sum of the
+  # container limits; Fargate requires cpu/memory at the task level).
+  frontend_cpu     = 256
+  frontend_memory  = 512
+  analytics_cpu    = 256
+  analytics_memory = 512
 }
 
 data "aws_region" "current" {}
@@ -420,16 +445,34 @@ resource "aws_ecs_task_definition" "backend" {
     }
   }
 
+  # Ephemeral writable scratch space for the read-only root filesystem.
+  volume {
+    name = "tmp"
+  }
+
   container_definitions = jsonencode([{
     name      = "backend"
     image     = var.backend_image
     essential = true
+    user      = local.container_user
+    privileged = false
+    readOnlyRootFilesystem = true
+    linuxParameters = local.container_linux_parameters
+    dockerSecurityOptions = local.container_security_opt
+    cpu    = var.backend_cpu
+    memory = var.backend_memory
     portMappings = [{ containerPort = 4000, protocol = "tcp" }]
-    mountPoints = var.persistence_backend == "sqlite-efs" ? [{
-      sourceVolume  = "db-data"
-      containerPath = "/data"
-      readOnly      = false
-    }] : []
+    mountPoints = concat(
+      var.persistence_backend == "sqlite-efs" ? [{
+        sourceVolume  = "db-data"
+        containerPath = "/data"
+        readOnly      = false
+      }] : [],
+      # Writable scratch paths required by the read-only root filesystem.
+      [
+        { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+      ],
+    )
     secrets = [for k, arn in var.secret_arns : { name = k, valueFrom = arn }]
     environment = concat(
       [
@@ -502,15 +545,29 @@ resource "aws_ecs_task_definition" "frontend" {
   family                   = "${var.name}-frontend"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 512
+  cpu                      = local.frontend_cpu
+  memory                   = local.frontend_memory
   execution_role_arn       = aws_iam_role.execution.arn
+
+  volume {
+    name = "tmp"
+  }
 
   container_definitions = jsonencode([{
     name      = "frontend"
     image     = var.frontend_image
     essential = true
+    user      = local.container_user
+    privileged = false
+    readOnlyRootFilesystem = true
+    linuxParameters = local.container_linux_parameters
+    dockerSecurityOptions = local.container_security_opt
+    cpu    = local.frontend_cpu
+    memory = local.frontend_memory
     portMappings = [{ containerPort = 80, protocol = "tcp" }]
+    mountPoints = [
+      { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+    ]
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -563,15 +620,29 @@ resource "aws_ecs_task_definition" "analytics" {
   family                   = "${var.name}-python-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 512
+  cpu                      = local.analytics_cpu
+  memory                   = local.analytics_memory
   execution_role_arn       = aws_iam_role.execution.arn
+
+  volume {
+    name = "tmp"
+  }
 
   container_definitions = jsonencode([{
     name      = "python-service"
     image     = var.analytics_image
     essential = true
+    user      = local.container_user
+    privileged = false
+    readOnlyRootFilesystem = true
+    linuxParameters = local.container_linux_parameters
+    dockerSecurityOptions = local.container_security_opt
+    cpu    = local.analytics_cpu
+    memory = local.analytics_memory
     portMappings = [{ containerPort = 8001, protocol = "tcp" }]
+    mountPoints = [
+      { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+    ]
     environment = [
       { name = "BACKEND_URL", value = "http://backend.${var.service_discovery_namespace}:4000" },
     ]

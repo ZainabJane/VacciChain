@@ -135,6 +135,34 @@ locals {
     EVENT_INDEX_ENGINE = var.event_index_engine
     TRUST_PROXY_HOPS   = tostring(var.trust_proxy_hops)
   }
+
+  # Hardened container runtime policy (Backlog 205). Mirrors the local
+  # production-like Compose settings: non-root users, read-only root
+  # filesystems, dropped capabilities, no privilege escalation, and explicit
+  # CPU/memory limits for every production container.
+  container_runtime_policy = {
+    read_only_root_filesystem = true
+    run_as_non_root           = true
+    allow_privilege_escalation = false
+    drop_capabilities         = ["ALL"]
+    add_capabilities          = []
+    no_new_privileges         = true
+  }
+
+  container_resource_limits = {
+    backend = {
+      cpu    = 1024
+      memory = 2048
+    }
+    frontend = {
+      cpu    = 512
+      memory = 1024
+    }
+    analytics = {
+      cpu    = 512
+      memory = 1024
+    }
+  }
 }
 
 module "vpc" {
@@ -174,9 +202,21 @@ module "ecs" {
   frontend_image  = var.frontend_image
   analytics_image = var.analytics_image
   secret_arns     = module.secrets.secret_arns
-  backend_cpu     = 1024
-  backend_memory  = 2048
+  backend_cpu     = local.container_resource_limits.backend.cpu
+  backend_memory  = local.container_resource_limits.backend.memory
+  frontend_cpu    = local.container_resource_limits.frontend.cpu
+  frontend_memory = local.container_resource_limits.frontend.memory
+  analytics_cpu   = local.container_resource_limits.analytics.cpu
+  analytics_memory = local.container_resource_limits.analytics.memory
   desired_count   = local.backend_desired_count
+
+  # Hardened container runtime settings (Backlog 205).
+  read_only_root_filesystem  = local.container_runtime_policy.read_only_root_filesystem
+  run_as_non_root            = local.container_runtime_policy.run_as_non_root
+  allow_privilege_escalation = local.container_runtime_policy.allow_privilege_escalation
+  drop_capabilities          = local.container_runtime_policy.drop_capabilities
+  add_capabilities           = local.container_runtime_policy.add_capabilities
+  no_new_privileges          = local.container_runtime_policy.no_new_privileges
 
   # Persistence and proxy configuration passed to the backend tasks.
   backend_environment = local.backend_environment
@@ -230,3 +270,11 @@ output "event_index_endpoint" {
 }
 
 output "trust_proxy_hops" { value = var.trust_proxy_hops }
+
+output "container_runtime_policy" {
+  value = local.container_runtime_policy
+}
+
+output "container_resource_limits" {
+  value = local.container_resource_limits
+}

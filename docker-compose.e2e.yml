@@ -4,6 +4,12 @@
 #
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.e2e.yml up --build
+#
+# NOTE: This override intentionally only changes ports, the nginx config
+# mount, and the healthcheck. All hardened runtime settings from the base
+# compose file (non-root user, read-only rootfs, dropped capabilities,
+# no-new-privileges, resource limits) are inherited unchanged and must NOT
+# be relaxed here.
 services:
   frontend:
     ports:

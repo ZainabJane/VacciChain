@@ -31,6 +31,12 @@ const errorHandler = require('./middleware/errorHandler');
 const { onboardingLimiter, batchVerifyLimiter } = require('./middleware/rateLimit');
 const idempotency = require('./middleware/idempotency');
 const auditLog = require('./middleware/auditLog');
+const auditAccess = require('./middleware/auditAccess');
+const { emitSecuritySignal, configureSecuritySignalLogger } = require('./security/signal');
+
+// Configure the operational security signal logger so denied audit access
+// (and other security-relevant events) are emitted as structured signals.
+configureSecuritySignalLogger(logger);
 
 const app = express();
 // Trust only the configured number of proxy hops so client identity (and thus
@@ -158,6 +164,31 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+// Audit access controls: every audit-related path (reads, exports, integrity
+// verification, and any write attempts) is gated behind the audit-access
+// middleware. Unauthorized reads/writes are blocked and emit an operational
+// security signal. No public route exposes audit records.
+app.use(
+  ['/v1/audit', '/audit', '/v1/admin/audit', '/admin/audit'],
+  auditAccess,
+  (req, res) => {
+    // Reaching this handler means the request was authorized by auditAccess.
+    // Audit records are only served through the dedicated, access-controlled
+    // audit routes; anything else is rejected rather than falling through to
+    // a generic handler.
+    if (req.auditAccess && req.auditAccess.authorized) {
+      return res.status(404).json({ error: 'Not Found', message: 'Audit resource not found' });
+    }
+    emitSecuritySignal('audit_access_denied', {
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      reason: 'unauthorized_audit_access',
+    });
+    return res.status(403).json({ error: 'Forbidden', message: 'Audit access denied' });
+  }
+);
 
 // v1 routes — all API endpoints are versioned under /v1/
 const v1 = express.Router();

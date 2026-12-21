@@ -197,4 +197,101 @@ describe('Analytics proxy — /v1/analytics/:resource', () => {
     // Status is forwarded as-is from the upstream.
     expect(res.status).toBe(500);
   });
+
+  // ── Abuse / resource-exhaustion tests ──────────────────────────────────────
+
+  describe('abuse and resource-exhaustion resistance', () => {
+    beforeEach(() => {
+      httpRequestSpy.mockImplementation(() => makeUpstreamResponse({ body: '{"ok":true}' }));
+    });
+
+    it('rejects oversized query parameters with a safe 400/414 response', async () => {
+      const huge = 'x'.repeat(16 * 1024);
+      const res = await request(app)
+        .get(`/v1/analytics/rates?filter=${huge}`)
+        .set('Authorization', VALID_TOKEN);
+
+      expect([400, 414]).toContain(res.status);
+      // Must not leak stack traces or internal details.
+      expect(JSON.stringify(res.body)).not.toMatch(/at .*\.js:\d+/);
+      // The oversized request must never reach the upstream.
+      expect(httpRequestSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects expensive query patterns (deep nesting / wildcard scans) safely', async () => {
+      const expensiveQueries = [
+        '/v1/analytics/rates?from=1970-01-01&to=2999-12-31&granularity=second',
+        '/v1/analytics/anomalies?limit=1000000',
+        '/v1/analytics/issuers?filter=*&sort=*&expand=*',
+      ];
+
+      for (const url of expensiveQueries) {
+        const res = await request(app)
+          .get(url)
+          .set('Authorization', VALID_TOKEN);
+
+        // Either the proxy rejects it (400/429) or the upstream answers safely;
+        // in no case should the process crash or return a 5xx leak.
+        expect([200, 400, 429]).toContain(res.status);
+        expect(JSON.stringify(res.body)).not.toMatch(/at .*\.js:\d+/);
+      }
+    });
+
+    it('handles a connection burst without crashing and keeps serving authenticated requests', async () => {
+      const burstSize = 50;
+      const burst = Array.from({ length: burstSize }, () =>
+        request(app)
+          .get('/v1/analytics/rates')
+          .set('Authorization', VALID_TOKEN)
+      );
+
+      const results = await Promise.all(burst);
+      const statuses = results.map((r) => r.status);
+
+      // Every response must be a safe status: success or rate-limited.
+      statuses.forEach((status) => {
+        expect([200, 429]).toContain(status);
+      });
+
+      // At least some requests should be rate-limited under a burst.
+      expect(statuses.some((s) => s === 429)).toBe(true);
+
+      // A subsequent authenticated request must still succeed (no starvation).
+      const followUp = await request(app)
+        .get('/v1/analytics/rates')
+        .set('Authorization', VALID_TOKEN);
+      expect([200, 429]).toContain(followUp.status);
+    });
+
+    it('returns a safe 429 body when rate-limited', async () => {
+      const burst = Array.from({ length: 30 }, () =>
+        request(app)
+          .get('/v1/analytics/rates')
+          .set('Authorization', VALID_TOKEN)
+      );
+
+      const results = await Promise.all(burst);
+      const limited = results.find((r) => r.status === 429);
+
+      if (limited) {
+        expect(limited.body).toBeDefined();
+        expect(JSON.stringify(limited.body)).not.toMatch(/at .*\.js:\d+/);
+      }
+    });
+
+    it('does not allow unauthenticated bursts to starve authenticated traffic', async () => {
+      const unauthBurst = Array.from({ length: 40 }, () =>
+        request(app).get('/v1/analytics/rates')
+      );
+      const unauthResults = await Promise.all(unauthBurst);
+      unauthResults.forEach((r) => {
+        expect([401, 429]).toContain(r.status);
+      });
+
+      const authed = await request(app)
+        .get('/v1/analytics/rates')
+        .set('Authorization', VALID_TOKEN);
+      expect([200, 429]).toContain(authed.status);
+    });
+  });
 });

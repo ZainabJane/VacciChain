@@ -13,6 +13,18 @@
     {
       "name": "frontend",
       "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/vaccichain-frontend:${GITHUB_SHA}",
+      "user": "101:101",
+      "readonlyRootFilesystem": true,
+      "privileged": false,
+      "linuxParameters": {
+        "capabilities": {
+          "drop": ["ALL"]
+        },
+        "initProcessEnabled": true
+      },
+      "cpu": 256,
+      "memory": 512,
+      "memoryReservation": 256,
       "portMappings": [
         {
           "containerPort": 80,
@@ -48,6 +60,18 @@
     {
       "name": "backend",
       "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/vaccichain-backend:${GITHUB_SHA}",
+      "user": "1001:1001",
+      "readonlyRootFilesystem": true,
+      "privileged": false,
+      "linuxParameters": {
+        "capabilities": {
+          "drop": ["ALL"]
+        },
+        "initProcessEnabled": true
+      },
+      "cpu": 512,
+      "memory": 1024,
+      "memoryReservation": 512,
       "portMappings": [
         {
           "containerPort": 4000,
@@ -169,6 +193,13 @@
         "retries": 3,
         "startPeriod": 60
       },
+      "mountPoints": [
+        {
+          "sourceVolume": "efs-vaccichain-staging",
+          "containerPath": "/app/data",
+          "readOnly": false
+        }
+      ],
       "logConfiguration": {
         "logDriver": "awslogs",
         "options": {
@@ -187,6 +218,18 @@
     {
       "name": "python-service",
       "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/vaccichain-python:${GITHUB_SHA}",
+      "user": "1001:1001",
+      "readonlyRootFilesystem": true,
+      "privileged": false,
+      "linuxParameters": {
+        "capabilities": {
+          "drop": ["ALL"]
+        },
+        "initProcessEnabled": true
+      },
+      "cpu": 256,
+      "memory": 512,
+      "memoryReservation": 256,
       "portMappings": [
         {
           "containerPort": 8001,
@@ -210,6 +253,13 @@
         "retries": 3,
         "startPeriod": 60
       },
+      "mountPoints": [
+        {
+          "sourceVolume": "efs-vaccichain-staging",
+          "containerPath": "/tmp",
+          "readOnly": false
+        }
+      ],
       "logConfiguration": {
         "logDriver": "awslogs",
         "options": {

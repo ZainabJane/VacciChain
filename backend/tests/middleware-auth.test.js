@@ -236,3 +236,127 @@ describe('authMiddleware — wrong role', () => {
     expect(next).not.toHaveBeenCalled();
   });
 });
+
+describe('auditAccessMiddleware — role-based access control', () => {
+  const auditAccess = require('../src/middleware/auditAccess');
+  const emitSecuritySignal = require('../src/security/signal');
+
+  function makeAuditReq(user) {
+    return {
+      headers: {},
+      user,
+      method: 'GET',
+      path: '/api/audit/logs',
+      ip: '127.0.0.1',
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('allows an admin role to pass through', () => {
+    const req = makeAuditReq({ sub: WALLET, role: 'admin', wallet: WALLET });
+    const res = makeRes();
+    const next = jest.fn();
+
+    auditAccess(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(emitSecuritySignal).not.toHaveBeenCalled();
+  });
+
+  it('allows an auditor role to pass through', () => {
+    const req = makeAuditReq({ sub: WALLET, role: 'auditor', wallet: WALLET });
+    const res = makeRes();
+    const next = jest.fn();
+
+    auditAccess(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(emitSecuritySignal).not.toHaveBeenCalled();
+  });
+
+  it('rejects a patient role with 403 and emits a security signal', () => {
+    const req = makeAuditReq({ sub: WALLET, role: 'patient', wallet: WALLET });
+    const res = makeRes();
+    const next = jest.fn();
+
+    auditAccess(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Forbidden' });
+    expect(next).not.toHaveBeenCalled();
+    expect(emitSecuritySignal).toHaveBeenCalledTimes(1);
+    expect(emitSecuritySignal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'audit_access_denied',
+        role: 'patient',
+        method: 'GET',
+        path: '/api/audit/logs',
+      }),
+    );
+  });
+
+  it('rejects an issuer role with 403 and emits a security signal', () => {
+    const req = makeAuditReq({ sub: WALLET, role: 'issuer', wallet: WALLET });
+    const res = makeRes();
+    const next = jest.fn();
+
+    auditAccess(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Forbidden' });
+    expect(next).not.toHaveBeenCalled();
+    expect(emitSecuritySignal).toHaveBeenCalledTimes(1);
+    expect(emitSecuritySignal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'audit_access_denied',
+        role: 'issuer',
+      }),
+    );
+  });
+
+  it('returns 401 for unauthenticated requests and emits a security signal', () => {
+    const req = makeAuditReq(undefined);
+    const res = makeRes();
+    const next = jest.fn();
+
+    auditAccess(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Unauthorized' });
+    expect(next).not.toHaveBeenCalled();
+    expect(emitSecuritySignal).toHaveBeenCalledTimes(1);
+    expect(emitSecuritySignal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'audit_access_denied',
+        reason: 'unauthenticated',
+      }),
+    );
+  });
+
+  it('emits a security signal for denied write attempts', () => {
+    const req = {
+      ...makeAuditReq({ sub: WALLET, role: 'patient', wallet: WALLET }),
+      method: 'POST',
+      path: '/api/audit/logs',
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    auditAccess(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+    expect(emitSecuritySignal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'audit_access_denied',
+        method: 'POST',
+        role: 'patient',
+      }),
+    );
+  });
+});
