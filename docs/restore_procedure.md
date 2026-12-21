@@ -120,6 +120,7 @@ Drills are executed in a dedicated, isolated environment that never shares volum
 Run both integrity checks against the restored drill environment and record the results:
 - **Database integrity**: run `PRAGMA integrity_check;` against the restored SQLite file and confirm it returns `ok`. Also confirm expected tables are present and row counts are non-zero.
 - **Indexed-ledger integrity**: verify the indexed ledger matches the database — recompute ledger hashes/chain links from the restored records and confirm they match the stored indexed values, with no gaps or orphaned entries.
+- **Indexer consistency**: confirm the indexer's checkpoint state, measure current lag, and replay/reconcile any events missed while the backend was stopped. Follow the tested commands in the [Indexer Consistency and Recovery Guide](./indexer_consistency_recovery.md) (checkpoint inspection, lag check, event replay, duplicate handling). Index consistency is restored only through those tested commands — never by editing indexer or checkpoint tables by hand.
 - **API smoke check**: `curl http://localhost:8001/analytics/rates` returns valid data.
 
 ### RPO/RTO Targets
@@ -130,6 +131,7 @@ Run both integrity checks against the restored drill environment and record the 
 Each drill records: drill date, backup file used, integrity-check outcome, database and indexed-ledger validation results, measured RPO (age of restored backup) and measured RTO (elapsed drill time), and any issues found. Results are recorded in the drill log (e.g. `docs/restore_drills.md` or the team's operations tracker) and reviewed at the next operations sync.
 
 ## Troubleshooting
+- **Indexer Lagging or Inconsistent After Restore**: Do not manually edit indexer state or checkpoint tables. Use the checkpoint inspection, lag check, and replay/reconcile commands documented in the [Indexer Consistency and Recovery Guide](./indexer_consistency_recovery.md) to determine current lag and restore index consistency.
 - **Database Locked / Corrupted**: Ensure the backend service is fully stopped before copying the database over. `sql.js` loads the DB entirely into memory, so live replacement will fail or cause corruption when it flushes.
 - **Permissions**: Make sure the replacement database file has appropriate permissions so that the node.js backend user can read/write to it. Running the `docker run alpine cp ...` as shown above ensures it runs as root within the volume, which matches the default Docker volume behaviour.
 - **Missing Restore Point After Purge**: If the expected backup or its checkpoint metadata is gone, a retention job may have deleted a protected record. Restore from the most recent backup with intact checkpoint metadata and file a bug against the purge job's data-class filters.

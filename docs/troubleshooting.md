@@ -149,6 +149,34 @@ This guide documents common VacciChain setup and runtime errors, with exact symp
 - Cause: Trusted proxy configuration is missing or too permissive, so client identity is derived from untrusted forwarding headers.
 - Solution: Configure the trusted proxy list to match your actual load balancer/reverse proxy addresses and ensure the proxy sets the forwarding headers. Never trust forwarding headers from arbitrary clients. Verify limits return documented retry metadata (`Retry-After`) and test burst behavior behind the proxy.
 
+## Indexer Consistency and Recovery
+
+For the full procedure — checkpoints, event replay, duplicate handling, and repair after an RPC or database outage — see the [Indexer Consistency and Recovery Guide](./indexer-consistency-and-recovery.md). The guide contains the tested commands for measuring lag and restoring consistency; use those commands instead of editing the database by hand or issuing unreviewed contract calls.
+
+### 21. Indexer lag is growing or the API serves stale data
+
+- Symptom: Contract events are not reflected in the API, the indexer's last processed ledger falls behind the chain head, or lag metrics keep increasing.
+- Cause: The poller is slow, the RPC endpoint is throttling or unreachable, or the indexer process is not running.
+- Solution: Follow the "Check current lag" commands in the [Indexer Consistency and Recovery Guide](./indexer-consistency-and-recovery.md) to measure lag against the chain head. Confirm the poller is running and its RPC endpoint is reachable, then let the indexer catch up. Do not advance the checkpoint manually to hide lag.
+
+### 22. Checkpoint mismatch or indexer refuses to resume
+
+- Symptom: The indexer reports a checkpoint that does not match the ledger it is replaying from, or it refuses to start from the stored checkpoint.
+- Cause: The checkpoint was written by a different network or contract deployment, a partial write occurred during a crash, or the database was restored from a backup taken at a different point.
+- Solution: Use the checkpoint inspection and reset commands documented in the [Indexer Consistency and Recovery Guide](./indexer-consistency-and-recovery.md) to reconcile the checkpoint with the intended network and contract. Never edit checkpoint rows directly in the database.
+
+### 23. Duplicate events or double-counted balances
+
+- Symptom: The same contract event appears more than once, balances or totals are inflated, or replaying a ledger range produces duplicates.
+- Cause: Events were replayed from an earlier checkpoint, or a retry after an RPC timeout re-delivered an event that had already been processed.
+- Solution: The indexer deduplicates by event identity; verify the deduplication key and replay range using the commands in the [Indexer Consistency and Recovery Guide](./indexer-consistency-and-recovery.md). Re-run the documented replay procedure for the affected ledger range rather than deleting rows manually.
+
+### 24. Recovery after an RPC or database outage
+
+- Symptom: The indexer stopped processing during an RPC outage or database restart and has not resumed, or it reports integrity errors after the outage.
+- Cause: The poller exited on repeated RPC failures, or the database connection was lost mid-write.
+- Solution: Restore the RPC endpoint or database first, confirm it is healthy, then follow the outage recovery steps in the [Indexer Consistency and Recovery Guide](./indexer-consistency-and-recovery.md) to resume from the last consistent checkpoint and replay any missed ledger range. If the database reports an integrity error, see items 17–19 above and restore from backup instead of reinitializing.
+
 ## Quick Hints
 
 - Always run `npm install` in both `backend/` and `frontend/` after pulling updates.

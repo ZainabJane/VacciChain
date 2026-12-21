@@ -5,7 +5,14 @@
  * Indexed event types: VaccinationMinted, IssuerAdded, IssuerRevoked
  */
 const StellarSdk = require('@stellar/stellar-sdk');
-const { upsertEvents, getLatestLedger, checkDatabaseIntegrity } = require('./db');
+const {
+  upsertEvents,
+  getLatestLedger,
+  checkDatabaseIntegrity,
+  getEventsInLedgerRange,
+  deleteEventsByIds,
+  recordAuditEvent,
+} = require('./db');
 const { toIndexedMint } = require('../schemas/vaccinationRecord');
 const { invalidateCache } = require('../stellar/issuerCache');
 const { setGauge } = require('../metrics');
@@ -68,6 +75,34 @@ let running = false;
 let inFlight = null;
 let stopped = true;
 let lastCommittedLedger = null;
+
+// Operator-facing poller state surfaced by getPollerStatus().
+const pollerState = {
+  running: false,
+  paused: false,
+  intervalMs: null,
+  lastProcessedLedger: null,
+  lastPollAt: null,
+  lastError: null,
+};
+
+// Bounded batch size used when persisting parsed events.
+const BATCH_SIZE = Number(process.env.INDEXER_BATCH_SIZE) || 200;
+
+function isTest() {
+  return process.env.NODE_ENV === 'test';
+}
+
+/** Detect SQLite lock contention errors that are safe to retry. */
+function isLockContentionError(err) {
+  const code = err && (err.code || err.errno);
+  const msg = String((err && err.message) || '');
+  return (
+    code === 'SQLITE_BUSY' ||
+    code === 'SQLITE_LOCKED' ||
+    /SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(msg)
+  );
+}
 
 // Retry configuration for lock contention / transient DB failures.
 // Multiple backend tasks may poll concurrently; SQLite serialises writers, so
@@ -162,6 +197,25 @@ function getCheckpoint() {
 }
 
 /**
+ * Operator-facing lag snapshot.
+ *
+ * `lag` is the number of ledgers between the latest ledger known to the index
+ * and the last ledger the poller successfully processed. A null lag means the
+ * poller has not completed a poll yet.
+ *
+ * @returns {{lastProcessedLedger: number|null, latestLedger: number, lag: number|null}}
+ */
+function getIndexerLag() {
+  const latestLedger = getLatestLedger();
+  const lastProcessedLedger = pollerState.lastProcessedLedger;
+  const lag =
+    lastProcessedLedger != null
+      ? Math.max(0, latestLedger - lastProcessedLedger)
+      : null;
+  return { lastProcessedLedger, latestLedger, lag };
+}
+
+/**
  * Call getEvents with bounded exponential backoff on transient failures.
  * Throws the last error once retries are exhausted.
  */
@@ -232,6 +286,33 @@ function logInfo(...args) {
   }
 }
 
+/**
+ * Attempt to become the single polling writer.
+ * Returns true if this task holds (or just acquired) the lock.
+ */
+function tryAcquireLeadership() {
+  // Leadership is enforced by the deployment platform (single writer task);
+  // this hook exists so standby tasks can be added without changing callers.
+  return true;
+}
+
+function releaseLeadership() {
+  // No-op for the single-writer deployment; see tryAcquireLeadership().
+}
+
+/**
+ * Run a single poll cycle.
+ *
+ * Safety guarantees relied upon by the operator recovery guide:
+ *  - The checkpoint is only advanced after every event in the batch has been
+ *    persisted successfully.
+ *  - RPC failures, persistence failures and malformed payloads leave the
+ *    checkpoint untouched, so the next poll re-reads the same startLedger.
+ *  - Re-running a poll is idempotent: events are upserted by their event id.
+ */
+async function runPoll() {
+  if (pollerState.paused) return;
+
   // Refuse to process new events if the database failed its integrity check.
   // Never silently initialize an empty replacement database over a corrupt one.
   const integrity = checkDatabaseIntegrity();
@@ -244,68 +325,21 @@ function logInfo(...args) {
     return;
   }
 
-  const rpc = getRpc();
-  const startLedger = getCheckpoint() + 1;
-
-/**
- * Attempt to become the single polling writer.
- * Returns true if this task holds (or just acquired) the lock.
- */
-function tryAcquireLeadership() {
-  try {
-    // Read-only call: safe to retry. The shared client applies bounded
-    // timeouts and a retry policy, and classifies exhausted failures.
-    response = await getEvents({
-      startLedger,
-      filters: [{ contractIds: [CONTRACT_ID] }],
-    });
-  } catch (err) {
-    // Do NOT advance the checkpoint on RPC failure — the next poll retries
-    // from the same startLedger so no ledger events are silently skipped.
-    if (process.env.NODE_ENV !== 'test') {
-      const correlationId = err.correlationId || 'n/a';
-      const classification = err.classification || 'unknown';
-      console.error(
-        `[indexer] Poll error (classification=${classification}, correlationId=${correlationId}):`,
-        err.message,
-      );
-    }
-  }, LOCK_REFRESH_MS);
-  if (lockRefreshTimer.unref) lockRefreshTimer.unref();
-}
-
-function stopLockRefresh() {
-  if (lockRefreshTimer) {
-    clearInterval(lockRefreshTimer);
-    lockRefreshTimer = null;
-  }
-}
-
   running = true;
   const runStart = Date.now();
-  jobStatus.lastRunAt = new Date(runStart).toISOString();
-  jobStatus.lastEventCount = 0;
-  jobStatus.lastBatchCount = 0;
+  pollerState.lastPollAt = new Date(runStart).toISOString();
 
   try {
     const rpc = getRpc();
     const startLedger = getCheckpoint() + 1;
+    const getStart = Date.now();
 
-  // Record successful poll timestamp and latest indexed ledger for SLO alerting
-  // (poller lag / data freshness).
-  setGauge('indexer_last_successful_poll_timestamp_seconds', Math.floor(Date.now() / 1000));
-  setGauge('indexer_latest_indexed_ledger', getLatestLedger());
-
-  if (valid.length) {
-    const stored = await persistEventsWithRetry(valid);
-    if (!stored) {
-      // Do not advance past this batch: the next poll re-reads from the same
-      // startLedger so no events are lost when a write is abandoned.
-      return;
-    }
-    jobStatus.lastGetEventsMs = Date.now() - getStart;
-
-    setGauge('indexer_latest_indexed_ledger', getLatestLedger());
+    // Read-only call: safe to retry. Bounded exponential backoff is applied on
+    // transient RPC failures.
+    const response = await fetchEventsWithRetry(rpc, {
+      startLedger,
+      filters: [{ contractIds: [CONTRACT_ID] }],
+    });
 
     const rawEvents = response.events ?? [];
 
@@ -331,47 +365,33 @@ function stopLockRefresh() {
       valid.push(parsed);
     }
 
-    if (malformed > 0 && process.env.NODE_ENV !== 'test') {
+    if (malformed > 0 && !isTest()) {
       console.warn(`[indexer] Quarantined ${malformed} malformed event(s) at ledger ${startLedger}`);
     }
 
-    jobStatus.lastEventCount = valid.length;
-
     if (valid.length) {
-      let upsertMs = 0;
-
       // Process events in bounded batches, yielding between batches so the
       // event loop stays responsive for request handlers.
       for (let i = 0; i < valid.length; i += BATCH_SIZE) {
         const batch = valid.slice(i, i + BATCH_SIZE);
 
-        const upsertStart = Date.now();
-        try {
-          upsertEvents(batch);
-        } catch (err) {
-          // Persistence failed — leave the checkpoint untouched so events are
-          // retried on the next poll instead of being lost.
-          jobStatus.errors += 1;
-          jobStatus.lastError = err.message;
-          jobStatus.lastErrorAt = new Date().toISOString();
-          if (process.env.NODE_ENV !== 'test') {
-            console.error('[indexer] Persistence error (checkpoint unchanged):', err.message);
-          }
+        const stored = await persistEventsWithRetry(batch);
+        if (!stored) {
+          // Do not advance past this batch: the next poll re-reads from the
+          // same startLedger so no events are lost when a write is abandoned.
+          pollerState.lastError = 'Failed to persist event batch';
           return;
         }
-        upsertMs += Date.now() - upsertStart;
 
         // Invalidate issuer cache on relevant events
         for (const e of batch) {
           if ((e.event_type === 'IssuerRevoked' || e.event_type === 'IssuerAdded') && e.payload.issuer) {
             invalidateCache(e.payload.issuer);
-            if (process.env.NODE_ENV !== 'test') {
+            if (!isTest()) {
               console.log(`[indexer] Invalidated cache for issuer: ${e.payload.issuer}`);
             }
           }
         }
-
-        jobStatus.lastBatchCount += 1;
 
         // Yield to the event loop between batches (skip after the last one).
         if (i + BATCH_SIZE < valid.length) {
@@ -379,31 +399,38 @@ function stopLockRefresh() {
         }
       }
 
-      jobStatus.lastUpsertMs = upsertMs;
-
-      if (process.env.NODE_ENV !== 'test') {
-        console.log(`[indexer] Stored ${valid.length} new event(s) from ledger ${startLedger} in ${jobStatus.lastBatchCount} batch(es)`);
+      if (!isTest()) {
+        console.log(`[indexer] Stored ${valid.length} new event(s) from ledger ${startLedger}`);
       }
-    } else {
-      jobStatus.lastUpsertMs = 0;
     }
 
     // Advance the checkpoint only after successful persistence. When malformed
     // events were quarantined we hold the checkpoint so they are re-examined.
     if (malformed === 0 && maxLedger >= startLedger) {
       lastCommittedLedger = maxLedger;
+      pollerState.lastProcessedLedger = maxLedger;
     }
 
-    jobStatus.runs += 1;
+    pollerState.lastError = null;
+
+    // Record successful poll timestamp and latest indexed ledger for SLO alerting
+    // (poller lag / data freshness).
+    setGauge('indexer_last_successful_poll_timestamp_seconds', Math.floor(Date.now() / 1000));
+    setGauge('indexer_latest_indexed_ledger', getLatestLedger());
+    setGauge('indexer_get_events_duration_ms', Date.now() - getStart);
   } catch (err) {
-    jobStatus.errors += 1;
-    jobStatus.lastError = err.message;
-    jobStatus.lastErrorAt = new Date().toISOString();
-    if (process.env.NODE_ENV !== 'test') {
-      console.error('[indexer] Poll error:', err.message);
+    // Do NOT advance the checkpoint on RPC failure — the next poll retries
+    // from the same startLedger so no ledger events are silently skipped.
+    pollerState.lastError = err.message;
+    if (!isTest()) {
+      const correlationId = err.correlationId || 'n/a';
+      const classification = err.classification || 'unknown';
+      console.error(
+        `[indexer] Poll error (classification=${classification}, correlationId=${correlationId}):`,
+        err.message,
+      );
     }
   } finally {
-    jobStatus.lastDurationMs = Date.now() - runStart;
     running = false;
   }
 }
@@ -418,6 +445,17 @@ function poll() {
     inFlight = null;
   });
   return inFlight;
+}
+
+/**
+ * Operator-facing single poll cycle. Safe to invoke repeatedly and from
+ * recovery tooling: it coalesces onto any in-flight poll, applies bounded
+ * RPC retry/backoff, and never advances the checkpoint on failure.
+ *
+ * @returns {Promise<void>}
+ */
+async function pollOnce() {
+  await poll();
 }
 
 /**
@@ -600,17 +638,13 @@ async function reconcileLedgerRange(opts = {}) {
  * @returns {object}
  */
 function getPollerStatus() {
-  const latestLedger = getLatestLedger();
-  const lag =
-    pollerState.lastProcessedLedger != null
-      ? Math.max(0, latestLedger - pollerState.lastProcessedLedger)
-      : null;
+  const { lastProcessedLedger, latestLedger, lag } = getIndexerLag();
 
   return {
-    running: pollerState.running,
+    running: running || pollerState.running,
     paused: pollerState.paused,
     intervalMs: pollerState.intervalMs,
-    lastProcessedLedger: pollerState.lastProcessedLedger,
+    lastProcessedLedger,
     latestLedger,
     lag,
     lastPollAt: pollerState.lastPollAt,
@@ -648,10 +682,12 @@ function resumePoller(actor = 'system') {
  */
 function startPoller(intervalMs) {
   if (timer) return;
-  stopping = false;
   stopped = false;
+  pollerState.running = true;
+  pollerState.intervalMs = intervalMs;
   logMigrationState();
   loadCheckpoint();
+  pollerState.lastProcessedLedger = lastCommittedLedger;
 
   // Attempt to become the leader; if another task holds the lock we run as a
   // standby and retry periodically until leadership is available.
@@ -702,6 +738,20 @@ module.exports = {
   startPoller,
   stopPoller,
   poll,
+  // Operator-facing recovery primitives (see docs/indexer-recovery.md):
+  //  - getPollerStatus()/getIndexerLag(): current lag and last processed ledger
+  //  - pausePoller()/resumePoller(): quiesce the poller during maintenance
+  //  - pollOnce(): single poll cycle with bounded RPC retry/backoff; never
+  //    advances the checkpoint on failure or malformed payloads
+  //  - reconcileLedgerRange({ repair: true }): idempotent repair of
+  //    missing/duplicate/stale events for a bounded ledger range
+  pollOnce,
+  getPollerStatus,
+  getIndexerLag,
+  pausePoller,
+  resumePoller,
+  reconcileLedgerRange,
+  fetchLedgerRange,
   parseEvent,
   TOPIC_MAP,
   extractSchemaVersion,

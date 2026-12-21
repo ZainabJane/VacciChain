@@ -62,6 +62,7 @@ Owners are responsible for keeping thresholds, severities, and these runbooks cu
   2. Back off and retry if rate-limited by the source.
   3. Restart stuck workers.
   4. If lag continues to grow, escalate to Data Engineering lead.
+- **Related runbook:** For measuring current lag, inspecting checkpoints, replaying events, and repairing index consistency after an RPC or database outage, follow [docs/indexer-consistency-recovery.md](../../docs/indexer-consistency-recovery.md).
 
 ## StaleData
 
@@ -78,6 +79,7 @@ Owners are responsible for keeping thresholds, severities, and these runbooks cu
   2. If the source is down, notify consumers and monitor for recovery.
   3. If a schema change broke ingestion, patch the parser and backfill.
   4. Page the on-call lead and open an incident if freshness is not restored quickly.
+- **Related runbook:** For measuring current lag, inspecting checkpoints, replaying events, and repairing index consistency after an RPC or database outage, follow [docs/indexer-consistency-recovery.md](../../docs/indexer-consistency-recovery.md).
 
 ---
 
