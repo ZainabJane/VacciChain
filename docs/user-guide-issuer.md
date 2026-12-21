@@ -119,9 +119,15 @@ As an issuer, you have:
 
 **Vaccine Name**
 
-- Enter the vaccine type (e.g., "COVID-19 (Pfizer-BioNTech)")
-- Include the manufacturer if applicable
-- Be consistent with naming across records
+- Select the vaccine from the controlled vocabulary list (see [Supported Vaccine Vocabulary and Metadata](#supported-vaccine-vocabulary-and-metadata))
+- Use the governed vaccine code rather than free-text names so records stay consistent across issuers
+- If the vaccine is not listed, do not type an ad-hoc name — contact your VacciChain administrator to request an addition to the vocabulary
+
+**Dose Description**
+
+- Select the dose number from the list (e.g., "Dose 1", "Dose 2", "Booster")
+- Use the standard dose description rather than free text such as "first shot" or "2nd dose"
+- If a dose series does not apply, choose "Single dose"
 
 **Date Administered**
 
@@ -151,6 +157,34 @@ You'll see a success message with:
 - **Timestamp** — When the record was issued
 
 **Screenshot**: Issue vaccination record form
+
+### Supported Vaccine Vocabulary and Metadata
+
+To reduce inconsistent naming and ambiguous dose descriptions across issuers, VacciChain uses a governed vaccine vocabulary. The vocabulary is versioned and localized, and the API, frontend, and on-chain contract are kept compatible with it before any stored records are changed.
+
+**What you enter**
+
+| Field | What to enter | Example |
+|-------|---------------|---------|
+| **Vaccine code** | The governed code from the controlled list | `COVID19-PFIZER` |
+| **Display name** | Shown automatically from the vocabulary, localized to your language | COVID-19 (Pfizer-BioNTech) |
+| **Dose description** | The standard dose label from the list | Dose 1 |
+| **Date administered** | The date the dose was given (YYYY-MM-DD) | 2024-03-15 |
+
+**Rules for issuers**
+
+- ✅ **Use governed codes** — Always pick from the controlled list; do not type free-text vaccine names
+- ✅ **Use standard dose descriptions** — Choose from the provided dose labels instead of free text
+- ✅ **Check the localization** — The display name is shown in your selected language; the underlying code is the same for all issuers
+- ✅ **Report gaps** — If a vaccine or dose label is missing, request it through your administrator rather than working around the list
+- ❌ **Do not invent codes** — Ad-hoc codes are rejected by the system and will not be stored
+
+**Versioning and compatibility**
+
+- The vocabulary is versioned; each record stores the vocabulary version it was issued against
+- Existing records keep their original codes and display names when the vocabulary is updated
+- Changes to the vocabulary are rolled out to the API, frontend, and contract together so records remain verifiable
+- Localized display names may change over time, but the governed code on the record does not
 
 ---
 
@@ -241,7 +275,7 @@ All revocations are logged with:
 ### Data Quality
 
 - ✅ **Verify patient identity** — Confirm you have the correct wallet address
-- ✅ **Use consistent naming** — Standardize vaccine names across your organization
+- ✅ **Use consistent naming** — Select vaccines from the governed vocabulary and use standard dose descriptions (see [Supported Vaccine Vocabulary and Metadata](#supported-vaccine-vocabulary-and-metadata))
 - ✅ **Double-check dates** — Verify dates match your records
 - ✅ **Document everything** — Keep records of what you issued and when
 
@@ -329,6 +363,16 @@ All revocations are logged with:
 3. Notify the patient if needed
 4. Re-issue if necessary
 
+### "Vaccine Not in List"
+
+**Problem**: The vaccine you need to record is not in the controlled vocabulary list.
+
+**Solution**:
+1. Do not enter a free-text vaccine name or an invented code
+2. Contact your VacciChain administrator to request the vaccine be added to the vocabulary
+3. Wait for the vocabulary to be updated before issuing the record
+4. Check that your browser has refreshed to pick up the latest vocabulary version
+
 ---
 
 ## Frequently Asked Questions
@@ -359,6 +403,9 @@ A: No. You can only see records you've issued. This protects patient privacy.
 
 **Q: Can I approve my own issuer application?**  
 A: No. Only VacciChain administrators can approve or reject issuer applications. Every transition is logged with the administrator's address and a timestamp.
+
+**Q: Why can't I type a vaccine name directly?**  
+A: Vaccine names come from a governed, versioned, and localized vocabulary so records are consistent and verifiable across issuers. Select the vaccine code from the list; if it's missing, ask your administrator to add it.
 
 **Q: What happens if my application is rejected?**  
 A: You cannot issue records while rejected. Contact your VacciChain administrator to understand the reason and discuss next steps.
@@ -393,6 +440,19 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 - **Discord**: [Join our community](https://discord.gg/vaccichain)
 - **GitHub Issues**: [Report a bug](https://github.com/dev-fatima-24/VacciChain/issues)
 - **Administrator**: Contact your VacciChain administrator for authorization issues
+
+---
+
+## Usability Testing and Feedback
+
+We regularly run usability tests with representative issuers to validate core workflows — connecting your wallet, checking authorization status, issuing a record, managing records, and revoking a record — before making changes based only on internal assumptions.
+
+- **Consent** — Participation is voluntary and you can withdraw at any time; you'll be asked for consent before a session starts
+- **Accessibility accommodations** — Sessions can be adapted (screen reader support, keyboard-only walkthroughs, extra time, or a different format); tell us what you need when you sign up
+- **Synthetic data only** — Sessions use non-production synthetic data; never enter real patient information during a test
+- **Findings** — Issues found are prioritized by severity and mapped to owned, actionable backlog items, and we'll follow up on the ones that affect your workflow
+
+If you'd like to take part or share feedback on this guide, contact your VacciChain administrator or open an issue on [GitHub](https://github.com/dev-fatima-24/VacciChain/issues).
 
 ---
 

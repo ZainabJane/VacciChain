@@ -140,6 +140,16 @@ pub enum ContractError {
 // ---------------------------------------------------------------------------
 
 /// Maximum byte length of a vaccine name (public argument + stored field).
+///
+/// # Vaccine vocabulary compatibility (Backlog #233)
+///
+/// The on-chain vaccine identifier remains a bounded string. It may carry a
+/// governed vocabulary code (e.g. a controlled-list identifier) or a
+/// free-form name; the contract does not interpret the value. Vocabulary
+/// versioning and localization are handled off-chain / API-side, so the
+/// contract ABI and the persisted `VaccinationRecord` layout are unchanged.
+/// No stored record layout change is made until the compatibility approach
+/// (API, frontend, and contract) is documented and approved.
 pub const MAX_VACCINE_NAME_LEN: u32 = 100;
 /// Maximum byte length of a date string (public argument + stored field).
 pub const MAX_DATE_LEN: u32 = 100;

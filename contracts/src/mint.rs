@@ -11,6 +11,22 @@ use crate::validate_input_length;
 /// Documented bound for the `PatientTokens` collection (see field policy).
 pub const MAX_RECORDS_PER_PATIENT: u32 = 50;
 
+/// Governed vaccine vocabulary compatibility note (Issue #233).
+///
+/// The mint path stores `vaccine_name` as a bounded identifier string and does
+/// not change the `VaccinationRecord` layout. Normalization is applied only to
+/// the duplicate-detection key, so governed vocabulary codes (e.g. canonical
+/// CVX-style codes) and legacy free-text names can coexist in storage.
+///
+/// Until the vocabulary migration is approved, free-text names remain accepted
+/// and are normalized exactly as before; governed codes are accepted as-is
+/// (case-folded/trimmed by `normalize_vaccine_name`) and are never rewritten
+/// into a different stored value. Any future migration must be documented
+/// against the API, frontend, and contract compatibility approach before
+/// stored records are changed.
+pub const VOCABULARY_COMPAT_NOTE: &str =
+    "vaccine_name accepts governed vocabulary codes and legacy free-text names; stored layout unchanged";
+
 /// Mint a new vaccination record NFT for a patient.
 ///
 /// This function validates input length, enforces issuer authorization,
@@ -87,6 +103,12 @@ pub fn mint_vaccination(
     //   (patient, normalized vaccine_name, normalized date, dose_number)
     // where `dose_number` distinguishes legitimate repeat doses of the same
     // vaccine on the same date.
+    //
+    // Issue #233: normalization is vocabulary-agnostic. Governed vocabulary
+    // codes pass through unchanged (aside from case/whitespace folding), and
+    // legacy free-text names continue to normalize as before. The stored
+    // record layout is intentionally unchanged so existing records remain
+    // readable until the vocabulary migration is approved.
     let normalized_vaccine = normalize_vaccine_name(env, &vaccine_name);
     let normalized_date = normalize_date(env, &date_administered);
 
@@ -283,5 +305,64 @@ mod boundary_tests {
             None,
         );
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn governed_vocabulary_code_is_accepted_without_layout_change() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (patient, issuer) = setup(&env);
+        env.ledger().set_timestamp(1_700_000_000);
+
+        // A governed vocabulary code (CVX-style) is accepted by the mint path.
+        let result = mint_vaccination(
+            &env,
+            patient.clone(),
+            String::from_str(&env, "CVX:208"),
+            String::from_str(&env, "2024-01-01"),
+            issuer.clone(),
+            Some(1),
+            Some(2),
+        );
+        let token_id = result.expect("governed code should mint");
+
+        // Stored record keeps the existing layout and the normalized code.
+        let record: VaccinationRecord = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Token(token_id))
+            .unwrap();
+        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.vaccine_name, normalize_vaccine_name(&env, &String::from_str(&env, "CVX:208")));
+    }
+
+    #[test]
+    fn legacy_free_text_name_still_mints_alongside_vocabulary_codes() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (patient, issuer) = setup(&env);
+        env.ledger().set_timestamp(1_700_000_000);
+
+        let code = mint_vaccination(
+            &env,
+            patient.clone(),
+            String::from_str(&env, "CVX:208"),
+            String::from_str(&env, "2024-01-01"),
+            issuer.clone(),
+            Some(1),
+            Some(2),
+        );
+        assert!(code.is_ok());
+
+        let free_text = mint_vaccination(
+            &env,
+            patient.clone(),
+            String::from_str(&env, "VaxA"),
+            String::from_str(&env, "2024-02-01"),
+            issuer,
+            Some(2),
+            Some(2),
+        );
+        assert!(free_text.is_ok());
     }
 }

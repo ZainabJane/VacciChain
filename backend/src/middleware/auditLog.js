@@ -173,7 +173,116 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'indexer.pause',
   'indexer.resume',
   'indexer.reconcile',
+  'record.access',
 ]);
+
+/**
+ * Canonical actions recorded for patient off-chain data access history (#232).
+ * These events are scoped to the patient wallet (`target`) and carry only
+ * access metadata (purpose, actor category, source, timestamp) — never the
+ * record contents themselves.
+ */
+const ACCESS_HISTORY_ACTIONS = Object.freeze([
+  'record.access',
+]);
+
+// Allowed actor categories for access-history events.
+const ACCESS_ACTOR_CATEGORIES = Object.freeze([
+  'patient',
+  'provider',
+  'verifier',
+  'admin',
+  'system',
+]);
+
+// Allowed access purposes for access-history events.
+const ACCESS_PURPOSES = Object.freeze([
+  'treatment',
+  'verification',
+  'emergency',
+  'research',
+  'audit',
+  'administration',
+  'other',
+]);
+
+// Keys that must never be written into access-history metadata, in addition to
+// the generic sensitive-key guard. These would leak unrelated patient data.
+const ACCESS_SENSITIVE_KEY_PATTERN = /(record|payload|content|data|diagnosis|vaccin|patient[_-]?name|dob|birth|address|email|phone|ssn|medical|history|note)/i;
+
+/**
+ * Redact access-history metadata so that only access descriptors survive.
+ * Any key that looks like patient/record content is dropped entirely.
+ */
+function redactAccessMeta(meta, depth = 0) {
+  if (depth > 6) return '[redacted:depth]';
+  if (meta === null || meta === undefined) return meta;
+  if (Array.isArray(meta)) return meta.map(v => redactAccessMeta(v, depth + 1));
+  if (typeof meta === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(meta)) {
+      if (SENSITIVE_KEY_PATTERN.test(k) || ACCESS_SENSITIVE_KEY_PATTERN.test(k)) {
+        out[k] = '[redacted]';
+      } else {
+        out[k] = redactAccessMeta(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return meta;
+}
+
+/**
+ * Record a structured off-chain data access event for a patient's access
+ * history (#232).
+ *
+ * The event is scoped to the patient wallet (`target`) and records:
+ *   - purpose:        why the data was accessed (see ACCESS_PURPOSES)
+ *   - actorCategory:  category of the actor (see ACCESS_ACTOR_CATEGORIES)
+ *   - timestamp:      ISO time of access (set by `audit`)
+ *   - source:         originating system/channel (e.g. 'api', 'verifier-portal')
+ *
+ * Only access descriptors are persisted; record contents and unrelated
+ * patient data are redacted. The resulting entry is queryable via
+ * `queryAuditLog({ action: 'record.access', actor: patientWallet })` or by
+ * `target` through the patient access-history endpoint.
+ *
+ * @param {object} opts
+ * @param {string} opts.patientWallet - Patient wallet the access relates to (target)
+ * @param {string} opts.actor         - Identifier of the accessing actor
+ * @param {string} opts.actorCategory - One of ACCESS_ACTOR_CATEGORIES
+ * @param {string} opts.purpose       - One of ACCESS_PURPOSES
+ * @param {string} [opts.source]      - Originating system/channel
+ * @param {string} [opts.requestId]   - Correlation ID for the request
+ * @param {string} [opts.result]      - 'success' | 'failure' (default 'success')
+ * @param {object} [opts.meta]        - Extra access descriptors (redacted)
+ */
+function auditAccess({
+  patientWallet,
+  actor,
+  actorCategory,
+  purpose,
+  source = null,
+  requestId = null,
+  result = 'success',
+  meta = {},
+}) {
+  const category = ACCESS_ACTOR_CATEGORIES.includes(actorCategory) ? actorCategory : 'other';
+  const normalizedPurpose = ACCESS_PURPOSES.includes(purpose) ? purpose : 'other';
+  audit({
+    actor: actor || 'unknown',
+    requestId,
+    action: 'record.access',
+    target: patientWallet || null,
+    result,
+    meta: {
+      ...redactAccessMeta(meta),
+      purpose: normalizedPurpose,
+      actorCategory: category,
+      source: source || 'unknown',
+    },
+  });
+}
 
 /**
  * Append a single audit entry to the append-only NDJSON log file.
@@ -457,10 +566,14 @@ function purgeAuditLog({ now = new Date(), retentionDays = AUDIT_RETENTION_DAYS,
 module.exports = {
   audit,
   auditTx,
+  auditAccess,
   writeAuditEntryTx,
   queryAuditLog,
   purgeAuditLog,
   isProtectedEntry,
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
+  ACCESS_HISTORY_ACTIONS,
+  ACCESS_ACTOR_CATEGORIES,
+  ACCESS_PURPOSES,
 };

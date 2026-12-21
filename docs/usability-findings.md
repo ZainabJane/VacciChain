@@ -33,9 +33,41 @@ Fill in after all sessions. ✅ = completed without help, ⚠️ = completed wit
 
 ---
 
+## Findings Summary
+
+All findings are recorded here first, then detailed below. Every finding must be mapped to an owned, actionable backlog item before the research is considered complete (see [Completion Gate](#completion-gate) below).
+
+| ID | Finding | Severity | Affected profile | Evidence (session IDs) | Mapped backlog issue | Owner | Acceptance criteria |
+|---|---|---|---|---|---|---|---|
+| | | Critical / High / Medium / Low | | | #___ | | |
+
+---
+
 ## Findings
 
+### Critical Severity
+
+> Issues that caused harm, data exposure, or a hard blocker for a core workflow. Must be resolved before any further testing or release.
+
+<!-- Add findings here after sessions. Example format:
+
+#### C-01 — [Short title]
+**Scenario:** S1  
+**Observed in sessions:** P1, P3  
+**Description:** [What happened]  
+**Participant quote:** "[exact words]"  
+**Recommended fix:** [Specific UI change]  
+**Mapped backlog issue:** #___  
+**Owner:** [Name / role]  
+**Acceptance criteria:** [Verifiable condition that closes the finding]
+-->
+
+*No findings recorded yet.*
+
+---
+
 ### High Severity
+=======
 
 > Issues that prevented task completion or caused significant distrust. Must be resolved before v1.0 launch.
 > File a GitHub issue for each with label `usability` and milestone `v1.0`.
@@ -48,7 +80,9 @@ Fill in after all sessions. ✅ = completed without help, ⚠️ = completed wit
 **Description:** [What happened]  
 **Participant quote:** "[exact words]"  
 **Recommended fix:** [Specific UI change]  
-**GitHub issue:** #___
+**GitHub issue:** #___  
+**Owner:** [Name / role]  
+**Acceptance criteria:** [Verifiable condition that closes the finding]
 -->
 
 *No findings recorded yet.*
@@ -67,7 +101,9 @@ Fill in after all sessions. ✅ = completed without help, ⚠️ = completed wit
 **Description:** [What happened]  
 **Participant quote:** "[exact words]"  
 **Recommended fix:** [Specific UI change]  
-**GitHub issue:** #___
+**GitHub issue:** #___  
+**Owner:** [Name / role]  
+**Acceptance criteria:** [Verifiable condition that closes the finding]
 -->
 
 *No findings recorded yet.*
@@ -85,13 +121,28 @@ Fill in after all sessions. ✅ = completed without help, ⚠️ = completed wit
 **Observed in sessions:** P5  
 **Description:** [What happened]  
 **Recommended fix:** [Specific UI change]  
+**GitHub issue:** #___  
+**Owner:** [Name / role]  
+**Acceptance criteria:** [Verifiable condition that closes the finding]
 -->
 
 *No findings recorded yet.*
 
 ---
 
+## Completion Gate
+
+Research for #223 is **not complete** until all of the following are true:
+
+1. At least 5 sessions have been conducted and recorded in [Session Notes](#session-notes).
+2. Every finding in the [Findings Summary](#findings-summary) table has a severity (Critical / High / Medium / Low), affected profile, and evidence (session IDs).
+3. Every finding is mapped to an **owned, actionable backlog item** — a GitHub issue number, a named owner, and explicit acceptance criteria. Findings without a mapped issue, owner, or acceptance criteria block completion.
+4. All Critical and High severity findings are either resolved or explicitly deferred with written justification in the [Sign-off](#sign-off) section.
+
+---
+
 ## Session Notes
+=======
 
 ### P1
 **Profile:**  

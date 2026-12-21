@@ -14,6 +14,14 @@ const DEFAULT_LIMIT = 100;
 const MAX_OFFSET = 100000;
 const MAX_BATCH = 50;
 
+// Transparency limitation surfaced to clients: public on-chain events are not
+// attributable to an individual verifier, and off-chain record access history
+// is not exposed by this endpoint.
+const ATTRIBUTION_LIMITATION =
+  'Public chain queries cannot be attributed to an individual verifier. ' +
+  'This endpoint returns only public on-chain indexed events and does not ' +
+  'expose off-chain record access history or unrelated patient data.';
+
 /**
  * @swagger
  * /events:
@@ -46,6 +54,9 @@ const MAX_BATCH = 50;
  *                   type: array
  *                 count:
  *                   type: integer
+ *                 limitation:
+ *                   type: string
+ *                   description: Transparency note about verifier attribution limits
  */
 
 /**
@@ -136,6 +147,7 @@ router.get('/', (req, res) => {
     max_limit: MAX_LIMIT,
     max_offset: MAX_OFFSET,
     max_batch: MAX_BATCH,
+    limitation: ATTRIBUTION_LIMITATION,
   });
 });
 
@@ -144,3 +156,4 @@ module.exports.MAX_LIMIT = MAX_LIMIT;
 module.exports.DEFAULT_LIMIT = DEFAULT_LIMIT;
 module.exports.MAX_OFFSET = MAX_OFFSET;
 module.exports.MAX_BATCH = MAX_BATCH;
+module.exports.ATTRIBUTION_LIMITATION = ATTRIBUTION_LIMITATION;

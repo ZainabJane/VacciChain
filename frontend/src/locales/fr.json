@@ -234,5 +234,77 @@
     "number": "{{value, number}}",
     "invalidDate": "Date non disponible",
     "missingDate": "Date non renseignée"
+  },
+  "accessHistory": {
+    "title": "Historique des accès à mes données",
+    "description": "Consultez les accès autorisés à vos données de dossier hors chaîne, lorsqu'ils sont enregistrés.",
+    "loading": "Chargement de l'historique des accès…",
+    "error": "Impossible de charger l'historique des accès : {{message}}",
+    "retry": "Réessayer",
+    "retrying": "Nouvelle tentative…",
+    "empty": "Aucun accès enregistré pour le moment.",
+    "partial": "Certaines entrées de l'historique n'ont pas pu être chargées.",
+    "columns": {
+      "time": "Date et heure",
+      "purpose": "Objet de l'accès",
+      "actorCategory": "Catégorie d'acteur",
+      "source": "Source"
+    },
+    "purpose": {
+      "verification": "Vérification du statut vaccinal",
+      "recordView": "Consultation d'un dossier de vaccination",
+      "issuance": "Émission d'un dossier",
+      "revocation": "Révocation d'un dossier",
+      "other": "Autre",
+      "unknown": "Non précisé"
+    },
+    "actorCategory": {
+      "patient": "Patient",
+      "issuer": "Émetteur",
+      "verifier": "Vérificateur",
+      "administrator": "Administrateur",
+      "system": "Système",
+      "unknown": "Non précisé"
+    },
+    "source": {
+      "offChain": "Service hors chaîne",
+      "onChain": "Chaîne publique",
+      "unknown": "Non précisé"
+    },
+    "limitations": {
+      "title": "Limites de cet historique",
+      "publicChain": "Les requêtes effectuées directement sur la chaîne publique ne peuvent pas être attribuées à un vérificateur individuel. Cet historique ne montre que les accès enregistrés par nos services hors chaîne.",
+      "notRecorded": "Certains accès peuvent ne pas être enregistrés et n'apparaissent donc pas ici.",
+      "noPatientData": "Les entrées n'incluent que l'objet, la catégorie d'acteur, l'heure et la source — aucune donnée de dossier sans rapport n'est affichée."
+    }
+  },
+  "vaccineVocabulary": {
+    "title": "Vocabulaire des vaccins",
+    "description": "Noms de vaccins normalisés et descriptions de doses issus d'une liste contrôlée et versionnée.",
+    "version": "Version du vocabulaire : {{version}}",
+    "loading": "Chargement du vocabulaire…",
+    "error": "Impossible de charger le vocabulaire des vaccins : {{message}}",
+    "retry": "Réessayer",
+    "retrying": "Nouvelle tentative…",
+    "empty": "Aucun vaccin disponible dans le vocabulaire.",
+    "searchLabel": "Rechercher un vaccin",
+    "searchPlaceholder": "Rechercher par nom ou code…",
+    "noResults": "Aucun vaccin ne correspond à votre recherche.",
+    "codeLabel": "Code",
+    "nameLabel": "Nom",
+    "doseSeriesLabel": "Série de doses",
+    "doseSeries": "{{count}} dose",
+    "doseSeries_other": "{{count}} doses",
+    "doseLabel": "Dose {{dose}} sur {{total}}",
+    "doseDescription": "Description de la dose",
+    "localization": {
+      "label": "Langue",
+      "current": "Langue actuelle : {{language}}",
+      "fallback": "Traduction indisponible — affichage du nom dans la langue par défaut."
+    },
+    "legacy": {
+      "badge": "Nom hérité",
+      "notice": "Ce dossier utilise un nom de vaccin hérité qui n'est pas encore associé au vocabulaire normalisé."
+    }
   }
 }

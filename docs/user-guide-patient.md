@@ -9,6 +9,7 @@ Welcome to VacciChain! This guide will help you view and manage your vaccination
 - [Viewing Your Records](#viewing-your-records)
 - [Exporting Your Certificate](#exporting-your-certificate)
 - [Sharing Your Status](#sharing-your-status)
+- [Lost Wallet & Account Recovery](#lost-wallet--account-recovery)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -164,6 +165,84 @@ When someone verifies your status, they see:
 
 ---
 
+## Lost Wallet & Account Recovery
+
+Losing access to your wallet does **not** mean losing your vaccination records. This section explains how VacciChain handles lost-wallet recovery, what it can and cannot do, and how to escalate if a record itself is wrong.
+
+### What Recovery Is — and Is Not
+
+VacciChain separates **account access** from **chain records**. These are two different things:
+
+| | What it means |
+|---|---|
+| **Wallet / account recovery** | Restores *your ability to sign in and view* your records by linking your identity to a new wallet address. |
+| **Chain records** | The soulbound NFTs issued by your healthcare provider. These are **immutable** — they cannot be transferred, edited, or deleted by you, by VacciChain, or by anyone else. |
+
+**Recovery does not:**
+
+- ❌ Transfer your vaccination NFTs to a new wallet address
+- ❌ Edit, correct, or overwrite any record on the blockchain
+- ❌ Delete records or erase your vaccination history
+- ❌ Change who issued a record or when it was issued
+
+**Recovery does:**
+
+- ✅ Re-establish your access to the Patient Dashboard and your records
+- ✅ Let you export certificates and share your status again
+- ✅ Require you to prove your identity before access is granted
+
+> **Important:** Because records are permanent on-chain, recovery is about *regaining access to view them*, not about moving or changing them. If a record's content is wrong, see [Record Disputes](#record-disputes) below.
+
+### Before You Start
+
+Recovery is only possible if you can complete identity proofing. Have the following ready:
+
+1. **Your recovery phrase** (if you still have it) — this is the fastest path. Restoring your wallet from your recovery phrase in Freighter requires no identity proofing at all.
+2. **A government-issued photo ID** — for the identity-proofing path when your recovery phrase is lost.
+3. **Access to the email address or phone number** on file with your healthcare provider or VacciChain account.
+4. **Your old wallet address** (public key), if you know it — it helps us locate your records.
+
+### Supported Identity Proofing Process
+
+If you have lost your recovery phrase, VacciChain uses an approved identity-proofing process before granting recovery. All steps must be completed; partial proofing is not sufficient.
+
+1. **Start a recovery request** — Contact support (see [Getting Help](#getting-help)) and state that you have lost access to your wallet. You will receive a case reference number.
+2. **Verify contact details** — Confirm the email address and/or phone number associated with your account by responding to a one-time code sent to that contact.
+3. **Submit identity documents** — Provide a government-issued photo ID through the secure upload link in your case. Documents are used only for this verification and are handled under our privacy policy.
+4. **Match against issuer records** — VacciChain confirms with the issuing healthcare provider that the identity you presented matches the patient named on the vaccination records.
+5. **Approval and linking** — Once proofing is approved, VacciChain links your verified identity to a **new wallet address that you control**. You will be guided to connect that wallet in Freighter.
+6. **Confirmation** — You receive a confirmation notice at your verified contact address. If you did not request recovery, report it immediately using the same contact channels.
+
+**Timeline:** Identity proofing typically takes several business days, depending on how quickly your issuer responds. You will be kept updated at each stage.
+
+### What Happens After Recovery
+
+- You can connect your new wallet and view your existing records in the Patient Dashboard.
+- Your records remain at their original on-chain location and keep their original issuer and dates.
+- Your old wallet address is **not** deleted and its records are **not** moved. If you later regain access to the old wallet, both wallets may be able to view the same records.
+- Sharing links and exported certificates you created before recovery continue to work as before.
+
+### Record Disputes
+
+Recovery cannot fix a record that is wrong, missing, or should no longer be shown. Those are **record disputes**, and they follow a different path:
+
+1. **Contact the issuing healthcare provider** — The issuer is the only party that can revoke or re-issue a record. VacciChain cannot alter records on your behalf.
+2. **Request revocation or re-issue** — Ask the issuer to revoke an incorrect record and/or issue a corrected one to your wallet address.
+3. **Escalate to VacciChain support** — If the issuer is unresponsive or you believe a record was issued fraudulently, contact support with your case reference and the record's Token ID. We can help you reach the issuer and flag the record for review, but we cannot edit or delete it.
+
+> **Note:** Revoked records remain visible on-chain as revoked; they are not erased. This is by design — it preserves the integrity of the vaccination history.
+
+### If You Suspect Unauthorized Recovery
+
+If someone else attempts to recover access to your account, or you receive a recovery notice you did not request:
+
+1. **Do not approve** any wallet connection or recovery confirmation you did not initiate.
+2. **Contact support immediately** using the channels in [Getting Help](#getting-help) and quote your case reference if you have one.
+3. **Change the password** on your email account and any account tied to your VacciChain profile.
+4. **Report the incident** so we can freeze the recovery request and review the proofing steps taken.
+
+---
+
 ## Troubleshooting
 
 ### "Wallet Not Connected"
@@ -245,10 +324,10 @@ A: Yes. Your records are encrypted and only accessible with your wallet. VacciCh
 A: No. Records are stored on the Stellar blockchain permanently. As long as you have access to your wallet, you have access to your records.
 
 **Q: What if I lose my wallet?**  
-A: If you have your recovery phrase, you can restore your wallet on any device. Without it, your records are inaccessible.
+A: Your records are not lost — they stay on the blockchain. If you still have your recovery phrase, restore your wallet in Freighter and you'll regain access immediately. If you've lost the recovery phrase, you can request account recovery through our identity-proofing process (see [Lost Wallet & Account Recovery](#lost-wallet--account-recovery)). Recovery restores access to your account only; it cannot transfer, edit, or delete your immutable chain records. If a record itself is wrong, contact the issuing healthcare provider to request revocation or re-issue.
 
 **Q: Can I delete my records?**  
-A: No. Records are permanent on the blockchain. However, you can request revocation from the issuing healthcare provider.
+A: No. Records are permanent on the blockchain and cannot be edited or deleted — not by you, not by VacciChain. However, you can request revocation (and a corrected re-issue) from the issuing healthcare provider. See [Record Disputes](#record-disputes).
 
 **Q: How much does this cost?**  
 A: VacciChain is free. You only pay minimal Stellar network fees (typically <$0.01).

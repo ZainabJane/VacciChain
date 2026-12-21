@@ -45,10 +45,30 @@ Because approvals cannot be created and no clawback/burn/transfer path exists, t
 - **Audit trail**: All vaccination events remain traceable to original recipient
 
 ### Negative
-- **Wallet loss risk**: If a patient loses their wallet, vaccination records are inaccessible
-- **No recovery mechanism**: Cannot transfer records to a new wallet address
+- **Wallet loss risk**: If a patient loses their wallet, vaccination records are inaccessible until account access is restored
+- **No token transfer recovery**: Records cannot be moved to a new wallet address; recovery restores access to the existing wallet, not ownership of the token
 - **Inflexibility**: Cannot accommodate legitimate transfer scenarios (e.g., legal guardianship changes)
 - **User experience**: Users must understand they cannot transfer records like regular NFTs
+
+## Patient Account and Lost-Wallet Recovery Policy (Backlog #225)
+
+### Decision
+Soulbound non-transferability is preserved. Recovery never transfers token ownership between wallets. Instead, recovery restores the patient's access to the existing wallet/keys or to their account access, so the patient can again interact with the records already bound to that wallet address.
+
+Recovery is strictly an access-restoration process. It does not modify, reassign, or delete immutable chain records: the vaccination record, its original wallet binding, and its on-chain history remain unchanged. Any correction to a record is handled through the existing revocation/update flows, not through recovery.
+
+### Dependency on approved threat model and identity proofing
+Implementation of any recovery flow is blocked until the recovery threat model and the supported identity-proofing process are reviewed and approved. The approved threat model must address, at minimum, unauthorized ownership takeover, social engineering of support staff, replay of recovery evidence, and collusion or compromise of recovery approvers. The approved identity-proofing process defines which evidence is accepted to prove control of the patient account.
+
+### Documentation requirement
+Product documentation must clearly distinguish:
+- **Wallet recovery**: restoring the patient's access to their existing wallet/keys or account so they can use the records already bound to that address.
+- **Changing immutable chain records**: not possible through recovery; records are never modified, reassigned, or deleted by a recovery flow.
+
+### Consequences
+- **Positive**: Patients are not permanently locked out after losing a wallet, while the anti-fraud guarantees of soulbound tokens remain intact.
+- **Negative**: Recovery depends on a separately approved threat model and identity-proofing process; no recovery flow may ship before that approval.
+=======
 
 ## Alternatives Considered
 
@@ -78,6 +98,8 @@ Because approvals cannot be created and no clawback/burn/transfer path exists, t
 - No `approve` / `set_approval_for_all` paths exist; approval attempts are rejected
 - No `clawback` or `burn` paths exist; attempts are rejected
 - Records can be revoked but not transferred or reassigned
+- Lost-wallet recovery restores access to the existing wallet/keys or account access; it never transfers token ownership and never modifies or deletes immutable chain records
+- Recovery implementation is gated on the approved recovery threat model and identity-proofing process (Backlog #225)
 - Verification functions work directly on patient wallet address
 - Batch verification supported for efficiency
 - Threat-model matrix: `docs/security/soulbound-threat-model.md`
