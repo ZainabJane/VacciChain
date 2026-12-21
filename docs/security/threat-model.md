@@ -209,6 +209,43 @@ Every public argument and stored collection has a documented maximum, enforced *
 
 Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-limit inputs fail with a validation error **without mutating storage or emitting events**.
 
+### 4.8 Mutation Testing of Critical Authorization Logic (issue #172)
+
+Security tests are only trustworthy if they fail when the protections they claim to cover are removed or inverted. To verify this, a **bounded mutation-testing job** runs in CI against the backend's critical authorization and validation modules.
+
+**Tooling and bounds:** Stryker (`@stryker-mutator/core` with the Jest runner) is configured with an explicit `mutate` allowlist and a bounded run — a per-run timeout, a capped mutant count, and a `thresholds.break` value that fails the job when the mutation score drops below the agreed floor. The job runs on pull requests touching the in-scope modules and on a nightly schedule; it never mutates the whole repository.
+
+**In-scope modules (allowlist):**
+
+| Module | Why it is critical |
+|---|---|
+| `auth` (JWT verification, SEP-10 challenge validation, role checks) | Forging or escalating identity breaks every downstream control |
+| `validate` (wallet, date, and input validation middleware) | Malformed input reaching the contract or DB is a tampering vector |
+| `idempotency` (replay protection, nonce consumption, duplicate-request guards) | Removing replay protection enables SEP-10 replay and duplicate mints |
+| `multiSig` (multi-signature / admin handoff checks) | Inverted threshold or signer checks grant unauthorized admin actions |
+| `issuer` (issuer allowlist and role middleware) | Bypassing issuer checks allows unauthorized minting/revocation |
+
+**Survivor review process:**
+
+1. The CI job publishes the list of surviving mutants (file, line, mutation operator, and diff) as a build artifact and in the job summary.
+2. Every surviving mutant in an in-scope module is triaged by the author of the change and a security reviewer.
+3. Each survivor is resolved in one of two ways:
+   - **Killed by a new test** — add or strengthen a test that fails when the mutation is applied (preferred for any mutant that weakens a role check, replay guard, or validation rule).
+   - **Explicitly justified** — record it in the `## Mutation Testing Survivors` section below with the mutation location, the rationale for why the mutant is not meaningful (e.g., equivalent mutant, unreachable defensive branch, logging-only change), and the reviewer who approved it.
+4. A PR that introduces an unjustified survivor in an in-scope module does not merge. Justified entries are re-reviewed whenever the surrounding code changes.
+
+---
+
+## Mutation Testing Survivors
+
+Known surviving mutants that have been reviewed and explicitly justified. Every entry must include the mutation location, rationale, and reviewer. New entries are appended as part of the survivor review process (§4.8).
+
+| Location (file:line) | Mutation | Rationale | Reviewer | Date |
+|---|---|---|---|---|
+| _None recorded yet_ | — | — | — | — |
+
+<!-- Append new justified survivors below this line using the table format above. -->
+
 ---
 
 ## 5. Open Risks (Prioritized)
@@ -230,6 +267,7 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | Mutation testing covers only the allowlisted auth/validation modules; logic outside the allowlist (and equivalent mutants) can survive undetected | **Medium** | Backend / Security | Keep the §4.8 allowlist current as auth logic moves; review every surviving mutant and record justified survivors in `## Mutation Testing Survivors` |
 
 ---
 
@@ -250,6 +288,7 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] OR-14: Log redaction tests cover all request/error serializers
 - [ ] Database integrity checks enabled at startup and readiness; operator alerting wired for corruption
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
+- [ ] OR-16: Bounded mutation-testing job (§4.8) green in CI; every surviving meaningful mutation in scope is either covered by a test or justified in `## Mutation Testing Survivors`
 - [ ] All secret keys rotated from testnet values
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
 - [ ] Threat model reviewed and signed off by security reviewer
@@ -264,3 +303,4 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
+| 2026-04-28 | 1.3 | — | Added mutation-testing scope and survivor review process (§4.8), justified-survivors section, and risk OR-16 (issue #172) |

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Property-based test regression fixtures for backlog item #173. Each entry is a minimized counterexample discovered by the property test suite. Entries are retained permanently once added: never delete or edit an existing entry, only append new ones. The property test suite loads this file and replays every entry as a deterministic regression test; the helper that persists new counterexamples appends to the array below.",
+  "description": "Minimized failing property-test counterexamples. Schema: { test: string (name of the property test), seed: number (PRNG seed that reproduces the failure), input: any (minimized input that triggered the failure), expected: any (expected behavior or invariant that was violated) }.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["test", "seed", "input", "expected"],
+    "additionalProperties": false,
+    "properties": {
+      "test": {
+        "type": "string",
+        "description": "Name of the property test that failed."
+      },
+      "seed": {
+        "type": "number",
+        "description": "PRNG seed used to reproduce the failure deterministically."
+      },
+      "input": {
+        "description": "Minimized input that triggered the failure."
+      },
+      "expected": {
+        "description": "Expected behavior or invariant that was violated."
+      }
+    }
+  },
+  "default": []
+}

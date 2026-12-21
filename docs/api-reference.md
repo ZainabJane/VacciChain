@@ -527,4 +527,55 @@ Issuer authorization decisions are cached to reduce contract lookups. The cache 
 
 ---
 
+## API Schema Compatibility
+
+Request and response shapes are guarded against accidental breaking changes by a
+committed OpenAPI baseline.
+
+- **Baseline:** `backend/tests/fixtures/openapi-baseline.json` is the committed
+  contract baseline. It is the source of truth for the shapes frontend and
+  third-party consumers depend on.
+- **CI check:** CI runs `npm run check:openapi-compat`, which compares the
+  current OpenAPI schema against the baseline and fails the build on any
+  breaking difference. Run it locally before opening a pull request.
+
+### Breaking vs. non-breaking changes
+
+Non-breaking (allowed without a version bump):
+
+- Adding a new optional request field.
+- Adding a new response field.
+- Adding a new endpoint.
+- Adding a new error code or a new enum value where clients are documented to
+  tolerate unknown values.
+
+Breaking (requires the procedure below):
+
+- Removing or renaming a request or response field.
+- Changing a field's type, format, or nullability.
+- Making an optional request field required, or removing a documented default.
+- Removing an endpoint, HTTP method, or status code.
+- Changing the meaning of an existing error code or `status` enum value.
+
+### Procedure for intentional breaking changes
+
+1. Bump the API version in `src/middleware/apiVersion.js`.
+2. Add a migration section to this document describing the change and the
+   actions clients must take.
+3. Regenerate the baseline with `npm run docs:update-baseline` and commit the
+   updated `backend/tests/fixtures/openapi-baseline.json` alongside the change.
+
+### Example migration note
+
+> **v2 migration — `GET /verify/:wallet`**
+>
+> `verified` is now accompanied by a required `status` field
+> (`valid`, `revoked`, `absent`, `unavailable`). Clients that branched on
+> `verified` alone must branch on `status` instead; `verified: false` no longer
+> distinguishes a revoked record from an unavailable lookup. No request changes
+> are required. Clients pinned to v1 continue to receive the previous shape
+> until the v1 sunset date.
+
+---
+
 For full endpoint listings, examples, and error codes, see the `backend/src/routes` implementations and expand this document as needed.
