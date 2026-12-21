@@ -31,6 +31,8 @@ const errorHandler = require('./middleware/errorHandler');
 const { onboardingLimiter, batchVerifyLimiter } = require('./middleware/rateLimit');
 const idempotency = require('./middleware/idempotency');
 const auditLog = require('./middleware/auditLog');
+const telemetryContext = require('./middleware/telemetryContext');
+const { redactTelemetry } = require('./telemetry/redaction');
 
 const app = express();
 // Trust only the configured number of proxy hops so client identity (and thus
@@ -135,8 +137,12 @@ app.use(cors({
 app.use(securityHeaders);
 app.use(express.json({ limit: config.BODY_LIMIT }));
 // Request ID must be assigned before audit logging so every audit entry
-// can be correlated with the originating request.
+// can be correlated with the originating request. It also establishes the
+// AsyncLocalStorage context that security events and telemetry rely on.
 app.use(requestId);
+// Attach sanitized/pseudonymized request metadata (no raw wallet addresses,
+// tokens, or vaccination fields) for downstream telemetry and security events.
+app.use(telemetryContext);
 // Sanitize all string inputs at the API boundary (strips HTML tags, control chars, null bytes)
 app.use(sanitizeInputs);
 // Tamper-evident audit logging for issuer actions (mint, revoke, consent,
@@ -147,14 +153,16 @@ app.use((req, res, next) => {
   const start = Date.now();
   res.on('finish', () => {
     // logger redacts sensitive headers/fields before emitting the record.
-    logger.info('request', {
+    // Telemetry redaction additionally strips wallet addresses, tokens and
+    // vaccination fields from the emitted payload.
+    logger.info('request', redactTelemetry({
       requestId: req.requestId,
       method: req.method,
       route: req.path,
       statusCode: res.statusCode,
       durationMs: Date.now() - start,
       headers: req.headers,
-    });
+    }));
   });
   next();
 });

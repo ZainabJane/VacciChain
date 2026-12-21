@@ -2,6 +2,8 @@
 
 > **Status:** Draft — must be reviewed by a qualified legal/compliance advisor before mainnet launch.
 > **Last updated:** 2026-04-28
+>
+> **Related documents:** [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215). This policy summarises the assessment's findings; where the two differ, the assessment is authoritative for on-chain linkability, retention, consent, and erasure analysis.
 
 ---
 
@@ -27,7 +29,7 @@ VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchai
 
 **Public-chain data is not private.** Everything written to the Stellar/Soroban ledger — including the pseudonymous patient address, `vaccine_name`, `date_administered`, issuer key, and all contract events — is publicly readable by anyone, forever. Pseudonymity is not anonymity: a public key can be correlated with other on-chain activity and, once linked to a person, all associated records become linkable. Patients and issuers must treat on-chain records as public disclosures and must not rely on the chain to keep any data confidential.
 
-**Data subject requests:** Deletion of on-chain records is technically impossible. Issuers may *revoke* a vaccination record (setting its status to revoked), which removes its clinical validity while the pseudonymous record remains on-chain. Patients should be informed of this limitation at enrolment.
+**Data subject requests:** Deletion of on-chain records is technically impossible. Issuers may *revoke* a vaccination record (setting its status to revoked), which removes its clinical validity while the pseudonymous record remains on-chain. Patients should be informed of this limitation at enrolment. The full analysis of erasure limits — including why revocation is not erasure, what remains linkable after revocation, and the mitigations that apply — is set out in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).
 
 #### 2.1.1 On-Chain Field Policy (Privacy-Safe Schema)
 
@@ -78,7 +80,7 @@ Even with the minimized schema, on-chain data is public and permanent. The follo
 | **Issuer linkage** | The `issuer` field reveals which provider administered the vaccine, which in small populations may narrow identity. | Accepted; issuers are public entities and this is required for verification. |
 | **Revocation events** | A `revoke` event publicly signals a change in a record's validity, which may imply a health or data-integrity event. | Revocation reason is never recorded on-chain. |
 
-These risks cannot be fully eliminated on a public immutable ledger. They are disclosed to patients at enrolment, and the minimized schema above is the primary control.
+These risks cannot be fully eliminated on a public immutable ledger. They are disclosed to patients at enrolment, and the minimized schema above is the primary control. The full risk evaluation — linkability, retention, consent, erasure limits, and mitigations — is maintained in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215); this section is a summary of it.
 
 #### 2.1.3 Privacy Review Sign-Off
 
@@ -93,6 +95,8 @@ The minimized on-chain schema in 2.1.1 and the residual risk assessment in 2.1.2
 
 > **Reviewer:** Privacy review (backlog #76) · **Date:** 2026-04-28
 > Any addition of a new on-chain field, event payload, or free-text value requires re-review and sign-off before deployment.
+
+**Stakeholder approval of the public-chain model (backlog #215):** The privacy impact assessment for immutable records evaluates whether linking wallet addresses to vaccination data on a public ledger is acceptable. Product and legal stakeholders must record their approval (or rejection) of the current public-chain model in that assessment before mainnet. Until that approval is recorded, the public-chain model is **not** approved for production use, and this policy remains a draft.
 
 ---
 
@@ -162,7 +166,7 @@ Each patient address has a consent state that the contract tracks. The table bel
 | **Revoked** | Patient calls the revoke/withdraw-consent entry point | Further issuance **rejected**; existing records are not deleted | Existing records remain publicly verifiable (on-chain data is immutable) |
 | **Changed** | Consent is re-granted after revocation, or allowlist metadata (e.g. scope/issuer restrictions) is updated | Issuance permitted again under the new terms; previously issued records are unaffected | Previously issued records remain verifiable; new records reflect the new terms |
 
-**Important:** Revoking consent stops *future* issuance only. It does **not** erase or hide records already written to the public chain. Patients must be told this before granting consent.
+**Important:** Revoking consent stops *future* issuance only. It does **not** erase or hide records already written to the public chain. Patients must be told this before granting consent. Consent must be specific to the public, immutable disclosure described in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215); consent that does not disclose permanence and linkability is not sufficient for on-chain issuance.
 
 #### 2.5.2 API behaviour
 
@@ -214,7 +218,7 @@ The following table summarises every off-chain data class, its retention period,
 | Compliance audit trail | Separate compliance log (outside main audit log) | 6 years (HIPAA-aligned) | **Never** deleted by automated jobs; manual, approved deletion only. |
 | Recovery records | Backups / restore snapshots | 90 days rolling | **Never** deleted by automated retention jobs; expired only via the approved backup-rotation process. |
 
-**Approval:** This retention schedule must be reviewed and approved by the legal/compliance advisor (see section 7) before mainnet. Any change to a retention period requires re-approval.
+**Approval:** This retention schedule must be reviewed and approved by the legal/compliance advisor (see section 7) before mainnet. Any change to a retention period requires re-approval. On-chain retention is permanent and is outside the scope of this schedule; the mitigations that compensate for it are defined in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).
 
 ### 3.1 Automated Retention Jobs
 
@@ -251,7 +255,7 @@ For data subject deletion requests (GDPR Article 17 "right to erasure"):
    ```bash
    node backend/scripts/purge_indexer.mjs --wallet <STELLAR_PUBLIC_KEY>
    ```
-3. **On-chain records** — cannot be deleted. Inform the data subject that pseudonymous on-chain records are permanent. Offer revocation as an alternative.
+3. **On-chain records** — cannot be deleted. Inform the data subject that pseudonymous on-chain records are permanent and remain linkable to their wallet address. Offer revocation as an alternative, and explain that revocation removes clinical validity but not the record itself (see the erasure-limits analysis in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md), backlog #215).
 4. **Issuer consent records** — handled by the issuing healthcare provider under their own data controller obligations.
 
 All purge operations must be logged in a separate compliance audit trail (outside the main audit log).
@@ -287,13 +291,15 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 | Audit logging | Legitimate interests — security and fraud prevention (Art. 6(1)(f)) |
 | On-chain verification | Public interest / official authority (Art. 6(1)(e)) |
 
-**Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain must be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure. Consent obtained without this disclosure is not sufficient for on-chain issuance.
+**Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain must be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure, including the linkability of the patient's wallet address to their vaccination records. Consent obtained without this disclosure is not sufficient for on-chain issuance. The consent and mitigation requirements are detailed in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).
 
 ---
 
 ## 8. Compliance Review Requirement
 
 > ⚠️ **This policy must be reviewed and approved by a qualified legal/compliance advisor before mainnet deployment.** The review should cover GDPR (EU), HIPAA (US), and any jurisdiction-specific health data regulations applicable to the deployment region.
+>
+> The review must also confirm that product and legal stakeholders have approved the current public-chain model in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215). If that approval is withheld or qualified, on-chain issuance must not be enabled until the assessment is updated and re-approved.
 
 ---
 

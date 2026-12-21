@@ -3,6 +3,12 @@
 ## Status
 Accepted
 
+> **Privacy note:** This decision is subject to the privacy impact assessment in
+> `docs/privacy/pia-immutable-records.md`, which evaluates the risks of linking wallet
+> addresses to vaccination data on a public ledger. Stakeholder approval of the
+> public-chain model is tracked there; the mitigations listed below are required
+> conditions of this ADR.
+
 ## Context
 VacciChain needs to issue vaccination records that are:
 - Non-transferable to prevent fraud and black markets
@@ -49,6 +55,37 @@ Because approvals cannot be created and no clawback/burn/transfer path exists, t
 - **No recovery mechanism**: Cannot transfer records to a new wallet address
 - **Inflexibility**: Cannot accommodate legitimate transfer scenarios (e.g., legal guardianship changes)
 - **User experience**: Users must understand they cannot transfer records like regular NFTs
+- **Linkability**: A wallet address is a stable pseudonymous identifier. Because records are
+  immutable and permanently bound to that address, every vaccination event for a patient is
+  correlatable on-chain, and any off-chain disclosure that maps an address to a person
+  deanonymizes the patient's full vaccination history
+- **Erasure limits**: Soulbound records cannot be burned or reassigned, so a patient's right to
+  erasure or rectification cannot be satisfied on-chain; only revocation (a status flag) is
+  available, and the original record remains readable in ledger history
+- **Consent**: On-chain data is public and effectively irreversible, so consent must be
+  obtained before issuance and must describe the permanence of the record
+
+### Privacy trade-offs and required mitigations
+The privacy impact assessment (`docs/privacy/pia-immutable-records.md`) documents the
+linkability, retention, consent, and erasure-limit risks above. The following mitigations are
+required for the public-chain model to remain acceptable:
+
+- **Data minimization**: Only a commitment/hash of the vaccination record and the minimum
+  status fields needed for verification are written on-chain; clinical details stay off-chain.
+- **No direct identifiers**: Names, dates of birth, and document numbers are never written
+  on-chain; verification resolves the patient by wallet address only.
+- **Explicit, informed consent**: Patients are informed before issuance that the record is
+  public, permanent, and non-transferable, and consent is recorded off-chain.
+- **Erasure handling**: Because on-chain erasure is impossible, revocation is the documented
+  remedy; the PIA records the legal basis and the residual risk accepted for this limitation.
+- **Linkability controls**: Wallet addresses are not reused across unrelated contexts where
+  avoidable, and third-party verifiers receive only the specific verification result they need
+  rather than bulk record access.
+- **Retention**: Off-chain personal data is retained only as long as required and is deleted
+  independently of the immutable on-chain commitment.
+
+Product and legal stakeholders must approve whether the current public-chain model is
+acceptable given these residual risks; approval and any conditions are recorded in the PIA.
 
 ## Alternatives Considered
 
@@ -94,3 +131,5 @@ pub fn transfer(env: Env, _from: Address, _to: Address, _token_id: u64) -> Resul
 - [Soulbound Tokens Concept - Vitalik Buterin](https://vitalik.ca/general/2022/01/26/soulbound.html)
 - [ERC-721 Non-Fungible Token Standard](https://eips.ethereum.org/EIPS/eip-721)
 - [Soroban Contract Documentation](https://soroban.stellar.org/docs/smart-contracts/overview)
+- Privacy impact assessment for immutable records: `docs/privacy/pia-immutable-records.md`
+- Soulbound threat model: `docs/security/soulbound-threat-model.md`

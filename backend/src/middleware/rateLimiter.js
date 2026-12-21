@@ -1,4 +1,6 @@
 const rateLimit = require('express-rate-limit');
+const crypto = require('crypto');
+const { emitSecurityEvent } = require('../services/securityEvents');
 
 /**
  * Trusted client identity resolver.
@@ -27,18 +29,49 @@ const sharedStore = process.env.RATE_LIMIT_STORE === 'redis'
   ? require('../config/rateLimitStore')
   : undefined;
 
+/**
+ * Pseudonymise a client identity so security events never carry raw wallet
+ * addresses, API keys, user ids or IP addresses. The hash is stable for a
+ * given identity within a deployment (keyed by a server-side secret when
+ * available) so repeated throttling by the same client can be correlated.
+ */
+const pseudonymizeIdentity = (identity) => {
+  const secret = process.env.SECURITY_EVENT_HASH_SECRET || '';
+  return crypto
+    .createHmac('sha256', secret)
+    .update(String(identity ?? 'unknown'))
+    .digest('hex')
+    .slice(0, 32);
+};
+
 const make = (maxEnvVar, defaultMax, keyGen = resolveClientIdentity) => {
   const windowMs = parseInt(process.env.RATE_LIMIT_WINDOW_MS ?? 60 * 1000, 10);
+  const max = parseInt(process.env[maxEnvVar] ?? defaultMax, 10);
   return rateLimit({
     windowMs,
-    max: parseInt(process.env[maxEnvVar] ?? defaultMax, 10),
+    max,
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: keyGen,
     store: sharedStore,
-    handler: (_req, res, _next, options) => {
+    handler: (req, res, _next, options) => {
       const retryAfter = Math.ceil(options.windowMs / 1000);
       res.set('Retry-After', String(retryAfter));
+      try {
+        emitSecurityEvent({
+          type: 'rate_limit.exceeded',
+          severity: 'medium',
+          requestId: req.id ?? req.requestId ?? null,
+          route: req.route?.path ?? req.path ?? null,
+          method: req.method ?? null,
+          limiter: maxEnvVar,
+          limit: max,
+          windowMs: options.windowMs,
+          clientPseudonym: pseudonymizeIdentity(keyGen(req)),
+        });
+      } catch (_err) {
+        // Security logging must never break the rate-limit response path.
+      }
       res.status(429).json({
         error: 'Too many requests',
         retryAfter,

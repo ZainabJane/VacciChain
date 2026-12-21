@@ -12,6 +12,7 @@
 const { audit } = require('./auditLog');
 const logger = require('../logger');
 const { getTrustedClientIp } = require('../utils/clientIdentity');
+const { emitSecurityEvent, pseudonymize } = require('../utils/securityEvents');
 
 const MAX_ATTEMPTS     = parseInt(process.env.BRUTE_FORCE_MAX_ATTEMPTS   || '5',      10);
 const WINDOW_MS        = parseInt(process.env.BRUTE_FORCE_WINDOW_MS      || '600000', 10); // 10 min
@@ -47,14 +48,41 @@ function recordFailure(key, meta = {}) {
   const entry = _getEntry(key);
   entry.count += 1;
 
+  // Pseudonymized identifiers only — never log raw IPs, wallets, credentials or tokens.
+  const subject = {
+    ipHash: meta.ip ? pseudonymize(meta.ip) : undefined,
+    walletHash: meta.wallet ? pseudonymize(meta.wallet) : undefined,
+    keyHash: pseudonymize(key),
+  };
+
+  // Emit a fixed-schema auth-failure event for every failed attempt so that
+  // repeated failures can be alerted on before a block is reached.
+  emitSecurityEvent('auth.failure', {
+    ...subject,
+    reason: 'invalid_credentials',
+    attempts: entry.count,
+    threshold: MAX_ATTEMPTS,
+    windowMs: WINDOW_MS,
+    requestId: meta.requestId,
+  });
+
   if (entry.count >= MAX_ATTEMPTS) {
     entry.blockedUntil = Date.now() + BLOCK_DURATION_MS;
-    logger.warn('brute-force block', { key, attempts: entry.count, ...meta });
+    logger.warn('brute-force block', { key: subject.keyHash, attempts: entry.count });
     audit({
       actor: meta.wallet || key,
       action: 'auth.brute_force_block',
       result: 'blocked',
       meta: { ip: meta.ip, wallet: meta.wallet, attempts: entry.count },
+    });
+    emitSecurityEvent('auth.brute_force_block', {
+      ...subject,
+      reason: 'threshold_exceeded',
+      attempts: entry.count,
+      threshold: MAX_ATTEMPTS,
+      windowMs: WINDOW_MS,
+      blockDurationMs: BLOCK_DURATION_MS,
+      requestId: meta.requestId,
     });
   }
 }
@@ -89,6 +117,14 @@ function bruteForceGuard(req, res, next) {
   if (ipBlocked || walletBlocked) {
     const entry = store.get(ipBlocked ? ipKey : walletKey);
     const retryAfter = Math.max(1, Math.ceil((entry.blockedUntil - Date.now()) / 1000));
+    emitSecurityEvent('auth.brute_force_blocked_request', {
+      ipHash: ip ? pseudonymize(ip) : undefined,
+      walletHash: wallet ? pseudonymize(wallet) : undefined,
+      reason: ipBlocked ? 'ip_blocked' : 'wallet_blocked',
+      retryAfter,
+      threshold: MAX_ATTEMPTS,
+      requestId: req.requestId || req.id,
+    });
     res.set('Retry-After', String(retryAfter));
     return res.status(429).json({
       error: 'Too many failed attempts. Try again later or contact support.',

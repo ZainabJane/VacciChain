@@ -55,6 +55,14 @@ function normalizeHeaderValue(value) {
 
 const SAFE_REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+function getRequestId() {
+  const store = asyncLocalStorage.getStore();
+  if (store && typeof store.requestId === 'string') {
+    return store.requestId;
+  }
+  return null;
+}
+
 module.exports = function requestId(req, res, next) {
   const incoming = sanitizeRequestId(req.headers['x-request-id']);
   const id = incoming || randomUUID();
@@ -73,8 +81,14 @@ module.exports = function requestId(req, res, next) {
     }
   }
 
-  next();
+  // Keep the correlation ID available for the lifetime of the request so
+  // security events emitted from middleware or background helpers can attach it.
+  asyncLocalStorage.run({ requestId: id }, () => {
+    next();
+  });
 };
 
 module.exports.sanitizeRequestId = sanitizeRequestId;
 module.exports.MAX_REQUEST_ID_LENGTH = MAX_REQUEST_ID_LENGTH;
+module.exports.getRequestId = getRequestId;
+module.exports.asyncLocalStorage = asyncLocalStorage;

@@ -6,6 +6,7 @@ Thank you for your interest in contributing. This guide covers everything you ne
 
 - [Code of Conduct](#code-of-conduct)
 - [Reporting Bugs](#reporting-bugs)
+- [Reporting Security Vulnerabilities](#reporting-security-vulnerabilities)
 - [Requesting Features](#requesting-features)
 - [Getting Started](#getting-started)
   - [Prerequisites](#prerequisites)
@@ -45,6 +46,32 @@ Use the **Bug Report** issue template on GitHub:
 4. Attach relevant logs or screenshots
 
 Before opening a new bug report, search existing issues to avoid duplicates. If you find an open issue that matches, add a comment with any additional context rather than opening a new one.
+
+> **Do not report security vulnerabilities as public issues.** See [Reporting Security Vulnerabilities](#reporting-security-vulnerabilities) below.
+
+---
+
+## Reporting Security Vulnerabilities
+
+**Do not open a public GitHub issue, pull request, or discussion for a security vulnerability.** Public disclosure before a fix is available puts users and their vaccination records at risk.
+
+Report vulnerabilities privately through the process described in [SECURITY.md](SECURITY.md):
+
+- **Security contact:** the maintainers listed in [SECURITY.md](SECURITY.md) (see the repository's security policy for the current private reporting channel).
+- **What to include:** a short description of the issue, the affected component (backend, frontend, contracts, python-service), steps to reproduce, and the potential impact. Screenshots or logs are helpful only if they contain no real data.
+- **What *not* to include:** real patient or vaccination records, personal identifiers, production credentials, Stellar secret keys, JWT secrets, or full exploit payloads beyond what is needed to demonstrate the issue. Use synthetic or redacted data in any reproduction.
+- **What to expect:** acknowledgement of your report, an initial triage assessment, a remediation timeline, and coordinated disclosure once a fix is released. Timelines and the full triage process are defined in [SECURITY.md](SECURITY.md).
+
+If you are unsure whether something is a security issue, report it privately first — we would rather triage a false positive than have a real vulnerability disclosed publicly.
+
+### Handling sensitive data in issues and PRs
+
+In all public issues, pull requests, comments, and commit messages:
+
+- Never paste real patient data, vaccination records, or personal health information — use synthetic or redacted examples.
+- Never paste credentials, API keys, Stellar secret keys, JWT secrets, or `.env` contents. If a secret was exposed, rotate it immediately and follow [docs/secret-scanning-setup.md](docs/secret-scanning-setup.md).
+- Redact logs and screenshots before attaching them; remove tokens, headers, wallet addresses, and identifiers.
+- Keep exploit details minimal in public threads — share the full details only through the private channel in [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -338,6 +365,8 @@ E2E tests run against the full Docker stack. They are also run automatically in 
 3. Run linters and formatters (see [Code Style and Linting](#code-style-and-linting)).
 4. Update documentation if your changes affect user-facing behavior, environment variables, or API contracts.
 5. Ensure no secrets or `.env` values are included in your commits.
+6. Ensure no real patient data, personal health information, or sensitive identifiers appear in the PR description, diff, tests, or screenshots — use synthetic fixtures instead.
+7. If your change relates to a security fix, coordinate with the maintainers via the private channel in [SECURITY.md](SECURITY.md) rather than describing the vulnerability in the public PR.
 
 ### Submitting
 
@@ -408,3 +437,5 @@ docker inspect node:20-alpine --format '{{index .RepoDigests 0}}'
 ## Questions?
 
 If something in this guide is unclear, open an issue with the `question` label or start a discussion in the repository. We are happy to help.
+
+For anything security-related, do **not** use public issues or discussions — follow [SECURITY.md](SECURITY.md) instead.

@@ -23,6 +23,13 @@ route:
         alertname: "Backup.*"
       receiver: critical
       continue: true
+    # Security incident alerts (auth failures, privilege changes, suspicious
+    # mint rates, repeated authorization denials) always page the security
+    # on-call, regardless of severity.
+    - match_re:
+        alertname: "Security.*"
+      receiver: security
+      continue: true
     - match:
         severity: warning
       receiver: warning
@@ -51,6 +58,21 @@ receivers:
         subject: "🚨 VacciChain CRITICAL: {{ .GroupLabels.alertname }}"
         body: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
 
+  - name: security
+    slack_configs:
+      - api_url: "${SLACK_WEBHOOK_URL}"
+        channel: "${SECURITY_SLACK_CHANNEL:-#vaccichain-security}"
+        title: "🔐 SECURITY: {{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+        send_resolved: true
+    pagerduty_configs:
+      - routing_key: "${SECURITY_PAGERDUTY_ROUTING_KEY:-${PAGERDUTY_ROUTING_KEY}}"
+        description: "{{ range .Alerts }}{{ .Annotations.summary }}\n{{ end }}"
+    email_configs:
+      - to: "${SECURITY_ALERT_EMAIL:-${ALERT_EMAIL:-ops@vaccichain.example.com}}"
+        subject: "🔐 VacciChain SECURITY: {{ .GroupLabels.alertname }}"
+        body: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+
   - name: warning
     slack_configs:
       - api_url: "${SLACK_WEBHOOK_URL}"
@@ -71,3 +93,9 @@ inhibit_rules:
       # (excluded from inhibition)
     source_match_re:
       alertname: "Backup.*"
+  # Security incident alerts are never inhibited by generic critical alerts.
+  - source_match:
+      severity: critical
+    target_match_re:
+      alertname: "Security.*"
+    equal: ["instance"]

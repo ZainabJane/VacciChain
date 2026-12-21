@@ -24,5 +24,101 @@ scrape_configs:
           expressions:
             level: level
             msg: msg
+            wallet_address: wallet_address
+            walletAddress: walletAddress
+            wallet: wallet
+            token: token
+            access_token: access_token
+            refresh_token: refresh_token
+            api_token: api_token
+            authorization: authorization
+            vaccination_id: vaccination_id
+            vaccinationId: vaccinationId
+            vaccine: vaccine
+            vaccine_type: vaccine_type
+            vaccination_date: vaccination_date
+            vaccinationDate: vaccinationDate
+            vaccination_status: vaccination_status
+            vaccinationStatus: vaccinationStatus
+      # Drop sensitive fields from the parsed JSON so they are never shipped to Loki.
+      - template:
+          source: wallet_address
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: walletAddress
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: wallet
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: token
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: access_token
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: refresh_token
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: api_token
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: authorization
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccination_id
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccinationId
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccine
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccine_type
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccination_date
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccinationDate
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccination_status
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      - template:
+          source: vaccinationStatus
+          template: '{{ if .Value }}<redacted>{{ else }}{{ .Value }}{{ end }}'
+      # Scrub sensitive values that may appear inline in the log message itself.
+      - replace:
+          source: msg
+          expression: '(?i)(wallet[_-]?address|walletAddress|wallet)\s*[:=]\s*"?[^"\s,}]+"?'
+          replace: '$1=<redacted>'
+      - replace:
+          source: msg
+          expression: '(?i)(access[_-]?token|refresh[_-]?token|api[_-]?token|token|authorization)\s*[:=]\s*"?[^"\s,}]+"?'
+          replace: '$1=<redacted>'
+      - replace:
+          source: msg
+          expression: '(?i)(vaccination[_-]?id|vaccinationId|vaccine[_-]?type|vaccine|vaccination[_-]?date|vaccinationDate|vaccination[_-]?status|vaccinationStatus)\s*[:=]\s*"?[^"\s,}]+"?'
+          replace: '$1=<redacted>'
+      # Restrict extracted labels to safe, low-cardinality values only.
       - labels:
           level:
+      - labeldrop:
+          - wallet_address
+          - walletAddress
+          - wallet
+          - token
+          - access_token
+          - refresh_token
+          - api_token
+          - authorization
+          - vaccination_id
+          - vaccinationId
+          - vaccine
+          - vaccine_type
+          - vaccination_date
+          - vaccinationDate
+          - vaccination_status
+          - vaccinationStatus

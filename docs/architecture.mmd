@@ -14,6 +14,8 @@ flowchart LR
 
     subgraph Backend
         BBE[Express API]
+        SEC[Security Event Logger]
+        RED[Telemetry Redaction Layer]
         DB[(Postgres / Audit Log)]
     end
 
@@ -29,11 +31,24 @@ flowchart LR
         SN[Stellar / Horizon]
     end
 
+    subgraph Monitoring
+        PROM[Prometheus Metrics]
+        LOKI[Loki Logs]
+        ALERT[Alerting / Thresholds]
+    end
+
     A -->|Connect / Sign| FFE
     B -->|Connect / Sign| FFE
     FFE -->|POST /auth/sep10 / /vaccination/issue| BBE
     BBE -->|invoke| SC
     BBE -->|query / store events| DB
+    BBE -->|high-risk actions: auth failures, privilege changes, mint rates, authz denials| SEC
+    SEC -->|structured security events (correlated, no credentials/clinical data)| RED
+    BBE -->|traces / metrics / error reports| RED
+    RED -->|redacted telemetry| PROM
+    RED -->|redacted logs| LOKI
+    PROM -->|threshold evaluation| ALERT
+    LOKI -->|threshold evaluation| ALERT
     SC -->|submit tx| SN
     SN -->|contract state / events| SC
     PS -->|poll / webhook| BBE
@@ -41,4 +56,8 @@ flowchart LR
     C -->|optional on-chain verification| SN
 
     classDef external fill:#f9f,stroke:#333,stroke-width:1px
+    classDef security fill:#ffd,stroke:#c60,stroke-width:1px
+    classDef monitoring fill:#dff,stroke:#069,stroke-width:1px
     class SN,SC external
+    class SEC,RED security
+    class PROM,LOKI,ALERT monitoring

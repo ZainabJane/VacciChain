@@ -1,8 +1,25 @@
 const jwt = require('jsonwebtoken');
 const jwtKeys = require('../jwtKeys');
 const { ERROR_CODES, sendError } = require('../errors');
+const securityEvents = require('../security/securityEvents');
 
 const REQUIRED_CLAIMS = ['sub', 'role', 'wallet', 'exp'];
+
+/**
+ * Emit a privacy-safe authentication failure event. Only the reason code and
+ * request correlation are recorded — never the token, header or claims.
+ */
+function emitAuthFailure(req, reason) {
+  securityEvents.emitAuthFailure(req, reason);
+}
+
+/**
+ * Emit a repeated-authorization-denial event when the caller has exceeded the
+ * configured denial threshold within the configured window.
+ */
+function emitDenial(req, resource, reason) {
+  securityEvents.recordAuthorizationDenial(req, { resource, reason });
+}
 
 /**
  * Verify a bearer token against the active keys (#47).
@@ -17,6 +34,7 @@ const REQUIRED_CLAIMS = ['sub', 'role', 'wallet', 'exp'];
 function verifyBearer(req, allowedRoles) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
+    emitAuthFailure(req, 'missing_authorization_header');
     return { status: 401, code: ERROR_CODES.UNAUTHENTICATED, message: 'Missing authorization header' };
   }
   const token = header.slice(7);
@@ -43,18 +61,22 @@ function verifyBearer(req, allowedRoles) {
     }
   }
   if (!decoded) {
+    emitAuthFailure(req, 'invalid_or_expired_token');
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid or expired token' };
   }
 
   for (const claim of REQUIRED_CLAIMS) {
     if (!decoded[claim]) {
+      emitAuthFailure(req, 'missing_claim');
       return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: `Missing or empty claim: ${claim}` };
     }
   }
   if (decoded.sub !== decoded.wallet) {
+    emitAuthFailure(req, 'subject_wallet_mismatch');
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Token subject does not match wallet claim' };
   }
   if (!allowedRoles.includes(decoded.role)) {
+    emitAuthFailure(req, 'invalid_role_claim');
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid role claim' };
   }
 
@@ -85,10 +107,12 @@ const adminAuthMiddleware = middlewareFor(['patient', 'issuer', 'admin']);
 function requireWalletAccess(param = 'wallet', privilegedRoles = ['issuer', 'admin']) {
   return async function walletAccess(req, res, next) {
     if (!req.user) {
+      emitAuthFailure(req, 'missing_authorization_header');
       return sendError(req, res, 401, ERROR_CODES.UNAUTHENTICATED, 'Missing authorization header');
     }
     if (req.params[param] === req.user.wallet) return next();
     if (!privilegedRoles.includes(req.user.role)) {
+      emitDenial(req, `wallet:${param}`, 'role_not_privileged');
       return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, "You don't have access to this wallet's records");
     }
     if (req.user.role !== 'issuer') return next();
@@ -98,6 +122,7 @@ function requireWalletAccess(param = 'wallet', privilegedRoles = ['issuer', 'adm
     try {
       const { isAuthorizedIssuer } = require('../stellar/issuerCache');
       if (await isAuthorizedIssuer(req.user.wallet)) return next();
+      emitDenial(req, `wallet:${param}`, 'issuer_authorization_revoked');
       return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, 'Issuer authorization revoked or not found on-chain');
     } catch (_) {
       return sendError(req, res, 502, ERROR_CODES.RPC_ERROR, 'Failed to verify issuer authorization');
@@ -113,11 +138,12 @@ function requireWalletAccess(param = 'wallet', privilegedRoles = ['issuer', 'adm
 function requireAdmin(req, res, next) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
+    emitAuthFailure(req, 'missing_authorization_header');
     return res.status(401).json({ error: 'Missing authorization header' });
   }
 
   const token = header.slice(7);
-  const keys = getVerificationKeys();
+  const keys = typeof jwtKeys.getVerificationKeys === 'function' ? jwtKeys.getVerificationKeys() : [];
   let decoded = null;
 
   let preferredKid = null;
@@ -138,17 +164,20 @@ function requireAdmin(req, res, next) {
   }
 
   if (!decoded) {
+    emitAuthFailure(req, 'invalid_or_expired_token');
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
 
   const requiredClaims = ['sub', 'role', 'wallet', 'exp'];
   for (const claim of requiredClaims) {
     if (!decoded[claim]) {
+      emitAuthFailure(req, 'missing_claim');
       return res.status(401).json({ error: `Missing or empty claim: ${claim}` });
     }
   }
 
   if (decoded.role !== 'admin') {
+    emitDenial(req, 'admin', 'admin_role_required');
     return res.status(403).json({ error: 'Admin role required' });
   }
 
@@ -162,4 +191,5 @@ function requireAdmin(req, res, next) {
 module.exports = authMiddleware;
 module.exports.adminAuthMiddleware = adminAuthMiddleware;
 module.exports.requireWalletAccess = requireWalletAccess;
+module.exports.requireAdmin = requireAdmin;
 module.exports.verifyBearer = verifyBearer;

@@ -399,3 +399,162 @@ groups:
             Backup job={{ $labels.job }} (env={{ $labels.env }}) produced an
             archive that failed integrity validation (backup_integrity_ok == 0).
             The backup may be incomplete, unreadable, or improperly encrypted.
+
+  # ---------------------------------------------------------------------------
+  # Security incident alerts (Backlog #212)
+  #
+  # These rules consume the privacy-safe security event counters emitted by the
+  # backend (vaccichain_security_events_total, labelled by event_type, outcome,
+  # severity and env). Event payloads never carry credentials or clinical data;
+  # only aggregate counters and low-cardinality labels are exposed here.
+  #
+  # Thresholds mirror the configurable values in the backend security config
+  # (SECURITY_ALERT_* env vars / config/security.*). Tune them there and keep
+  # this file in sync:
+  #
+  #   SECURITY_ALERT_AUTH_FAILURE_THRESHOLD        default 20   (per 5m, per env)
+  #   SECURITY_ALERT_AUTH_FAILURE_RATIO_THRESHOLD  default 0.5  (failures / attempts)
+  #   SECURITY_ALERT_AUTHZ_DENIAL_THRESHOLD        default 25   (per 5m, per env)
+  #   SECURITY_ALERT_MINT_RATE_THRESHOLD           default 100  (mints per 5m, per env)
+  #   SECURITY_ALERT_MINT_RATE_BASELINE_MULTIPLIER default 5    (x 1h baseline)
+  #
+  # Thresholds are intentionally tolerant of noisy but legitimate usage: the
+  # failure-ratio rule requires both a minimum volume and a sustained window so
+  # a handful of mistyped passwords or a busy legitimate client never pages.
+  # ---------------------------------------------------------------------------
+
+  - name: vaccichain_security
+    rules:
+      # Elevated authentication failures (absolute volume).
+      - alert: SecurityAuthFailureSpike
+        expr: >
+          sum by (env) (
+            increase(vaccichain_security_events_total{event_type="auth_failure"}[5m])
+          ) > 20
+        for: 5m
+        labels:
+          severity: warning
+          owner: security-oncall
+          category: authentication
+        annotations:
+          summary: "Elevated authentication failures (env={{ $labels.env }})"
+          description: >
+            {{ $value | humanize }} authentication failures were recorded in
+            env={{ $labels.env }} over the last 5 minutes, exceeding the
+            configured threshold (SECURITY_ALERT_AUTH_FAILURE_THRESHOLD=20).
+            Investigate for credential stuffing or brute-force activity.
+          runbook_url: "monitoring/runbooks/security-auth-failures.md"
+
+      # Elevated authentication failure ratio (requires volume + ratio so that
+      # low-traffic noise and legitimate retries do not trigger).
+      - alert: SecurityAuthFailureRatioHigh
+        expr: >
+          (
+            sum by (env) (increase(vaccichain_security_events_total{event_type="auth_failure"}[5m]))
+            /
+            clamp_min(
+              sum by (env) (increase(vaccichain_security_events_total{event_type="auth_attempt"}[5m])),
+              1
+            )
+          ) > 0.5
+          and
+          sum by (env) (increase(vaccichain_security_events_total{event_type="auth_failure"}[5m])) > 20
+        for: 10m
+        labels:
+          severity: critical
+          owner: security-oncall
+          category: authentication
+        annotations:
+          summary: "Authentication failure ratio high (env={{ $labels.env }})"
+          description: >
+            More than 50% of authentication attempts in env={{ $labels.env }}
+            failed over the last 5 minutes (ratio {{ $value | humanizePercentage }}),
+            with sufficient volume to rule out normal user error. Possible
+            credential stuffing attack.
+          runbook_url: "monitoring/runbooks/security-auth-failures.md"
+
+      # Repeated authorization denials (possible privilege probing / IDOR).
+      - alert: SecurityAuthorizationDenialsRepeated
+        expr: >
+          sum by (env) (
+            increase(vaccichain_security_events_total{event_type="authz_denied"}[5m])
+          ) > 25
+        for: 5m
+        labels:
+          severity: warning
+          owner: security-oncall
+          category: authorization
+        annotations:
+          summary: "Repeated authorization denials (env={{ $labels.env }})"
+          description: >
+            {{ $value | humanize }} authorization denials were recorded in
+            env={{ $labels.env }} over the last 5 minutes, exceeding the
+            configured threshold (SECURITY_ALERT_AUTHZ_DENIAL_THRESHOLD=25).
+            Investigate for privilege probing or misconfigured clients.
+          runbook_url: "monitoring/runbooks/security-authz-denials.md"
+
+      # Privilege changes: any sustained burst of role/permission changes is
+      # worth a look, since legitimate admin activity is normally low volume.
+      - alert: SecurityPrivilegeChangesBurst
+        expr: >
+          sum by (env) (
+            increase(vaccichain_security_events_total{event_type="privilege_change"}[15m])
+          ) > 10
+        for: 5m
+        labels:
+          severity: warning
+          owner: security-oncall
+          category: privilege
+        annotations:
+          summary: "Burst of privilege changes (env={{ $labels.env }})"
+          description: >
+            {{ $value | humanize }} privilege changes were recorded in
+            env={{ $labels.env }} over the last 15 minutes. Confirm these
+            changes were expected administrative activity.
+          runbook_url: "monitoring/runbooks/security-privilege-changes.md"
+
+      # Suspicious mint rate: absolute volume above the configured threshold.
+      - alert: SecurityMintRateAnomaly
+        expr: >
+          sum by (env) (
+            increase(vaccichain_security_events_total{event_type="mint"}[5m])
+          ) > 100
+        for: 5m
+        labels:
+          severity: warning
+          owner: security-oncall
+          category: minting
+        annotations:
+          summary: "Suspicious mint rate (env={{ $labels.env }})"
+          description: >
+            {{ $value | humanize }} mint operations were recorded in
+            env={{ $labels.env }} over the last 5 minutes, exceeding the
+            configured threshold (SECURITY_ALERT_MINT_RATE_THRESHOLD=100).
+            Verify the minting service is behaving as expected.
+          runbook_url: "monitoring/runbooks/security-mint-rate.md"
+
+      # Suspicious mint rate: relative spike against the 1h baseline.
+      - alert: SecurityMintRateSpike
+        expr: >
+          (
+            sum by (env) (increase(vaccichain_security_events_total{event_type="mint"}[5m]))
+            /
+            clamp_min(
+              sum by (env) (increase(vaccichain_security_events_total{event_type="mint"}[1h])) / 12,
+              1
+            )
+          ) > 5
+          and
+          sum by (env) (increase(vaccichain_security_events_total{event_type="mint"}[5m])) > 20
+        for: 5m
+        labels:
+          severity: critical
+          owner: security-oncall
+          category: minting
+        annotations:
+          summary: "Mint rate spike vs baseline (env={{ $labels.env }})"
+          description: >
+            The mint rate in env={{ $labels.env }} is more than 5x its 1-hour
+            baseline (SECURITY_ALERT_MINT_RATE_BASELINE_MULTIPLIER=5). This may
+            indicate a compromised minting key or runaway automation.
+          runbook_url: "monitoring/runbooks/security-mint-rate.md"

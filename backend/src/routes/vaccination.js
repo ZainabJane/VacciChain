@@ -15,6 +15,7 @@ const { toApiRecords } = require('../schemas/vaccinationRecord');
 const { issueSchema, revokeSchema, vaccinationListQuerySchema } = require('./schemas/vaccination.schemas');
 const { createRateLimiter } = require('../middleware/rateLimit');
 const idempotency = require('../middleware/idempotency');
+const securityEvents = require('../security/securityEvents');
 
 const MAX_PAGE_SIZE = Number(process.env.VACCINATION_MAX_PAGE_SIZE) || 100;
 const DEFAULT_PAGE_SIZE = Math.min(Number(process.env.VACCINATION_DEFAULT_PAGE_SIZE) || 20, MAX_PAGE_SIZE);
@@ -177,6 +178,13 @@ router.post(
       result: 'failure',
       meta: { error: 'patient_not_allowlisted' },
     });
+    securityEvents.recordAuthorizationDenial({
+      action: 'vaccination.issue',
+      reason: 'patient_not_allowlisted',
+      actor: req.user.publicKey,
+      subject: patient_address,
+      requestId: req.requestId,
+    });
     return res.status(403).json({
       error: 'Patient is not allowlisted for issuance.',
       code: ERROR_CODES.PATIENT_NOT_ALLOWLISTED,
@@ -193,6 +201,13 @@ router.post(
       target: patient_address,
       result: 'failure',
       meta: { error: 'consent_required' },
+    });
+    securityEvents.recordAuthorizationDenial({
+      action: 'vaccination.issue',
+      reason: 'consent_required',
+      actor: req.user.publicKey,
+      subject: patient_address,
+      requestId: req.requestId,
     });
     return res.status(403).json({
       error: 'Patient has not provided consent. They must consent before a record can be issued.',
@@ -228,6 +243,13 @@ router.post(
       meta: { token_id: result.tokenId, vaccine_name: normalizedVaccineName, date_administered: normalizedDate, dose_number, dose_series },
     });
 
+    securityEvents.recordMint({
+      action: 'vaccination.issue',
+      actor: req.user.publicKey,
+      subject: patient_address,
+      requestId: req.requestId,
+    });
+
     res.json({
       success: true,
       tokenId: result.tokenId,
@@ -246,6 +268,15 @@ router.post(
       result: 'failure',
       meta: { error: errorMessage, requestId: req.requestId },
     });
+    if (err && (err.name === 'Unauthorized' || err.name === 'NotIssuer')) {
+      securityEvents.recordAuthorizationDenial({
+        action: 'vaccination.issue',
+        reason: 'issuer_not_authorized',
+        actor: req.user.publicKey,
+        subject: patient_address,
+        requestId: req.requestId,
+      });
+    }
     const { status, body } = toStableErrorResponse(err);
     res.status(status).json(body);
   }

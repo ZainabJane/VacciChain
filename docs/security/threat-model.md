@@ -1,9 +1,14 @@
 # VacciChain Threat Model
 
-**Version:** 1.0  
+**Version:** 1.3  
 **Date:** 2026-04-28  
 **Status:** Active — must be reviewed and updated before mainnet launch  
 **Scope:** Soroban smart contract, Node.js backend API, React frontend, Python analytics service
+
+**Related documents:**
+- Vulnerability disclosure and response process: [`SECURITY.md`](../../SECURITY.md) and [`docs/security/vulnerability-disclosure.md`](vulnerability-disclosure.md) (issue #213)
+- Privacy impact assessment for immutable records: [`docs/security/privacy-impact-assessment.md`](privacy-impact-assessment.md) (issue #215)
+- Telemetry redaction controls: §4.8 below (issue #216)
 
 ---
 
@@ -110,7 +115,7 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 | B-T1 | Tampering | Attacker injects malicious wallet address into `/vaccination/issue` body | `wallet.js` middleware validates Stellar public key format (starts with `G`, 56 chars); Soroban contract re-validates | Low |
 | B-T2 | Tampering | Attacker tampers with audit log to hide actions | Audit log is append-only NDJSON; no delete endpoint exists | Medium — filesystem access enables tampering; use write-once storage in production |
 | B-R1 | Repudiation | Issuer denies calling `/vaccination/issue` | `auditLog.js` middleware records every mutating request with wallet, role, endpoint, timestamp, and response status | Low |
-| B-I1 | Information Disclosure | Secret keys leaked via error responses or logs | `config.js` validates env vars at startup; logger uses structured JSON (no raw error stack to client); request/error log serializers redact sensitive headers (`Authorization`, `X-API-Key`, cookies) and payload fields (`secret`, `secretKey`, `signedTx`, `jwt`, `apiKey`), and health endpoints omit internal detail (issue #58) | Low — redaction covered by automated tests asserting representative secrets never appear in emitted log records |
+| B-I1 | Information Disclosure | Secret keys leaked via error responses or logs | `config.js` validates env vars at startup; logger uses structured JSON (no raw error stack to client); request/error log serializers redact sensitive headers (`Authorization`, `X-API-Key`, cookies) and payload fields (`secret`, `secretKey`, `signedTx`, `jwt`, `apiKey`), and health endpoints omit internal detail (issue #58). The same redaction policy is applied to metrics labels, trace attributes, and crash reports (§4.8, issue #216) | Low — redaction covered by automated tests asserting representative secrets never appear in emitted log records or telemetry payloads |
 | B-I2 | Information Disclosure | CORS misconfiguration exposes API to arbitrary origins | CORS configured in `app.js`; verify allowed origins are restricted in production | Medium — confirm production CORS allowlist |
 | B-D1 | Denial of Service | Flood `/auth/sep10` to exhaust Horizon account sequence numbers | Rate limiters on auth, public verification, onboarding, and batch verification use a trusted client identity resolver: `req.ip` is only trusted when the request comes from a configured trusted proxy (`TRUSTED_PROXIES` / Express `trust proxy`), otherwise the socket address is used. Responses include documented `Retry-After` and `RateLimit-*` headers (issue #55) | Low — spoofed `X-Forwarded-For` from untrusted peers is ignored; covered by tests |
 | B-D2 | Denial of Service | Oversized request body crashes the parser | `body-limit` middleware enforced (tested in `body-limit.test.js`) | Low |
@@ -209,6 +214,21 @@ Every public argument and stored collection has a documented maximum, enforced *
 
 Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-limit inputs fail with a validation error **without mutating storage or emitting events**.
 
+### 4.8 Telemetry Redaction Controls (issue #216)
+
+Sensitive-data controls apply to **all** telemetry, not only application logs. The policy is deny-by-allowlist: telemetry emitters must explicitly select the fields they record, and any field not on the allowlist is dropped or replaced with a stable pseudonym before the payload leaves the process.
+
+| Telemetry channel | Sensitive data of concern | Control | Verification |
+|---|---|---|---|
+| Application logs (structured JSON) | Wallet addresses, tokens, vaccination fields, secrets | Request/error serializers redact sensitive headers (`Authorization`, `X-API-Key`, cookies) and payload fields (`secret`, `secretKey`, `signedTx`, `jwt`, `apiKey`); wallet addresses are truncated to a non-reversible prefix or hashed; vaccination fields (`vaccine_name`, `date_administered`, `record_id`) are never logged in full | Automated tests assert representative secrets, wallet addresses, and vaccination fields never appear in emitted log records |
+| Metrics labels | Wallet addresses, tokens, vaccination fields | Labels are restricted to a fixed allowlist of low-cardinality dimensions (route template, status class, role, error code). Wallet addresses, tokens, and vaccination fields are never used as label values; if correlation is required, a keyed hash (HMAC with a server-side key) is used instead | Automated tests inspect representative metric payloads for sensitive values and for unbounded label cardinality |
+| Distributed traces | Wallet addresses, tokens, vaccination fields in span attributes and events | Span attributes are allowlisted; HTTP headers and request/response bodies are not captured; wallet addresses are pseudonymized with the same keyed hash used for metrics; vaccination fields are excluded from span names, attributes, and events | Automated tests inspect representative span payloads for sensitive values |
+| Crash reports / error reporting | Secrets, wallet addresses, vaccination fields in stack traces, breadcrumbs, and request context | Crash reporters are configured with a `beforeSend` scrubber that strips request bodies, headers, cookies, and known sensitive fields; breadcrumbs are filtered through the same redaction rules as logs; local variables and source context are not attached | Automated tests feed representative crash payloads through the scrubber and assert sensitive values are absent |
+
+**Pseudonymization key management:** the keyed hash used for wallet correlation in metrics and traces is derived from a dedicated secret (`TELEMETRY_HASH_KEY`) held in the secrets manager, rotated on the same schedule as other secrets, and never emitted to telemetry. Rotating the key breaks correlation across the rotation boundary, which is an accepted trade-off.
+
+**Residual risk:** redaction is deny-by-allowlist on known fields, so a new endpoint or telemetry emitter that bypasses the shared serializers could leak data (see OR-14). Mitigation: redaction tests are extended whenever a new endpoint or emitter is added, and serializers are reviewed in code review.
+
 ---
 
 ## 5. Open Risks (Prioritized)
@@ -230,6 +250,9 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | No published vulnerability disclosure process — researchers have no secure channel to report findings, and triage/disclosure/remediation timelines are undefined | **High** | Security | Publish security contact and disclosure policy in repository metadata and documentation; run a simulated report triage to confirm no sensitive patient data or unnecessary exploit detail is requested (issue #213, see `SECURITY.md`) |
+| OR-17 | Privacy impact of linking wallet addresses to vaccination data on a public ledger has not been formally assessed and approved | **Critical** | Product + Legal | Complete the privacy impact assessment covering linkability, retention, consent, erasure limits, and mitigations; obtain product and legal sign-off on whether the current public-chain model is acceptable (issue #215, see `docs/security/privacy-impact-assessment.md`) |
+| OR-18 | Telemetry redaction covers logs only — metrics labels, trace attributes, and crash reports may leak wallet addresses, tokens, or vaccination fields | **High** | Backend / Observability | Apply the deny-by-allowlist redaction policy in §4.8 to metrics, traces, and crash reports; add automated tests inspecting representative telemetry payloads (issue #216) |
 
 ---
 
@@ -248,6 +271,9 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] Input/collection bounds (§4.7) enforced with boundary tests passing
 - [ ] OR-13: Trusted proxy configuration verified; shared rate limiter in place for multi-instance deployment
 - [ ] OR-14: Log redaction tests cover all request/error serializers
+- [ ] OR-16: Security contact and vulnerability disclosure policy published in repository metadata and documentation; simulated report triaged without requesting sensitive patient data or unnecessary exploit details
+- [ ] OR-17: Privacy impact assessment for immutable records completed and approved by product and legal stakeholders
+- [ ] OR-18: Telemetry redaction (§4.8) applied to metrics, traces, and crash reports with automated payload tests passing
 - [ ] Database integrity checks enabled at startup and readiness; operator alerting wired for corruption
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
 - [ ] All secret keys rotated from testnet values
@@ -264,3 +290,4 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
+| 2026-04-28 | 1.3 | — | Added telemetry redaction controls (§4.8, #216), references to the vulnerability disclosure process (#213) and privacy impact assessment (#215), and risks OR-16–OR-18 |
