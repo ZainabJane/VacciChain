@@ -62,7 +62,8 @@ jobs:
         with:
           name: playwright-results-${{ matrix.browser }}
           path: frontend/test-results/
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Upload Playwright report
         if: always()
@@ -70,7 +71,8 @@ jobs:
         with:
           name: playwright-report-${{ matrix.browser }}
           path: frontend/playwright-report/
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Comment PR with results
         if: github.event_name == 'pull_request' && failure()
@@ -104,6 +106,34 @@ jobs:
           else
             echo "✅ All XSS Security tests passed"
           fi
+
+      - name: Write security summary
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.xss-security-tests.result }}
+        run: |
+          {
+            echo "## XSS Security Test Summary"
+            echo ""
+            echo "Overall result: \`${RESULT}\`"
+            echo ""
+            echo "| Browser | Status | Artifacts |"
+            echo "| --- | --- | --- |"
+            for browser in chromium firefox webkit; do
+              if [ "${RESULT}" = "success" ]; then
+                status="✅ passed"
+              else
+                status="❌ failed"
+              fi
+              results_url="${RUN_URL}/artifact/playwright-results-${browser}"
+              report_url="${RUN_URL}/artifact/playwright-report-${browser}"
+              echo "| ${browser} | ${status} | [results](${results_url}) · [report](${report_url}) |"
+            done
+            echo ""
+            echo "Artifacts are retained for 14 days. See the [workflow run](${RUN_URL}) for details."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create security badge
         if: github.ref == 'refs/heads/main'

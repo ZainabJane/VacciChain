@@ -1,6 +1,6 @@
 # VacciChain Threat Model
 
-**Version:** 1.0  
+**Version:** 1.3  
 **Date:** 2026-04-28  
 **Status:** Active — must be reviewed and updated before mainnet launch  
 **Scope:** Soroban smart contract, Node.js backend API, React frontend, Python analytics service
@@ -230,6 +230,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | Independent backend authentication assessment (SEP-10 verification, JWT issuance, key storage, role mapping, session lifecycle) not yet complete; scope, tested revision, and findings must be recorded | **Critical** | Security | Complete assessment (issue #186); record scope and tested revision; fix and regression-test all critical/high findings before production use |
+| OR-17 | Dependency vulnerabilities in Node, Python, Rust, and container dependencies lack a defined response policy (ownership, severity-based remediation deadlines, exception handling) | **High** | Security / Engineering | Adopt dependency vulnerability response policy (issue #202); triage findings with owner and due date; require rationale, expiry, and compensating controls for exceptions |
 
 ---
 
@@ -243,6 +245,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] OR-6: Rate limiting on analytics service
 - [ ] OR-7: CORS restricted to production frontend domain
 - [ ] OR-10: Independent audit complete; scope, pinned source revision, WASM hash, and findings recorded; critical/high findings fixed and independently verified
+- [ ] OR-16: Independent backend authentication assessment (issue #186) complete; scope and tested revision recorded; critical/high findings fixed and regression-tested before production use
+- [ ] OR-17: Dependency vulnerability response policy (issue #202) adopted; findings triaged with owner and due date; exceptions have rationale, expiry, and compensating controls
 - [ ] OR-11: Soulbound enforcement matrix (§4.5) negative tests green in CI
 - [ ] OR-12: Privacy review approves minimized on-chain schema (§4.6) and residual linkability risks documented
 - [ ] Input/collection bounds (§4.7) enforced with boundary tests passing
@@ -264,3 +268,21 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
+| 2026-04-28 | 1.3 | — | Added independent backend authentication assessment risk OR-16 (#186) and dependency vulnerability response policy risk OR-17 (#202); added corresponding mainnet checklist items |
+
+---
+
+## 8. Independent Backend Authentication Assessment (issue #186)
+
+**Status:** Pending — must be completed before production use.
+
+**Review scope:** SEP-10 challenge generation and verification, JWT issuance and claim validation, secret key storage and handling, role mapping (patient / issuer / verifier / admin), and session lifecycle (expiry, revocation, nonce handling).
+
+**Tested revision:** _to be recorded at assessment time_ — pin the exact Git commit SHA (and container image digest, if applicable) of the backend under review.
+
+**Findings:** _to be recorded at assessment time_ — each finding must include severity, affected component, reproduction steps, and remediation owner.
+
+**Exit criteria:**
+- Scope and tested revision are recorded with actionable findings.
+- All critical/high findings are fixed and covered by regression tests before production use.
+- Residual medium/low findings are tracked in §5 with an owner and due date.

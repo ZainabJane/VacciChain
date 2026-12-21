@@ -86,16 +86,38 @@ jobs:
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: playwright-report
-          path: frontend/playwright-report/
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
           retention-days: 14
+          if-no-files-found: ignore
 
       - name: Upload failure artifacts
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: test-results
           path: frontend/test-results/
           retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Write E2E summary
+        if: always()
+        run: |
+          {
+            echo "## E2E – issuer→patient journey"
+            echo ""
+            if [ "${{ job.status }}" = "success" ]; then
+              echo "Result: ✅ passed"
+            else
+              echo "Result: ❌ failed"
+              echo ""
+              echo "Artifacts:"
+              echo "- Playwright report: \`playwright-report\` (retention 14 days)"
+              echo "- Failure artifacts: \`test-results\` (retention 7 days)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+=======
 
   visual:
     name: Visual regression tests
@@ -127,7 +149,7 @@ jobs:
           CI: true
 
       - name: Upload visual diff artifacts
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: visual-diff-results
@@ -135,3 +157,20 @@ jobs:
             frontend/test-results/
             frontend/playwright-report/
           retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Write visual regression summary
+        if: always()
+        run: |
+          {
+            echo "## Visual regression tests"
+            echo ""
+            if [ "${{ job.status }}" = "success" ]; then
+              echo "Result: ✅ passed"
+            else
+              echo "Result: ❌ failed"
+              echo ""
+              echo "Artifacts:"
+              echo "- Visual diff results: \`visual-diff-results\` (retention 14 days)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

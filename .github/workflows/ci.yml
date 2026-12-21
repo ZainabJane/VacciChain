@@ -155,6 +155,8 @@ jobs:
         with:
           name: contract-resource-baseline
           path: contracts/resource-baseline-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Run contract tests with coverage
         working-directory: contracts
@@ -188,6 +190,8 @@ jobs:
         with:
           name: contract-audit-report
           path: contracts/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
   # Reproducible WASM build verification (Backlog #93).
   # Rebuilds the contract WASM on a clean runner using the pinned toolchain,
@@ -252,6 +256,7 @@ jobs:
           name: contract-wasm-hash-reproduced
           path: contracts/artifacts/wasm-sha256.txt
           retention-days: 90
+          if-no-files-found: ignore
 
   backend:
     name: Node.js backend
@@ -305,6 +310,8 @@ jobs:
         with:
           name: backend-audit-report
           path: backend/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
   frontend:
     name: Node.js frontend
@@ -358,6 +365,8 @@ jobs:
         with:
           name: frontend-audit-report
           path: frontend/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
   python:
     name: Python analytics service
@@ -406,6 +415,8 @@ jobs:
         with:
           name: python-audit-report
           path: python-service/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
   dependency-scan:
     name: Dependency security scan
@@ -432,6 +443,8 @@ jobs:
         with:
           name: backend-audit-report
           path: backend/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -447,6 +460,8 @@ jobs:
         with:
           name: frontend-audit-report
           path: frontend/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Install Rust + cargo-audit
         uses: dtolnay/rust-toolchain@stable
@@ -464,6 +479,8 @@ jobs:
         with:
           name: contract-audit-report
           path: contracts/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -483,6 +500,8 @@ jobs:
         with:
           name: python-audit-report
           path: python-service/audit-report.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
   terraform:
     name: Terraform format and validate
@@ -607,6 +626,22 @@ jobs:
             infra-trivy.sarif
             staging-trivy.sarif
 
+      - name: Sanitize IaC scan outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          for f in infra-trivy.sarif staging-trivy.sarif; do
+            if [[ -f "$f" ]]; then
+              # Redact anything resembling credentials before publishing.
+              sed -i -E \
+                -e 's/(AKIA[0-9A-Z]{16})/[REDACTED]/g' \
+                -e 's/(gh[pousr]_[A-Za-z0-9]{20,})/[REDACTED]/g' \
+                -e 's/(xox[abprs]-[A-Za-z0-9-]{10,})/[REDACTED]/g' \
+                -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----)/[REDACTED]/g' \
+                "$f"
+            fi
+          done
+
       - name: Upload IaC scan artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -616,6 +651,7 @@ jobs:
             infra-trivy.sarif
             staging-trivy.sarif
           retention-days: 30
+          if-no-files-found: ignore
 
       - name: Fail on HIGH/CRITICAL findings
         if: always()
@@ -686,6 +722,21 @@ jobs:
             frontend-trivy.sarif
             python-trivy.sarif
 
+      - name: Sanitize container scan outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          for f in backend-trivy.sarif frontend-trivy.sarif python-trivy.sarif; do
+            if [[ -f "$f" ]]; then
+              sed -i -E \
+                -e 's/(AKIA[0-9A-Z]{16})/[REDACTED]/g' \
+                -e 's/(gh[pousr]_[A-Za-z0-9]{20,})/[REDACTED]/g' \
+                -e 's/(xox[abprs]-[A-Za-z0-9-]{10,})/[REDACTED]/g' \
+                -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----)/[REDACTED]/g' \
+                "$f"
+            fi
+          done
+
       - name: Upload scan artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -696,6 +747,7 @@ jobs:
             frontend-trivy.sarif
             python-trivy.sarif
           retention-days: 30
+          if-no-files-found: ignore
 
       - name: Fail on HIGH/CRITICAL vulnerabilities
         if: always()
@@ -745,6 +797,7 @@ jobs:
             contracts/fuzz/artifacts
             contracts/proptest-regressions
           retention-days: 90
+          if-no-files-found: ignore
 
   container-scan-scheduled:
     name: Weekly container vulnerability scan
@@ -800,6 +853,21 @@ jobs:
           exit-code: 1
         continue-on-error: true
 
+      - name: Sanitize weekly scan outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          for f in backend-scan.txt frontend-scan.txt python-scan.txt; do
+            if [[ -f "$f" ]]; then
+              sed -i -E \
+                -e 's/(AKIA[0-9A-Z]{16})/[REDACTED]/g' \
+                -e 's/(gh[pousr]_[A-Za-z0-9]{20,})/[REDACTED]/g' \
+                -e 's/(xox[abprs]-[A-Za-z0-9-]{10,})/[REDACTED]/g' \
+                -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----)/[REDACTED]/g' \
+                "$f"
+            fi
+          done
+
       - name: Upload scan results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -810,6 +878,7 @@ jobs:
             frontend-scan.txt
             python-scan.txt
           retention-days: 90
+          if-no-files-found: ignore
 
       - name: Fail on HIGH/CRITICAL vulnerabilities
         if: always()
@@ -839,3 +908,86 @@ jobs:
 
       - name: Verify action pinning and least-privilege permissions
         run: python scripts/check_workflow_permissions.py
+
+  # Issue #184: aggregate summary of every suite result with links to the
+  # uploaded diagnostics artifacts so failed runs are easy to inspect.
+  ci-summary:
+    name: CI summary
+    runs-on: ubuntu-latest
+    needs:
+      - contract
+      - reproducible-wasm
+      - backend
+      - frontend
+      - python
+      - dependency-scan
+      - terraform
+      - terraform-scan
+      - container-scan
+      - docker
+    if: always()
+    permissions:
+      contents: read
+    steps:
+      - name: Write aggregate summary
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: >-
+            contract=${{ needs.contract.result }}
+            reproducible-wasm=${{ needs.reproducible-wasm.result }}
+            backend=${{ needs.backend.result }}
+            frontend=${{ needs.frontend.result }}
+            python=${{ needs.python.result }}
+            dependency-scan=${{ needs.dependency-scan.result }}
+            terraform=${{ needs.terraform.result }}
+            terraform-scan=${{ needs.terraform-scan.result }}
+            container-scan=${{ needs.container-scan.result }}
+            docker=${{ needs.docker.result }}
+        run: |
+          set -euo pipefail
+          declare -A ARTIFACTS=(
+            [contract]="contract-resource-baseline, contract-audit-report, contract-wasm-hash"
+            [reproducible-wasm]="contract-wasm-hash-reproduced"
+            [backend]="backend-audit-report"
+            [frontend]="frontend-audit-report"
+            [python]="python-audit-report"
+            [dependency-scan]="backend-audit-report, frontend-audit-report, contract-audit-report, python-audit-report"
+            [terraform]="(no artifacts)"
+            [terraform-scan]="terraform-scan-results"
+            [container-scan]="trivy-scan-results"
+            [docker]="(no artifacts)"
+          )
+          {
+            echo "## CI summary"
+            echo ""
+            echo "Run: [${GITHUB_RUN_ID}](${RUN_URL})"
+            echo ""
+            echo "| Suite | Result | Artifacts |"
+            echo "| --- | --- | --- |"
+            failed=0
+            for entry in ${RESULTS}; do
+              suite="${entry%%=*}"
+              result="${entry#*=}"
+              artifacts="${ARTIFACTS[$suite]:-(no artifacts)}"
+              if [[ "${result}" != "success" ]]; then
+                failed=1
+                echo "| ${suite} | ❌ ${result} | ${artifacts} |"
+              else
+                echo "| ${suite} | ✅ ${result} | ${artifacts} |"
+              fi
+            done
+            echo ""
+            if [[ "${failed}" -eq 1 ]]; then
+              echo "### Failed suites"
+              echo ""
+              for entry in ${RESULTS}; do
+                suite="${entry%%=*}"
+                result="${entry#*=}"
+                if [[ "${result}" != "success" ]]; then
+                  echo "- **${suite}** (${result}) — artifacts: ${ARTIFACTS[$suite]:-(no artifacts)} — [run logs](${RUN_URL})"
+                fi
+              done
+            else
+              echo "All suites passed."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

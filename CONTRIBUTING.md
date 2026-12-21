@@ -19,6 +19,7 @@ Thank you for your interest in contributing. This guide covers everything you ne
 - [Pull Request Process](#pull-request-process)
 - [Branch Protection Rules](#branch-protection-rules)
 - [Docker Base Image Pinning](#docker-base-image-pinning)
+- [Dependency Vulnerability Response Policy](#dependency-vulnerability-response-policy)
 
 ---
 
@@ -402,6 +403,61 @@ docker inspect node:20-alpine --format '{{index .RepoDigests 0}}'
 ```
 
 [Renovate](renovate.json) runs daily and opens PRs for digest updates automatically. Digest-only updates are auto-merged; version bumps require manual review.
+
+---
+
+## Dependency Vulnerability Response Policy
+
+This policy covers **Node.js** (`backend/`, `frontend/`), **Python** (`python-service/`), **Rust** (`contracts/`), and **container** dependencies (Dockerfiles and base images). It defines who owns a finding, how quickly it must be fixed, and how exceptions are handled.
+
+### Triage
+
+Every dependency finding — from Dependabot, Renovate, `npm audit`, `pip-audit`, `cargo audit`, or container image scanning — must be triaged within **2 business days** of being reported. Triage means:
+
+1. **Confirm the finding** — verify the vulnerable package and version are actually present in the affected service (check lockfiles: `package-lock.json`, `requirements.txt`, `Cargo.lock`, and Dockerfile `FROM` lines).
+2. **Assess exploitability** — determine whether the vulnerable code path is reachable from our code, whether the package is a direct or transitive dependency, and whether it is only used in development/test tooling. Record the result as **reachable**, **not reachable**, or **dev-only**.
+3. **Assign an owner** — the owner is the maintainer responsible for the affected service (see the table below). If a finding spans multiple services, assign one owner per service.
+4. **Set a due date** — derive the due date from the severity and exploitability table below and record it on the tracking issue.
+
+Findings are tracked as GitHub issues using the `security` and `dependencies` labels. The triage result (owner, exploitability, due date) must be written in a comment on the issue so it is auditable.
+
+### Ownership
+
+| Area | Dependencies | Default owner |
+|------|--------------|---------------|
+| Backend | `backend/package.json`, `backend/package-lock.json` | Backend maintainer |
+| Frontend | `frontend/package.json`, `frontend/package-lock.json` | Frontend maintainer |
+| Python analytics | `python-service/requirements.txt` | Python service maintainer |
+| Smart contracts | `contracts/Cargo.toml`, `contracts/Cargo.lock` | Contracts maintainer |
+| Containers | All `Dockerfile`s, `docker-compose*.yml` images | DevOps / release maintainer |
+
+If you are unsure who the owner is, ask in the tracking issue and a maintainer will assign one before the triage deadline.
+
+### Remediation deadlines
+
+Due dates are counted from the date the finding is triaged:
+
+| Severity | Exploitability | Remediation deadline |
+|----------|----------------|----------------------|
+| Critical | Reachable | **24 hours** |
+| Critical | Not reachable or dev-only | **7 days** |
+| High | Reachable | **7 days** |
+| High | Not reachable or dev-only | **30 days** |
+| Medium | Reachable | **30 days** |
+| Medium | Not reachable or dev-only | **90 days** |
+| Low | Any | **90 days** (next scheduled dependency update) |
+
+Remediation normally means upgrading to a patched version. If no patched version exists, or the upgrade is blocked by an incompatible API change, follow the exception process below. A finding is only closed once the fix is merged to `main` or an approved exception is recorded.
+
+### Exceptions
+
+An exception may be granted when a fix is not feasible within the deadline. Every exception must be recorded as a comment on the tracking issue and must include all three of the following:
+
+- **Rationale** — why the finding cannot be remediated now (for example: no patched release exists, the upgrade requires a breaking change tracked in another issue, or the vulnerable code path is confirmed unreachable).
+- **Expiry date** — a fixed date, no more than **90 days** from approval, after which the exception lapses and the finding must be re-triaged. Exceptions are never open-ended.
+- **Compensating controls** — what mitigates the risk in the meantime (for example: input validation at the boundary, network egress restrictions, disabling the affected feature flag, or additional monitoring/alerting).
+
+Exceptions must be approved by a maintainer who is not the finding's owner. When an exception expires, the finding re-enters triage with a new due date based on its severity and exploitability. Repeated exceptions for the same finding require escalation to the maintainers and a plan to remove the dependency or apply the fix.
 
 ---
 

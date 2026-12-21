@@ -63,13 +63,15 @@ jobs:
           cat verify-benchmark.txt
 
       - name: Upload benchmark results
+        if: always()
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
         with:
           name: backend-benchmarks
           path: |
             health-benchmark.txt
             verify-benchmark.txt
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: warn
 
   contract-gas-benchmark:
     name: Contract gas usage benchmarks
@@ -104,13 +106,15 @@ jobs:
           grep -E "gas_used|instructions" gas-report.txt > gas-summary.txt || true
 
       - name: Upload gas report
+        if: always()
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
         with:
           name: contract-gas-benchmarks
           path: |
             contracts/gas-report.txt
             contracts/gas-summary.txt
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: warn
 
   contract-resource-gate:
     name: Contract resource regression gate
@@ -236,7 +240,8 @@ jobs:
             contracts/resource-report.txt
             contracts/benchmarks/resource-current.json
             contracts/benchmarks/resource-baseline.json
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: warn
 
   benchmark-comparison:
     name: Compare benchmarks with baseline
@@ -293,6 +298,8 @@ jobs:
             if (( $(echo "$CURRENT_HEALTH < $BASELINE_HEALTH * 0.8" | bc -l) )); then
               echo "⚠️ Performance regression detected on /health endpoint" >> $GITHUB_STEP_SUMMARY
               echo "Baseline: $BASELINE_HEALTH req/s, Current: $CURRENT_HEALTH req/s" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "Artifact: [backend-benchmarks](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})" >> $GITHUB_STEP_SUMMARY
             else
               echo "✅ No significant performance regression detected" >> $GITHUB_STEP_SUMMARY
             fi

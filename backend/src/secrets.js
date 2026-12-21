@@ -65,12 +65,22 @@ export async function initializeSecrets() {
 
   try {
     const secrets = await loadSecretsFromAWS(secretName);
+    if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) {
+      const invalid = new Error('Secret payload is not a JSON object');
+      invalid.name = 'SecretsLoadError';
+      invalid.code = 'SECRETS_INVALID_PAYLOAD';
+      throw invalid;
+    }
     Object.entries(secrets).forEach(([key, value]) => {
+      if (value === undefined || value === null) {
+        return;
+      }
       if (!process.env[key]) {
-        process.env[key] = value;
+        process.env[key] = String(value);
       }
     });
-    console.log('Secrets loaded from AWS Secrets Manager');
+    // Never log secret names or values; only the source and count.
+    console.log(`Secrets loaded from AWS Secrets Manager (${Object.keys(secrets).length} entries)`);
     return { ok: true, source: 'aws-secrets-manager' };
   } catch (error) {
     const diagnostic = {
@@ -90,6 +100,25 @@ export async function initializeSecrets() {
       fatal.name = 'SecretsInitializationError';
       fatal.code = diagnostic.error.code;
       fatal.diagnostic = diagnostic;
+      throw fatal;
+    }
+
+    // Non-production: fall back to environment variables, but only if the
+    // required auth configuration is already present. Otherwise fail loudly
+    // rather than starting with an unusable auth setup.
+    const requiredKeys = ['JWT_SECRET', 'SEP10_SERVER_SIGNING_KEY'];
+    const missing = requiredKeys.filter((key) => !process.env[key]);
+    if (missing.length > 0) {
+      const fatal = new Error(
+        `Secrets initialization failed and required environment variables are missing: ${missing.join(', ')}`
+      );
+      fatal.name = 'SecretsInitializationError';
+      fatal.code = diagnostic.error.code;
+      fatal.diagnostic = diagnostic;
+      console.error('Fatal: secrets unavailable and required environment variables missing', {
+        code: diagnostic.error.code,
+        missing,
+      });
       throw fatal;
     }
 

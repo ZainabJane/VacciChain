@@ -38,23 +38,24 @@ function verifyBearer(req, allowedRoles) {
     try {
       decoded = jwt.verify(token, key.secret, options);
       break;
-    } catch (err) {
-      lastErr = err;
+    } catch (_) {
+      // try the next active key
     }
   }
-  if (!decoded) {
+  if (!decoded || typeof decoded !== 'object') {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid or expired token' };
   }
 
   for (const claim of REQUIRED_CLAIMS) {
-    if (!decoded[claim]) {
+    const value = decoded[claim];
+    if (typeof value !== 'string' || value.trim() === '') {
       return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: `Missing or empty claim: ${claim}` };
     }
   }
   if (decoded.sub !== decoded.wallet) {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Token subject does not match wallet claim' };
   }
-  if (!allowedRoles.includes(decoded.role)) {
+  if (!Array.isArray(allowedRoles) || !allowedRoles.includes(decoded.role)) {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid role claim' };
   }
 
@@ -111,48 +112,12 @@ function requireWalletAccess(param = 'wallet', privilegedRoles = ['issuer', 'adm
  * Propagates the request correlation ID onto req.user for audit logging.
  */
 function requireAdmin(req, res, next) {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Missing authorization header' });
+  const result = verifyBearer(req, ['admin']);
+  if (!result.user) {
+    return sendError(req, res, result.status, result.code, result.message);
   }
 
-  const token = header.slice(7);
-  const keys = getVerificationKeys();
-  let decoded = null;
-
-  let preferredKid = null;
-  try {
-    const unverified = jwt.decode(token, { complete: true });
-    preferredKid = unverified?.header?.kid || null;
-  } catch (_) {}
-
-  const ordered = preferredKid
-    ? [...keys].sort((a) => (a.kid === preferredKid ? -1 : 1))
-    : keys;
-
-  for (const key of ordered) {
-    try {
-      decoded = jwt.verify(token, key.secret);
-      break;
-    } catch (_) {}
-  }
-
-  if (!decoded) {
-    return res.status(401).json({ error: 'Invalid or expired token' });
-  }
-
-  const requiredClaims = ['sub', 'role', 'wallet', 'exp'];
-  for (const claim of requiredClaims) {
-    if (!decoded[claim]) {
-      return res.status(401).json({ error: `Missing or empty claim: ${claim}` });
-    }
-  }
-
-  if (decoded.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin role required' });
-  }
-
-  req.user = decoded;
+  req.user = result.user;
   if (req.requestId) {
     req.user.requestId = req.requestId;
   }
@@ -162,4 +127,5 @@ function requireAdmin(req, res, next) {
 module.exports = authMiddleware;
 module.exports.adminAuthMiddleware = adminAuthMiddleware;
 module.exports.requireWalletAccess = requireWalletAccess;
+module.exports.requireAdmin = requireAdmin;
 module.exports.verifyBearer = verifyBearer;

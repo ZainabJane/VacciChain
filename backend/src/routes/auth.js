@@ -10,6 +10,7 @@ const { bruteForceGuard, recordFailure, recordSuccess } = require('../middleware
 const { getSigningKey, signOptions } = require('../jwtKeys');
 const { isAuthorizedIssuer } = require('../stellar/issuerCache');
 const { sep10Schema, verifySchema } = require('./schemas/auth.schemas');
+const { AppError } = require('../errors');
 
 const router = express.Router();
 
@@ -68,11 +69,19 @@ const router = express.Router();
 router.post('/sep10', sep10Limiter, validate(sep10Schema), async (req, res, next) => {
   const { public_key } = req.body;
 
+  // Defense in depth: the schema validates shape, but never trust a key that
+  // is not a well-formed Stellar public key (StrKey ed25519 account id).
+  if (typeof public_key !== 'string' || !StellarSdk.StrKey.isValidEd25519PublicKey(public_key)) {
+    return sendError(req, res, 400, ERROR_CODES.VALIDATION_ERROR, 'Invalid Stellar public key');
+  }
+
   try {
     const { transaction, nonce } = await buildChallenge(public_key);
     res.json({ transaction, nonce });
   } catch (err) {
-    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+    // Do not leak internal error details to the client.
+    audit({ actor: public_key, action: 'auth.challenge', result: 'failure', meta: { error: err.message } });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, 'Unable to generate challenge');
   }
 });
 
@@ -141,17 +150,19 @@ router.post('/sep10', sep10Limiter, validate(sep10Schema), async (req, res, next
  *             schema:
  *               type: integer
  */
-router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, async (req, res) => {
+router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, async (req, res, next) => {
   const { transaction, nonce } = req.body;
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
 
   try {
+    // verifyChallenge throws on malformed XDR, bad signatures, expired or
+    // replayed challenges; it returns only the verified signer key.
     const publicKey = verifyChallenge(transaction, nonce);
 
     // #47: the role is derived only from server-side sources — the configured
     // admin key and the on-chain issuer allowlist — never from client input.
     let role = 'patient';
-    if (publicKey === process.env.ADMIN_PUBLIC_KEY) {
+    if (process.env.ADMIN_PUBLIC_KEY && publicKey === process.env.ADMIN_PUBLIC_KEY) {
       role = 'admin';
     } else {
       try {
@@ -160,11 +171,13 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
         // Allowlist unavailable: fall back to the least-privileged role.
       }
     }
+
     const now = Math.floor(Date.now() / 1000);
     const signingKey = getSigningKey();
 
     // iss/aud/alg/exp/kid come from jwtKeys.signOptions() so issuing and
-    // verifying share one policy (see docs/jwt-key-rotation.md).
+    // verifying share one policy (see docs/jwt-key-rotation.md). Claims are
+    // kept minimal: subject, wallet, role and issued-at only.
     const token = jwt.sign(
       {
         sub: publicKey,
@@ -173,9 +186,11 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
         role,
       },
       signingKey.secret,
-      signOptions()
+      { ...signOptions(), algorithm: 'HS256' }
     );
 
+    recordSuccess(`ip:${ip}`);
+    recordSuccess(`wallet:${publicKey}`);
     audit({ actor: publicKey, action: 'auth.login', result: 'success', meta: { role } });
 
     res.json({ token, wallet: publicKey, role });
@@ -187,7 +202,6 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
       wallet = tx.source;
     } catch (_) { /* ignore parse errors */ }
 
-    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
     recordFailure(`ip:${ip}`, { ip, wallet });
     if (wallet) recordFailure(`wallet:${wallet}`, { ip, wallet });
 

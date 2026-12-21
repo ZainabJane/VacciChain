@@ -102,14 +102,17 @@ jobs:
             --out json=load-test-results.json
 
       - name: Upload load test results
+        id: upload-load-results
         if: always()
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: load-test-results
           path: backend/load-test-results.json
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Parse and check results
+        id: check-results
         if: always()
         run: |
           if [ -f backend/load-test-results.json ]; then
@@ -120,6 +123,24 @@ jobs:
             echo "Load test results not found"
             exit 1
           fi
+
+      - name: Summarize load test outcome
+        if: always()
+        run: |
+          {
+            echo "## Load Test Summary"
+            echo ""
+            if [ "${{ steps.check-results.outcome }}" = "success" ]; then
+              echo "- Status: passed"
+            else
+              echo "- Status: **failed**"
+            fi
+            if [ "${{ steps.upload-load-results.outcome }}" = "success" ]; then
+              echo "- Artifact: [load-test-results](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts) (retained 14 days)"
+            else
+              echo "- Artifact: not uploaded (see job logs)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   autoscaling-test:
     if: ${{ github.event.inputs.environment == 'staging' || github.event.inputs.run_autoscaling_test == 'true' }}
@@ -228,9 +249,29 @@ jobs:
           echo "Scale-in verified within limits"
 
       - name: Upload autoscaling test results
+        id: upload-autoscaling-results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: autoscaling-test-results
           path: backend/load-test-results.json
-          retention-days: 30
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Summarize autoscaling test outcome
+        if: always()
+        run: |
+          {
+            echo "## Autoscaling Test Summary"
+            echo ""
+            if [ "${{ job.status }}" = "success" ]; then
+              echo "- Status: passed"
+            else
+              echo "- Status: **failed**"
+            fi
+            if [ "${{ steps.upload-autoscaling-results.outcome }}" = "success" ]; then
+              echo "- Artifact: [autoscaling-test-results](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts) (retained 14 days)"
+            else
+              echo "- Artifact: not uploaded (see job logs)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -28,15 +28,75 @@ jobs:
           fetch-depth: 0  # Fetch all history for all branches and tags
 
       - name: Run Gitleaks
+        id: gitleaks
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }} # Optional: for Gitleaks Pro
 
+      - name: Sanitize Gitleaks Report
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="gitleaks-report.json"
+          if [ ! -f "$REPORT" ]; then
+            echo "No Gitleaks report produced; skipping sanitization."
+            exit 0
+          fi
+          # Remove any raw secret values from the report so artifacts never contain secrets.
+          # Gitleaks reports include a "Secret" field and a "Match" field that can contain
+          # the actual secret value. Redact both while preserving finding metadata.
+          python3 - "$REPORT" <<'PY'
+          import json
+          import sys
+
+          path = sys.argv[1]
+          try:
+              with open(path, "r", encoding="utf-8") as fh:
+                  data = json.load(fh)
+          except Exception as exc:  # noqa: BLE001
+              print(f"Could not parse report as JSON ({exc}); replacing with empty report.")
+              data = []
+
+          if isinstance(data, list):
+              for finding in data:
+                  if not isinstance(finding, dict):
+                      continue
+                  if finding.get("Secret"):
+                      finding["Secret"] = "REDACTED"
+                  if finding.get("Match"):
+                      finding["Match"] = "REDACTED"
+                  if finding.get("Line"):
+                      finding["Line"] = "REDACTED"
+
+          with open(path, "w", encoding="utf-8") as fh:
+              json.dump(data, fh, indent=2)
+          print("Sanitized Gitleaks report.")
+          PY
+
       - name: Upload Gitleaks Report
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: gitleaks-report
           path: gitleaks-report.json
-          retention-days: 30
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Write Gitleaks Summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Secret Scanning (Gitleaks)"
+            echo ""
+            if [ "${{ steps.gitleaks.outcome }}" = "success" ]; then
+              echo "- Status: ✅ passed"
+            else
+              echo "- Status: ❌ failed"
+              echo "- Failed suite: \`gitleaks\` (Scan for Secrets)"
+              echo "- Artifact: [gitleaks-report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) (artifact name: \`gitleaks-report\`)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
