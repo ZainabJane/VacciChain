@@ -2,6 +2,8 @@
 
 This directory contains comprehensive XSS (Cross-Site Scripting) security tests for the VacciChain frontend application.
 
+> **Cross-service test strategy:** For the full test strategy — including the ownership map, what is validated at unit, contract, integration, browser, and deployment levels, and the CI-required checks — see [docs/test-strategy.md](../../docs/test-strategy.md).
+
 ## Overview
 
 The tests verify that user-supplied data is properly sanitized and rendered as text rather than executed as code. This is critical for preventing XSS attacks where malicious actors could inject scripts through vaccine names, wallet addresses, or other user inputs.

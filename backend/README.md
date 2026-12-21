@@ -37,6 +37,8 @@ npm start        # production
 npm test         # Jest test suite
 ```
 
+For what is validated at each level (unit, contract, integration, browser, deployment), who owns each suite, which checks CI requires, and the full list of locally runnable commands, see the cross-service [test strategy and ownership map](../docs/test-strategy.md).
+
 ## Event Index Persistence
 
 The backend maintains an event index that tracks Soroban contract events. This section documents the production persistence strategy for that index. The full decision record is in [ADR-052: Event Index Persistence Strategy](../docs/adr/052-event-index-persistence.md).

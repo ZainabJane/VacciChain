@@ -291,6 +291,8 @@ Fix all errors and warnings before opening a PR. Do not disable lint rules inlin
 
 Run the full test suite for every service you touched before opening a PR. All checks must pass.
 
+For the full picture of what is validated at each level (unit, contract, integration, browser, and deployment), which suite owns which critical user journey or system property, and the exact CI-required checks and locally runnable commands per service, see [docs/test-strategy.md](docs/test-strategy.md).
+
 ### Backend
 
 ```bash

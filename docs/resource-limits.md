@@ -5,6 +5,11 @@
 > themselves, see [Contract input and collection bounds](#contract-input-and-collection-bounds) below.
 > For **on-chain storage lifecycle** (rent, TTL, retention), see
 > [Soroban contract storage lifecycle](#soroban-contract-storage-lifecycle) below.
+> For **rate-limit and resource-related failures** (RPC throttling, stale network
+> state, invalid signatures, unavailable wallets), see
+> [RPC and Wallet Failures](troubleshooting.md#rpc-and-wallet-failures).
+> When opening a support ticket, never paste secret keys, seed phrases, or signed
+> credentials — share only the non-sensitive escalation data listed in that guide.
 
 ## Rationale
 
@@ -130,11 +135,22 @@ accepted. Oversized batches fail fast rather than being partially processed.
 These limits are covered by boundary tests in the backend test suite
 (at, below, and above each threshold).
 
+If a client hits these limits (HTTP 413 `batch_too_large`, truncated pages, or
+per-item timeouts), follow the recovery steps in
+[RPC and Wallet Failures](troubleshooting.md#rpc-and-wallet-failures). Do not
+include API keys, secret keys, or signed credentials in tickets — collect only
+the escalation data described there.
+
 ## Adjusting limits
 
 If you observe legitimate OOM kills under normal load, increase the memory limit
 in `docker-compose.yml` in 64 MB increments and re-profile. Do not remove limits
 entirely — use `reservations` to guarantee a floor and `limits` to cap the ceiling.
+
+For user-facing symptoms caused by resource exhaustion (rate limits, timeouts,
+stale network state), see
+[RPC and Wallet Failures](troubleshooting.md#rpc-and-wallet-failures). Never ask
+users to paste secret keys, seed phrases, or signed credentials into tickets.
 
 ## Contract input and collection bounds
 

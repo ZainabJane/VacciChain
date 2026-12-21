@@ -47,9 +47,13 @@ If applicable, paste relevant error logs or stack traces:
 [paste logs here]
 ```
 
+> **⚠️ Redact secrets before posting.** Remove or mask any secret keys, seed phrases, signed XDR/challenges, JWTs, API tokens, or other credentials from logs, screenshots, and error output. Never paste them into this issue or any support ticket — maintainers will never ask for them.
+
 ## Additional Context
 
 Add any other context about the problem here.
+
+For common RPC and wallet failures (rate limits, stale network state, invalid signatures, unavailable wallets), see the [RPC and Wallet Failures](docs/troubleshooting.md#rpc-and-wallet-failures) section of `docs/troubleshooting.md` for recovery steps and the escalation data to collect.
 
 ## Possible Solution
 

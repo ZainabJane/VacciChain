@@ -129,7 +129,16 @@ Brute-force protection ([`backend/src/middleware/bruteForce.js`](../backend/src/
 
 ---
 
+## Troubleshooting
+
+If authentication fails, see the [RPC and Wallet Failures](./troubleshooting.md#rpc-and-wallet-failures) section of the troubleshooting guide for step-by-step recovery from **invalid signature** errors and **stale network state** (for example, a challenge built for a different network passphrase or an outdated wallet network setting).
+
+> **Never share secrets in support tickets.** Do not paste private keys, secret seeds, signed challenge transactions, or JWTs into tickets, chat, or logs. Signed challenges and JWTs are bearer credentials — anyone holding them can act as your wallet until they expire. When escalating, share only your public key, the error code/message, and timestamps.
+
+---
+
 ## Relevant Source Files
+=======
 
 | File | Purpose |
 |---|---|

@@ -37,6 +37,7 @@ Please describe the tests you ran and how to reproduce them:
 - [ ] My changes generate no new warnings
 - [ ] I have added tests that prove my fix is effective or that my feature works
 - [ ] New and existing unit tests passed locally with my changes
+- [ ] I have run the locally documented test commands in `docs/test-strategy.md` and confirmed the CI-required checks pass
 - [ ] Any dependent changes have been merged and published
 - [ ] If this PR adds a new directory or key file, I have updated `docs/folder-structure.md`.
 - [ ] The locale-parity CI check passes (it reports missing or unused translation keys across all supported locales), and any new or changed user-visible strings have been reviewed by a qualified translator before release.

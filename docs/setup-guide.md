@@ -103,4 +103,8 @@ cd python-service && uvicorn main:app --port 8001 --reload
 - "Contract not found": ensure `VACCINATIONS_CONTRACT_ID` is set and contract deployed to the chosen network
 - SEP-10 errors: check `SEP10_SERVER_KEY` and system time (NTP)
 
+For RPC and wallet failures — including rate limits, stale network state, invalid signatures, and unavailable wallets — see the **RPC and Wallet Failures** section of [docs/troubleshooting.md](./troubleshooting.md). Each entry lists the symptom, likely cause, recovery steps, and the escalation data to collect.
+
+> **Never paste secret keys, seed phrases, or signed credentials into issues, tickets, or chat.** Share only public keys, transaction hashes, timestamps, and error messages.
+
 If you hit a blocker, open an issue including your OS, Node/Rust versions, and the output of the failing command.

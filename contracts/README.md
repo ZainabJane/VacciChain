@@ -732,6 +732,7 @@ Smoke tests confirm the deployed contract belongs to the expected network and ar
 An independent security audit covers authorization, storage, lifecycle, upgrade, and privacy properties before production deployment. The audit scope, pinned source revision, WASM hash, and findings are recorded in [docs/security/contract-audit.md](docs/security/contract-audit.md). Critical and high findings must be fixed and independently verified before mainnet approval.
 
 Related documents:
+- [docs/test-strategy.md](../docs/test-strategy.md) — cross-service test strategy, ownership map, CI-required checks, and locally runnable commands
 - [docs/resource-limits.md](docs/resource-limits.md) — input length and collection size bounds
 - [docs/security/threat-model.md](docs/security/threat-model.md) — soulbound threat model and ownership-changing operations
 - [docs/security/contract-audit.md](docs/security/contract-audit.md) — audit scope, revision, WASM hash, findings, and privacy review

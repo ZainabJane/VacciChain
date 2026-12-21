@@ -30,6 +30,10 @@ Every error from the backend uses one shape (`backend/src/errors.js`):
 | `RPC_ERROR` | 502 | An upstream Stellar/Soroban dependency failed or couldn't be reached. |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. |
 
+For `RATE_LIMITED` and `RPC_ERROR`, see the [RPC and Wallet Failures](troubleshooting.md#rpc-and-wallet-failures) section of `docs/troubleshooting.md` for symptom, likely cause, recovery steps and escalation guidance.
+
+When escalating any of these errors, collect the `requestId`, the timestamp (UTC), the endpoint called, and the HTTP status plus `code`. Never include secret keys, private keys, JWTs, signed credentials or full `Authorization` headers in tickets or chat — the `requestId` is enough for maintainers to find the details in the logs.
+
 Errors that reach the global handler (`middleware/errorHandler.js`) are normalized automatically. A thrown `ApiError(status, code, message)` keeps its code, and a plain error with a 4xx `statusCode`/`status` gets the default code for that status.
 
 The authentication and object-authorization middleware (`middleware/auth.js`) respond with this shape directly. Some older route handlers still send `{ error }` without `code`; migrate them with `sendError(req, res, status, code, message)` when you touch them.
