@@ -36,7 +36,7 @@
     "preview": "vite preview",
     "lint": "eslint src",
     "test": "jest",
-    "test:coverage": "jest --coverage --coverageThreshold '{\"global\":{\"lines\":70,\"statements\":70,\"functions\":70,\"branches\":70}}'",
+    "test:coverage": "jest --coverage --coverageReporters=text --coverageReporters=lcov --coverageReporters=json-summary --ci",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:debug": "playwright test --debug",

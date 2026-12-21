@@ -284,6 +284,12 @@ jobs:
         working-directory: backend
         run: npm test
 
+      # Backlog #162: upgrade a fixture database from every supported prior
+      # schema version and prove data is preserved (including on failure).
+      - name: Run database migration upgrade tests
+        working-directory: backend
+        run: npm run test:migrations
+
       - name: Run tests with coverage
         working-directory: backend
         run: npm run test:coverage
@@ -337,7 +343,10 @@ jobs:
         working-directory: frontend
         run: npm test
 
-      - name: Run tests with coverage
+      # Backlog #156: collect coverage and enforce the per-file critical-path
+      # thresholds declared in frontend/jest.config.js. The script exits
+      # non-zero when any threshold is not met, failing the job on PRs.
+      - name: Run tests with coverage (enforces critical-path thresholds)
         working-directory: frontend
         run: npm run test:coverage
 
