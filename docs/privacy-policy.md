@@ -238,6 +238,66 @@ A legal hold flag overrides all retention periods until cleared by the complianc
 
 ---
 
+## 3.3 Patient-Data Minimization Policy (Backlog #187)
+
+This section is the authoritative **data minimization policy** for VacciChain. It applies to every field that is collected, transmitted, logged, or retained by the vaccination and verification workflows. The rule is: **a field may exist only if it is necessary for a defined vaccination or verification workflow, and it must be limited to the minimum form that satisfies that purpose.**
+
+The companion field inventory lives in [`docs/data-minimization-inventory.md`](./data-minimization-inventory.md) and must be updated in the same pull request as any change that adds, removes, or alters a field.
+
+### 3.3.1 Minimization principles
+
+1. **Purpose limitation** — every field has exactly one documented purpose tied to a workflow (issuance, verification, revocation, authentication, or security audit). Fields without a purpose are removed.
+2. **Necessity** — if a workflow can be completed without a field, the field is not collected. Coarse values (e.g. date without time) are preferred over precise ones.
+3. **No free-text** — all string fields are validated against fixed enumerations or public keys (see §2.1.1).
+4. **Least privilege** — each field has an explicit access policy naming who may read it and who may write it. Default is deny.
+5. **Retention by default** — every field has a retention rule; fields with no rule are treated as a defect and blocked from release.
+6. **No shadow copies** — a field must not be duplicated into logs, caches, analytics, or error messages beyond the inventory entry that authorises it.
+
+### 3.3.2 Field inventory (summary)
+
+The full inventory — including purpose, access policy, and retention rule for each field — is maintained in [`docs/data-minimization-inventory.md`](./data-minimization-inventory.md). The summary below lists the data classes covered:
+
+| Data class | Fields covered | Access policy (read) | Retention rule |
+|---|---|---|---|
+| On-chain record | `patient_address`, `issuer`, `vaccine_name`, `date_administered`, `status`, `token_id` | Public (anyone) | Permanent — immutable (§2.1) |
+| Contract events | `mint`, `revoke`, `issuer_add`, `issuer_remove` payloads | Public (anyone) | Permanent — immutable (§2.1) |
+| Audit log | `timestamp`, `action`, `actor`, `patient`, `ip` | Security team only | 2 years, then purged (§2.2, §3.1) |
+| Indexer cache | Mirrors on-chain fields only | Backend service | Rebuildable cache; per-subject purge on request (§2.4) |
+| Authentication | SEP-10 nonce, JWT session | Backend service | 5 minutes / 1 hour, in-memory only (§2.6, §2.7) |
+| Consent / allowlist | Allowlist state per patient address | Contract + backend service | On-chain, permanent (§2.5) |
+
+Any field not listed in the inventory must not be collected, transmitted, logged, or retained.
+
+### 3.3.3 API and UI payload review
+
+All API request/response payloads and UI-rendered payloads were reviewed against the inventory. The following identifiers and metadata were identified as unnecessary for the vaccination and verification workflows and must be **removed or never introduced**:
+
+| Payload / surface | Unnecessary identifier or metadata | Action |
+|---|---|---|
+| `POST /vaccinations` request | Patient name, date of birth, contact details, or any free-text note | Reject at validation; never forward to the contract |
+| `POST /vaccinations` request | Caller-supplied `token_id` or `timestamp` | Ignore; assigned by the contract |
+| `POST /vaccinations` response | Internal database row IDs, indexer bookkeeping fields, raw transaction envelope | Omit; return only `token_id` and transaction hash |
+| `GET /verify/:id` response | Caller IP, audit-log metadata, consent/allowlist state, consent history | Omit (see §2.5.3) |
+| `GET /verify/:id` response | Patient name, DOB, contact details, clinical detail beyond vaccine code and date | Never stored; never returned |
+| Error responses | Stack traces, SQL fragments, internal file paths, echoed request bodies | Replace with generic error codes |
+| Audit log entries | Request bodies, headers, JWTs, API keys, full URLs with query strings | Log only the fields in §2.2 |
+| UI — verification page | Wallet address history, linked records, issuer contact details | Render only the fields in §2.5.3 |
+| UI — issuance form | Optional free-text fields, patient notes, clinician identity | Remove from the form |
+| UI — client-side telemetry | Device identifiers, geolocation, session replay, third-party analytics | Prohibited; no telemetry beyond aggregate error counts |
+| HTTP access logs | Full query strings, `Authorization` headers, cookies | Redact before logging |
+
+**Review cadence:** API and UI payloads must be re-reviewed whenever a new endpoint, response field, log line, or UI component is added. The review is recorded in the pull request description and referenced from the inventory.
+
+### 3.3.4 Enforcement
+
+- Contract entry points reject any argument outside the allow-listed schema (§2.1.1).
+- Backend request validators reject unknown or prohibited fields rather than silently ignoring them.
+- Logging helpers accept only the fields listed in §2.2; arbitrary object logging is prohibited.
+- CI must fail if a new field is added to an API response, log entry, or contract call without a corresponding inventory entry.
+- Any change to the inventory requires a privacy review sign-off (Section 7).
+
+---
+
 ## 4. Off-Chain Data Purge Mechanism
 =======
 

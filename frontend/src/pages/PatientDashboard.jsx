@@ -9,7 +9,7 @@ import RoleBadge from '../components/RoleBadge';
 import NFTCardSkeleton from '../components/NFTCardSkeleton';
 import EmptyState from '../components/EmptyState';
 import RecordDetailModal from '../components/RecordDetailModal';
-import CopyButton from '../components/CopyButton';
+
 import QRCodeModal from '../components/QRCodeModal';
 import ConsentScreen from '../components/ConsentScreen';
 import { pageContainer, section } from '../layout.js';
@@ -31,7 +31,7 @@ export default function PatientDashboard() {
   const { t } = useTranslation();
   const { publicKey, connect, disconnect } = useAuth();
   const { records, loading, error, refetch, page = 1, totalPages = 1, total = records.length, setPage } = useVaccination(publicKey);
-  const { consented, giveConsent, loading: consentLoading } = useConsent();
+  const { consented, giveConsent, revokeConsent, refreshConsent, loading: consentLoading } = useConsent();
   const [qrRecord, setQrRecord] = useState(null);
   const [showConsentSettings, setShowConsentSettings] = useState(false);
   const [consentConfirmation, setConsentConfirmation] = useState(null);
@@ -110,9 +110,8 @@ export default function PatientDashboard() {
           </span>
         )}
       </div>
-      <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '1.5rem', wordBreak: 'break-all' }}>
-        Wallet: {publicKey}
-        <CopyButton text={publicKey} label="wallet address" />
+      <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
+        {t('patient.walletConnected', 'Wallet connected')}
       </p>
 
       {isInitialLoading && (
@@ -151,7 +150,7 @@ export default function PatientDashboard() {
 
       {qrRecord && (
         <QRCodeModal
-          url={`${window.location.origin}/verify?wallet=${encodeURIComponent(publicKey)}&token=${encodeURIComponent(qrRecord.token_id)}`}
+          url={`${window.location.origin}/verify?token=${encodeURIComponent(qrRecord.token_id)}`}
           onClose={() => setQrRecord(null)}
         />
       )}

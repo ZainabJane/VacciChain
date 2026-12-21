@@ -193,6 +193,35 @@ const isoUtcTimestampSchema = z
     return new Date(val).toISOString();
   });
 
+/**
+ * Data minimization policy (#187)
+ * -------------------------------
+ * Vaccination request payloads accept ONLY the fields required by the
+ * vaccination and verification workflows. Unknown keys are rejected
+ * (`.strict()`) so clients cannot smuggle extra identifiers or metadata
+ * (e.g. email, phone, national ID, free-form notes) into storage or logs.
+ *
+ * Field purposes:
+ *   - patient_address:  identifies the patient's Stellar account; required to
+ *                       bind the record to the patient and form the duplicate
+ *                       key. Access: patient + authorized issuer/verifier.
+ *                       Retention: lifetime of the on-chain record.
+ *   - vaccine_name:     identifies the administered vaccine; required for
+ *                       verification and duplicate detection. Access: public
+ *                       record field. Retention: lifetime of the record.
+ *   - date_administered: calendar day of administration; required for
+ *                       verification and duplicate detection. Access: public
+ *                       record field. Retention: lifetime of the record.
+ *   - dose_number:      position in the series; required to distinguish
+ *                       legitimate repeat doses. Access: public record field.
+ *                       Retention: lifetime of the record.
+ *   - dose_series:      total doses in the series; optional, used only for
+ *                       display/verification context. Access: public record
+ *                       field. Retention: lifetime of the record.
+ *   - token_id:         identifier of the record to revoke; required by the
+ *                       revoke workflow. Access: record owner/issuer.
+ *                       Retention: lifetime of the record.
+ */
 const issueSchema = z.object({
   patient_address: z.string()
     .min(1, 'patient_address is required')
@@ -222,7 +251,7 @@ const issueSchema = z.object({
     .max(4294967295, 'dose_series must fit in an unsigned 32-bit integer')
     .optional()
     .describe('Total doses in series'),
-}).refine((r) => r.dose_number === undefined || r.dose_series === undefined || r.dose_number <= r.dose_series, {
+}).strict().refine((r) => r.dose_number === undefined || r.dose_series === undefined || r.dose_number <= r.dose_series, {
   message: 'dose_number must not exceed dose_series',
   path: ['dose_number'],
 });
@@ -234,7 +263,7 @@ const revokeSchema = z.object({
   ])
     .transform((val) => String(val))
     .describe('Token ID to revoke'),
-});
+}).strict();
 
 /**
  * Pagination constants for vaccination list endpoints.
@@ -291,7 +320,7 @@ const paginationQuerySchema = z.object({
       )
       .default(VACCINATION_DEFAULT_PAGE_SIZE)
   ),
-});
+}).strict();
 
 /**
  * Parse pagination params from req.query.
@@ -334,7 +363,7 @@ const idempotencyKeySchema = z.object({
       /^[\x21-\x7E]+$/,
       'Idempotency-Key header must contain only printable ASCII characters'
     ),
-});
+}).strict();
 
 /**
  * Parse and validate the Idempotency-Key header.
@@ -394,7 +423,7 @@ function hashPayload(payload) {
 }
 
 module.exports = {
-  issueSchema: issueRequestV1,
+  issueSchema: issueRequestV1.strict(),
   revokeSchema,
   dateOnlySchema,
   normalizeDate,

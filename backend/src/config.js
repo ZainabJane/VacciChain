@@ -30,6 +30,38 @@ const schema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   // Comma-separated list of allowed origins, e.g. https://app.example.com,https://admin.example.com
   ALLOWED_ORIGINS: z.string().default('http://localhost:3000'),
+  // Whether cross-origin requests may carry credentials (cookies / auth headers).
+  // A wildcard origin is never permitted when this is enabled.
+  CORS_CREDENTIALS: z
+    .string()
+    .default('false')
+    .transform(v => String(v).trim().toLowerCase() === 'true'),
+
+  // TLS / transport security (#189)
+  // Runtime environment: 'production' enables strict TLS enforcement.
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  // Require HTTPS for outbound service/provider URLs. Defaults to true in production.
+  TLS_REQUIRE_HTTPS: z
+    .string()
+    .optional()
+    .transform(v => {
+      if (v === undefined || v === '') return undefined;
+      return String(v).trim().toLowerCase() === 'true';
+    }),
+  // Path to a PEM CA bundle used to verify outbound TLS connections.
+  TLS_CA_CERT_PATH: z.string().optional(),
+  // Path to a client certificate/key pair for mutual TLS to internal services.
+  TLS_CLIENT_CERT_PATH: z.string().optional(),
+  TLS_CLIENT_KEY_PATH: z.string().optional(),
+  // Path to the server certificate/key when the process terminates TLS itself.
+  TLS_SERVER_CERT_PATH: z.string().optional(),
+  TLS_SERVER_KEY_PATH: z.string().optional(),
+  // Minimum TLS protocol version accepted for outbound/inbound connections.
+  TLS_MIN_VERSION: z.enum(['TLSv1.2', 'TLSv1.3']).default('TLSv1.2'),
+  // Extra hostnames permitted to use plain HTTP even when HTTPS is required
+  // (e.g. a loopback sidecar). Comma-separated, exact host matches only.
+  TLS_INSECURE_HOST_ALLOWLIST: z.string().default(''),
+=======
 
   // SEP-10: home domain used as the manage_data key prefix ('<HOME_DOMAIN> auth')
   HOME_DOMAIN: z.string().min(1).default('localhost'),
@@ -169,6 +201,44 @@ const schema = z.object({
       message: 'DEFAULT_PAGE_SIZE must not exceed MAX_RECORD_HISTORY',
     });
   }
+  // Certificate validation must never be disabled via ordinary runtime config.
+  const rejectUnauthorized = String(process.env.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim();
+  if (rejectUnauthorized === '0') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['NODE_TLS_REJECT_UNAUTHORIZED'],
+      message:
+        'NODE_TLS_REJECT_UNAUTHORIZED=0 is not permitted; certificate validation cannot be disabled.',
+    });
+  }
+  if (val.TLS_CLIENT_CERT_PATH && !val.TLS_CLIENT_KEY_PATH) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['TLS_CLIENT_KEY_PATH'],
+      message: 'is required when TLS_CLIENT_CERT_PATH is set',
+    });
+  }
+  if (val.TLS_CLIENT_KEY_PATH && !val.TLS_CLIENT_CERT_PATH) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['TLS_CLIENT_CERT_PATH'],
+      message: 'is required when TLS_CLIENT_KEY_PATH is set',
+    });
+  }
+  if (val.TLS_SERVER_CERT_PATH && !val.TLS_SERVER_KEY_PATH) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['TLS_SERVER_KEY_PATH'],
+      message: 'is required when TLS_SERVER_CERT_PATH is set',
+    });
+  }
+  if (val.TLS_SERVER_KEY_PATH && !val.TLS_SERVER_CERT_PATH) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['TLS_SERVER_CERT_PATH'],
+      message: 'is required when TLS_SERVER_KEY_PATH is set',
+    });
+  }
 });
 
 // Expected network passphrases for each Stellar network.
@@ -263,7 +333,7 @@ function validateConfig(cfg) {
     }
   }
 
-  // --- ALLOWED_ORIGINS entries must be valid URLs ---
+  // --- ALLOWED_ORIGINS entries must be valid origins (#190) ---
   const origins = String(cfg.ALLOWED_ORIGINS || '')
     .split(',')
     .map(o => o.trim())
@@ -272,11 +342,69 @@ function validateConfig(cfg) {
     errors.push('ALLOWED_ORIGINS must contain at least one origin.');
   }
   for (const origin of origins) {
+    if (origin === '*') {
+      if (cfg.CORS_CREDENTIALS) {
+        errors.push(
+          'ALLOWED_ORIGINS must not contain a wildcard ("*") when CORS_CREDENTIALS is enabled.'
+        );
+      }
+      continue;
+    }
+    let parsed;
     try {
-      // eslint-disable-next-line no-new
-      new URL(origin);
+      parsed = new URL(origin);
     } catch {
       errors.push(`ALLOWED_ORIGINS entry "${origin}" is not a valid URL.`);
+      continue;
+    }
+    if (parsed.origin !== origin.replace(/\/$/, '')) {
+      errors.push(
+        `ALLOWED_ORIGINS entry "${origin}" must be a bare origin (scheme://host[:port]) with no path, query or fragment.`
+      );
+    }
+    if (cfg.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+      errors.push(
+        `ALLOWED_ORIGINS entry "${origin}" must use https in production.`
+      );
+    }
+  }
+
+  // --- TLS enforcement (#189) ---
+  const rejectUnauthorized = String(process.env.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim();
+  if (rejectUnauthorized === '0') {
+    errors.push(
+      'NODE_TLS_REJECT_UNAUTHORIZED=0 is not permitted; certificate validation cannot be disabled.'
+    );
+  }
+
+  const requireHttps =
+    cfg.TLS_REQUIRE_HTTPS !== undefined ? cfg.TLS_REQUIRE_HTTPS : cfg.NODE_ENV === 'production';
+  if (requireHttps) {
+    const insecureAllowlist = String(cfg.TLS_INSECURE_HOST_ALLOWLIST || '')
+      .split(',')
+      .map(h => h.trim().toLowerCase())
+      .filter(Boolean);
+    for (const key of ['HORIZON_URL', 'SOROBAN_RPC_URL', 'NONCE_STORE_REDIS_URL', 'DATABASE_URL']) {
+      const value = cfg[key];
+      if (!value) continue;
+      let parsed;
+      try {
+        parsed = new URL(value);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol === 'https:' || parsed.protocol === 'rediss:') continue;
+      if (insecureAllowlist.includes(parsed.hostname.toLowerCase())) continue;
+      errors.push(
+        `${key} must use a TLS-protected scheme (https:// or rediss://) when HTTPS is required; got "${parsed.protocol}".`
+      );
+    }
+  }
+
+  for (const key of ['TLS_CA_CERT_PATH', 'TLS_CLIENT_CERT_PATH', 'TLS_CLIENT_KEY_PATH', 'TLS_SERVER_CERT_PATH', 'TLS_SERVER_KEY_PATH']) {
+    const value = cfg[key];
+    if (value && !fs.existsSync(value)) {
+      errors.push(`${key} points to a file that does not exist: "${value}".`);
     }
   }
 
@@ -450,7 +578,45 @@ function resolveClientIp(req, trustProxy = config.TRUST_PROXY) {
   return peer;
 }
 
+/**
+ * Build the TLS options used for outbound service/provider calls.
+ * Certificate validation is always enabled; there is no configuration path
+ * that can turn it off.
+ *
+ * @param {object} [cfg=config]
+ * @returns {object} Node.js tls.connect / https.request options
+ */
+function getTlsOptions(cfg = config) {
+  const options = {
+    rejectUnauthorized: true,
+    minVersion: cfg.TLS_MIN_VERSION || 'TLSv1.2',
+  };
+  if (cfg.TLS_CA_CERT_PATH) {
+    options.ca = fs.readFileSync(cfg.TLS_CA_CERT_PATH);
+  }
+  if (cfg.TLS_CLIENT_CERT_PATH && cfg.TLS_CLIENT_KEY_PATH) {
+    options.cert = fs.readFileSync(cfg.TLS_CLIENT_CERT_PATH);
+    options.key = fs.readFileSync(cfg.TLS_CLIENT_KEY_PATH);
+  }
+  return options;
+}
+
+/**
+ * Parse the configured CORS allowlist into a normalised array of origins.
+ *
+ * @param {object} [cfg=config]
+ * @returns {string[]}
+ */
+function getAllowedOrigins(cfg = config) {
+  return String(cfg.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(o => o.trim())
+    .filter(Boolean);
+}
+
 module.exports = config;
 module.exports.validateEnv = validateEnv;
 module.exports.resolveClientIp = resolveClientIp;
 module.exports.isTrustedProxy = isTrustedProxy;
+module.exports.getTlsOptions = getTlsOptions;
+module.exports.getAllowedOrigins = getAllowedOrigins;

@@ -13,6 +13,7 @@ const { validateQuery } = require('../middleware/validate');
 const { hasConsented } = require('../indexer/db');
 const { toApiRecords } = require('../schemas/vaccinationRecord');
 const { issueSchema, revokeSchema, vaccinationListQuerySchema } = require('./schemas/vaccination.schemas');
+const { isAllowlisted } = require('../middleware/issuer');
 const { createRateLimiter } = require('../middleware/rateLimit');
 const idempotency = require('../middleware/idempotency');
 
@@ -220,19 +221,21 @@ router.post(
     );
     const timestamp = new Date().toISOString();
 
+    // Data minimization (#187): audit metadata records only the identifiers
+    // required for traceability — no vaccine name, date, or dose details.
     audit({
       actor: req.user.publicKey,
       action: 'vaccination.issue',
       target: patient_address,
       result: 'success',
-      meta: { token_id: result.tokenId, vaccine_name: normalizedVaccineName, date_administered: normalizedDate, dose_number, dose_series },
+      meta: { token_id: result.tokenId },
     });
 
+    // Response is trimmed to the fields the issuance workflow needs; the
+    // transaction hash and ledger are not echoed back to the caller.
     res.json({
       success: true,
       tokenId: result.tokenId,
-      transactionHash: result.hash,
-      ledger: result.ledger,
       timestamp,
       revoked: false,
     });
@@ -244,7 +247,7 @@ router.post(
       action: 'vaccination.issue',
       target: patient_address,
       result: 'failure',
-      meta: { error: errorMessage, requestId: req.requestId },
+      meta: { error: errorMessage },
     });
     const { status, body } = toStableErrorResponse(err);
     res.status(status).json(body);
@@ -331,12 +334,14 @@ router.post(
 
       await invokeContract(process.env.ISSUER_SECRET_KEY, 'revoke_vaccination', args, { requestId: req.requestId });
 
+      // Data minimization (#187): the token id is already the audit target,
+      // so it is not duplicated in metadata.
       audit({
         actor: req.user.publicKey,
         action: 'vaccination.revoke',
         target: String(token_id),
         result: 'success',
-        meta: { token_id, scope: 'record', irreversible: true },
+        meta: { scope: 'record', irreversible: true },
       });
 
       res.json({
@@ -354,7 +359,7 @@ router.post(
         action: 'vaccination.revoke',
         target: String(token_id),
         result: 'failure',
-        meta: { token_id, error: errorMessage, requestId: req.requestId },
+        meta: { error: errorMessage },
       });
       const { status, body } = toStableErrorResponse(err);
       res.status(status).json(body);
@@ -480,7 +485,8 @@ router.post('/batch-verify', authMiddleware, batchVerifyLimiter, async (req, res
 
   const invalid = wallets.find((w) => typeof w !== 'string' || !StellarSdk.StrKey.isValidEd25519PublicKey(w));
   if (invalid !== undefined) {
-    return res.status(400).json({ error: `Invalid Stellar public key: ${invalid}` });
+    // Data minimization (#187): do not echo the caller-supplied value back.
+    return res.status(400).json({ error: 'wallets must contain only valid Stellar public keys' });
   }
 
   try {
@@ -502,10 +508,9 @@ router.post('/batch-verify', authMiddleware, batchVerifyLimiter, async (req, res
   } catch (err) {
     if (err instanceof SorobanTimeoutError) return sendRpcTimeout(res);
     const errorMessage = resolveContractErrorMessage(err);
-    next(new AppError('rpc_error', errorMessage, 500));
+    return next(new AppError('rpc_error', errorMessage, 500));
   }
-  }
-);
+});
 
 // GET /vaccination/:wallet — fetch paginated records for a wallet
 // #45: patients may only read their own wallet; issuers (re-verified on-chain) and admins may read any.
@@ -544,14 +549,14 @@ router.get(
 
       // Revocation is record-level: expose per-record status so verifiers can
       // ignore revoked records while still trusting the wallet's remaining ones.
-      const records = sorted.map((record) => ({
+      // Data minimization (#187): records are projected through toApiRecords so
+      // only allowlisted fields leave the API; raw contract fields are dropped.
+      const total = sorted.length;
+      const start = (rawPage - 1) * rawLimit;
+      const data = toApiRecords(sorted.slice(start, start + rawLimit)).map((record) => ({
         ...record,
         revoked: Boolean(record.revoked),
       }));
-
-      const total = records.length;
-      const start = (rawPage - 1) * rawLimit;
-      const data = toApiRecords(sorted.slice(start, start + rawLimit));
       const hasMore = start + data.length < total;
 
       res.json({

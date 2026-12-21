@@ -176,6 +176,40 @@ variable "trust_proxy_hops" {
   description = "Number of trusted proxy hops in front of the backend (matches ALB topology)."
 }
 
+# TLS termination and in-transit encryption (backlog #189).
+# Staging mirrors the production TLS boundary: the public ALB terminates TLS
+# with a managed ACM certificate and a modern policy, plaintext HTTP is
+# redirected to HTTPS, and internal service-to-service calls use verified TLS.
+# Certificate validation is intentionally not exposed as a variable so it
+# cannot be disabled by ordinary runtime configuration.
+variable "tls_policy" {
+  type        = string
+  description = "ALB listener TLS security policy (must be a modern policy; legacy policies are rejected)."
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  validation {
+    condition     = can(regex("^ELBSecurityPolicy-TLS13-", var.tls_policy))
+    error_message = "tls_policy must be a TLS 1.3-capable ELB security policy (ELBSecurityPolicy-TLS13-*)."
+  }
+}
+
+variable "domain_name" {
+  type        = string
+  description = "Public DNS name fronted by the ALB (covered by the managed ACM certificate)."
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain_name))
+    error_message = "domain_name must be a valid lowercase DNS name."
+  }
+}
+
+variable "hosted_zone_id" {
+  type        = string
+  description = "Route 53 hosted zone ID used for ACM DNS validation records."
+  validation {
+    condition     = can(regex("^Z[0-9A-Z]{1,32}$", var.hosted_zone_id))
+    error_message = "hosted_zone_id must be a Route 53 hosted zone ID."
+  }
+}
+
 locals {
   env = "staging"
 
@@ -183,9 +217,21 @@ locals {
   # count is used rather than a blanket `true` so only the ALB is trusted.
   trust_proxy_setting = tostring(var.trust_proxy_hops)
 
+  # Internal service-to-service URL. Uses HTTPS against the private service
+  # discovery name so analytics -> backend traffic is encrypted in transit and
+  # the backend certificate is verified against the internal trust bundle.
+  analytics_backend_url = "https://backend.${local.env}.vaccichain.internal"
+
   backend_environment = {
     PERSISTENCE_MODE = var.persistence_mode
     TRUST_PROXY      = local.trust_proxy_setting
+
+    # Enforce verified TLS for outbound provider and service calls. These are
+    # hard-coded (not variables) so certificate validation cannot be turned off
+    # through runtime configuration.
+    TLS_VERIFY_CERTS     = "true"
+    TLS_MIN_VERSION      = "1.2"
+    INTERNAL_TLS_ENABLED = "true"
   }
 }
 
@@ -264,6 +310,10 @@ module "ecs" {
   # Explicit HTTP -> HTTPS redirect (plaintext application traffic rejected).
   http_redirect_to_https = true
 
+  # Internal service-to-service traffic must use verified TLS (backlog #189).
+  internal_tls_enabled = true
+  internal_tls_verify  = true
+
   # Private service discovery for analytics -> backend calls.
   service_discovery_namespace_arn  = aws_service_discovery_private_dns_namespace.internal.arn
   service_discovery_namespace_name = aws_service_discovery_private_dns_namespace.internal.name
@@ -291,3 +341,7 @@ output "alb_dns_name" { value = module.ecs.alb_dns_name }
 output "persistence_mode" { value = var.persistence_mode }
 
 output "trust_proxy_hops" { value = var.trust_proxy_hops }
+
+output "tls_policy" { value = var.tls_policy }
+
+output "analytics_backend_url" { value = local.analytics_backend_url }

@@ -122,6 +122,8 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 | B-E1 | Elevation of Privilege | Patient JWT used to call issuer-only `/vaccination/issue` | `issuerMiddleware` checks `req.user.role === 'issuer'` after `authMiddleware` | Low |
 | B-E2 | Elevation of Privilege | Verifier API key used to call authenticated patient/issuer routes | Verifier routes use `verifierApiKey` middleware, not JWT; separate middleware chains | Low |
 | B-E3 | Elevation of Privilege | `ADMIN_SECRET_KEY` used for `register_patient` on behalf of patient | `register_patient` calls `patient.require_auth()` on-chain — backend cannot satisfy this with admin key alone. **Frontend must build an unsigned tx and have the patient sign via Freighter before mainnet.** | **High — must fix before mainnet** |
+| B-S4 | Spoofing | Cross-site request forgery — a malicious origin causes a logged-in user's browser to issue a state-changing request with ambient credentials | Credential transport is bearer-based (JWT in `Authorization: Bearer`, verifier key in `X-API-Key`), not cookie-based, so browsers do not attach credentials automatically to cross-site requests. Defence-in-depth: state-changing routes reject requests whose `Origin`/`Referer` is not in the configured allowlist, and any future cookie-based session must use `SameSite=Strict`/`Lax` plus a CSRF token. See §4.8 | Low — no ambient cookie credentials today; residual risk only if cookie auth is introduced without the controls in §4.8 |
+=======
 
 ### 4.3 Frontend (React / Freighter)
 
@@ -209,6 +211,40 @@ Every public argument and stored collection has a documented maximum, enforced *
 
 Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-limit inputs fail with a validation error **without mutating storage or emitting events**.
 
+### 4.8 CSRF Analysis: Credential Transport and Controls (issue #192)
+
+**Credential transport (confirmed):** the backend does **not** use cookie-based authentication state. All authenticated requests carry explicit credentials in headers:
+
+| Caller | Credential | Transport | Browser auto-attaches? |
+|---|---|---|---|
+| Patient / issuer | SEP-10 JWT | `Authorization: Bearer <jwt>` | No — must be set by application JS |
+| Verifier | API key | `X-API-Key: <key>` | No — must be set by application JS |
+| Analytics service | none today (see A-S1 / OR-2) | — | — |
+
+Because no session cookie is issued or read, a cross-site page cannot cause the browser to attach authentication state to a forged request: a cross-origin `fetch`/form submission without the `Authorization` header is unauthenticated and is rejected by `authMiddleware` / `issuerMiddleware` / `verifierApiKey`. CSRF is therefore **not exploitable against the current design**. The controls below are required to keep it that way and to cover the case where cookie-based sessions are introduced (e.g. OR-3, moving the JWT to an `httpOnly` cookie).
+
+**State-changing endpoints (must be protected if cookie auth is ever added):**
+
+| Method | Path | Auth | Effect |
+|---|---|---|---|
+| POST | `/auth/sep10` | none (challenge/verify) | Issues JWT; consumes nonce |
+| POST | `/vaccination/issue` | issuer JWT | Mints on-chain record |
+| POST | `/vaccination/revoke` | issuer JWT | Revokes on-chain record |
+| POST | `/patients/register` | patient JWT (target: patient-signed tx, OR-1) | Registers patient |
+| POST | `/batch/verify` | verifier API key | Bulk read (no state change, but rate-limited) |
+| POST | `/admin/issuers` (add/remove) | admin JWT | Mutates issuer allowlist |
+
+**Applicable CSRF controls:**
+
+1. **Origin/Referer validation on state-changing requests.** For every non-`GET`/`HEAD`/`OPTIONS` request, the backend compares the `Origin` header (falling back to the `Referer` origin) against the configured frontend allowlist (the same list used for CORS, OR-7). Requests with a missing or non-allowlisted origin are rejected with `403` before any handler runs. Requests with neither `Origin` nor `Referer` (e.g. server-to-server) are only accepted when they carry an explicit `Authorization`/`X-API-Key` credential, since those cannot be forged by a browser.
+2. **No ambient credentials.** Continue to require `Authorization: Bearer` / `X-API-Key` headers; never accept a JWT from a cookie or query string.
+3. **SameSite cookies (if cookie auth is introduced).** Any session cookie must be set with `HttpOnly`, `Secure`, and `SameSite=Strict` (or `Lax` where top-level navigation must work), and scoped to the API path.
+4. **CSRF tokens (if cookie auth is introduced).** Cookie-authenticated state-changing requests must also carry a per-session synchronizer token (double-submit cookie or header token) validated server-side; token mismatch returns `403`.
+5. **CORS allowlist.** `Access-Control-Allow-Origin` restricted to the production frontend domain with `Access-Control-Allow-Credentials` **not** enabled unless cookie auth is adopted (OR-7).
+6. **Content-Type enforcement.** State-changing endpoints accept only `application/json`, preventing simple cross-site form submissions (`application/x-www-form-urlencoded`, `multipart/form-data`, `text/plain`) from reaching handlers.
+
+**Tests (acceptance criterion):** automated tests assert that state-changing endpoints (`/vaccination/issue`, `/vaccination/revoke`, `/patients/register`, `/admin/issuers`, `/auth/sep10`) reject requests with a foreign `Origin` (e.g. `https://evil.example`) and with no credential, returning `403`/`401` without mutating state; and that a request with an allowlisted origin plus a valid bearer credential succeeds. These tests must remain green if cookie auth is introduced, at which point the CSRF-token assertions become mandatory.
+
 ---
 
 ## 5. Open Risks (Prioritized)
@@ -230,6 +266,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | If JWT storage moves to `httpOnly` cookies (OR-3), authentication becomes ambient and CSRF becomes applicable | **Medium** | Backend + Frontend | When adopting cookie auth, enforce `SameSite=Strict`/`Lax`, `Secure`, `HttpOnly`, add CSRF tokens, and keep Origin/Referer validation (§4.8) |
+=======
 
 ---
 
@@ -248,6 +286,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] Input/collection bounds (§4.7) enforced with boundary tests passing
 - [ ] OR-13: Trusted proxy configuration verified; shared rate limiter in place for multi-instance deployment
 - [ ] OR-14: Log redaction tests cover all request/error serializers
+- [ ] OR-16: CSRF controls (§4.8) verified — Origin/Referer validation on state-changing routes, no cookie-based credentials without SameSite + CSRF tokens, cross-origin state-change tests green
+=======
 - [ ] Database integrity checks enabled at startup and readiness; operator alerting wired for corruption
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
 - [ ] All secret keys rotated from testnet values
@@ -264,3 +304,5 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
+| 2026-04-28 | 1.3 | — | Added CSRF analysis: credential transport, state-changing endpoints, and CSRF controls (§4.8, OR-16, issue #192) |
+=======

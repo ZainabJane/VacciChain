@@ -1,3 +1,4 @@
+const https = require('https');
 const StellarSdk = require('@stellar/stellar-sdk');
 const config = require('../config');
 const logger = require('../logger');
@@ -21,6 +22,45 @@ const {
   VACCINATIONS_CONTRACT_ID: CONTRACT_ID,
 } = config;
 
+// Issue #189: certificate validation must never be disabled at runtime.
+// Any insecure TLS override (e.g. NODE_TLS_REJECT_UNAUTHORIZED=0) is rejected
+// outright rather than silently honoured.
+const INSECURE_TLS_ENV_VARS = [
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'SOROBAN_TLS_REJECT_UNAUTHORIZED',
+  'STELLAR_TLS_REJECT_UNAUTHORIZED',
+];
+
+function assertTlsVerificationEnabled() {
+  for (const name of INSECURE_TLS_ENV_VARS) {
+    const value = process.env[name];
+    if (value === undefined || value === '') continue;
+    const normalized = String(value).trim().toLowerCase();
+    if (normalized === '0' || normalized === 'false' || normalized === 'no') {
+      throw new SorobanPermanentError(
+        `Insecure TLS configuration rejected: ${name}=${value}. ` +
+        'Certificate validation cannot be disabled (issue #189).'
+      );
+    }
+  }
+  if (typeof process.env.NODE_TLS_REJECT_UNAUTHORIZED === 'undefined') {
+    // Default to strict verification when unset.
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
+  }
+}
+
+/**
+ * Build the HTTPS agent used for all outbound Soroban RPC calls.
+ * Always verifies peer certificates; there is no runtime switch to disable it.
+ */
+function buildVerifiedHttpsAgent() {
+  assertTlsVerificationEnabled();
+  return new https.Agent({
+    rejectUnauthorized: true,
+    keepAlive: true,
+  });
+}
+
 // Fee in stroops (1 XLM = 10_000_000 stroops). Minimum is 100.
 const TX_FEE = String(process.env.SOROBAN_FEE || 100);
 // Inclusion tip in stroops for priority during congestion (0 = no tip).
@@ -32,11 +72,17 @@ const TX_TIP = process.env.SOROBAN_TIP ? String(process.env.SOROBAN_TIP) : undef
  * @param {string} [requestId] - Correlation ID for this workflow
  */
 function getRpcServer(requestId) {
-  const server = new StellarSdk.SorobanRpc.Server(SOROBAN_RPC_URL);
+  assertTlsVerificationEnabled();
+  const server = new StellarSdk.SorobanRpc.Server(SOROBAN_RPC_URL, {
+    allowHttp: false,
+    httpsAgent: buildVerifiedHttpsAgent(),
+  });
   const correlationId = requestId || getRequestId();
   if (correlationId && server && server.httpClient && server.httpClient.defaults) {
     server.httpClient.defaults.headers = server.httpClient.defaults.headers || {};
     server.httpClient.defaults.headers['X-Request-ID'] = correlationId;
+    // Hard-block any attempt to relax TLS verification on the shared client.
+    server.httpClient.defaults.httpsAgent = buildVerifiedHttpsAgent();
   }
   return server;
 }
@@ -404,6 +450,8 @@ async function getPendingAdmin() {
 
 module.exports = {
   getRpcServer,
+  assertTlsVerificationEnabled,
+  buildVerifiedHttpsAgent,
   invokeContract,
   simulateContract,
   mintVaccination,

@@ -15,6 +15,170 @@ const router = express.Router();
 const verifyCache = new Map();
 const CACHE_TTL = 60 * 1000; // 60 seconds
 
+// Data-minimization policy (Backlog 187): verification responses only carry the
+// fields required to make a verification decision. Identifiers and metadata that
+// are not needed for verification (patient names, dates of birth, contact
+// details, free-form notes, internal ids, etc.) are stripped before a record is
+// returned or cached.
+const VERIFICATION_RECORD_FIELDS = Object.freeze([
+  'vaccine_name',
+  'vaccine_type',
+  'date_administered',
+  'dose_number',
+  'issuer',
+  'status',
+  'revoked',
+]);
+
+/**
+ * Project a record down to the minimal set of fields required for verification.
+ * Returns null for non-object input so callers can filter safely.
+ */
+function toVerificationRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const minimal = {};
+  for (const field of VERIFICATION_RECORD_FIELDS) {
+    if (record[field] !== undefined) minimal[field] = record[field];
+  }
+  return minimal;
+}
+
+function toVerificationRecords(records) {
+  if (!Array.isArray(records)) return [];
+  return records.map(toVerificationRecord).filter(Boolean);
+}
+
+/**
+ * Minimal per-wallet verification result used by the batch endpoint.
+ * Only the verification status and the minimal record projection are returned.
+ */
+function toVerificationSummary(wallet, vaccinated, records) {
+  const minimalRecords = toVerificationRecords(records);
+  const status = deriveStatus(vaccinated, minimalRecords);
+  return {
+    wallet,
+    status,
+    verified: status === VERIFY_STATUS.VALID,
+    records: minimalRecords,
+  };
+}
+======
+
+<<<<<<< SEARCH
+    const now = Date.now();
+    const cached = verifyCache.get(wallet);
+    if (cached && (now - cached.timestamp < CACHE_TTL)) {
+      const { records, meta } = paginateRecords(cached.records, pagination);
+      return res.json({
+        wallet,
+        status: cached.status,
+        verified: cached.status === VERIFY_STATUS.VALID,
+        records,
+        meta
+      });
+    }
+
+    try {
+      const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
+      const records = toApiRecords(rawRecords);
+      const status = deriveStatus(vaccinated, records);
+
+      verifyCache.set(wallet, {
+        status,
+        vaccinated,
+        records: activeRecords,
+        timestamp: now
+      });
+
+      audit({
+        actor: ip,
+        action: 'verify.public_lookup',
+        target: wallet,
+        result: 'success',
+        meta: { ip, status },
+      });
+
+      const { records: page, meta } = paginateRecords(records, pagination);
+      res.json({
+        wallet,
+        status,
+        verified: status === VERIFY_STATUS.VALID,
+        records: page,
+        meta
+      });
+    } catch (err) {
+      const errorMessage = resolveContractErrorMessage(err);
+      audit({ actor: ip, action: 'verify.public_lookup', target: wallet, result: 'failure', meta: { error: errorMessage, ip } });
+
+      // An RPC/contract failure is "unavailable" — never a positive verification
+      // result, and never a negative determination either.
+      const unavailable = isUnavailableError(err);
+      res.status(unavailable ? 503 : 500).json({
+        wallet,
+        status: VERIFY_STATUS.UNAVAILABLE,
+        verified: false,
+        error: errorMessage,
+        requestId: req.id
+      });
+    }
+=======
+    const now = Date.now();
+    const cached = verifyCache.get(wallet);
+    if (cached && (now - cached.timestamp < CACHE_TTL)) {
+      const { records, meta } = paginateRecords(cached.records, pagination);
+      return res.json({
+        wallet,
+        status: cached.status,
+        verified: cached.status === VERIFY_STATUS.VALID,
+        records,
+        meta
+      });
+    }
+
+    try {
+      const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
+      const records = toVerificationRecords(toApiRecords(rawRecords));
+      const status = deriveStatus(vaccinated, records);
+
+      verifyCache.set(wallet, {
+        status,
+        vaccinated,
+        records,
+        timestamp: now
+      });
+
+      audit({
+        actor: ip,
+        action: 'verify.public_lookup',
+        target: wallet,
+        result: 'success',
+        meta: { status },
+      });
+
+      const { records: page, meta } = paginateRecords(records, pagination);
+      res.json({
+        wallet,
+        status,
+        verified: status === VERIFY_STATUS.VALID,
+        records: page,
+        meta
+      });
+    } catch (err) {
+      const errorMessage = resolveContractErrorMessage(err);
+      audit({ actor: ip, action: 'verify.public_lookup', target: wallet, result: 'failure', meta: { error: errorMessage } });
+
+      // An RPC/contract failure is "unavailable" — never a positive verification
+      // result, and never a negative determination either.
+      const unavailable = isUnavailableError(err);
+      res.status(unavailable ? 503 : 500).json({
+        wallet,
+        status: VERIFY_STATUS.UNAVAILABLE,
+        verified: false,
+        error: errorMessage,
+        requestId: req.id
+      });
+    }
+
 // Maximum number of records returned in a single verification response.
 // Histories longer than this are truncated; clients can page through the
 // remainder using the `limit` and `offset` query parameters.
@@ -523,16 +687,18 @@ router.post(
     const results = await mapWithConcurrency(wallets, BATCH_CONCURRENCY, async (wallet) => {
       const cached = verifyCache.get(wallet);
       if (cached && (now - cached.timestamp < CACHE_TTL)) {
-        return { wallet, vaccinated: cached.vaccinated, verified: cached.vaccinated, records: cached.records };
+        return toVerificationSummary(wallet, cached.vaccinated, cached.records);
       }
       const { vaccinated, records } = await verifyVaccination(wallet, { requestId });
-      verifyCache.set(wallet, { vaccinated, records, timestamp: now });
-      return { wallet, vaccinated, verified: vaccinated, records };
+      const minimalRecords = toVerificationRecords(records);
+      const status = deriveStatus(vaccinated, minimalRecords);
+      verifyCache.set(wallet, { status, vaccinated, records: minimalRecords, timestamp: now });
+      return toVerificationSummary(wallet, vaccinated, minimalRecords);
     });
 
     const items = results.map((result, index) => {
       if (result.ok) {
-        return { index, wallet: wallets[index], ok: true, ...result.value };
+        return { index, ok: true, ...result.value };
       }
       const errorMessage = resolveContractErrorMessage(result.error);
       return {
@@ -549,11 +715,10 @@ router.post(
       action: 'verify.batch',
       target: `${wallets.length} wallets`,
       result: failed === 0 ? 'success' : 'partial_failure',
-      meta: { requestId, total: wallets.length, failed },
+      meta: { total: wallets.length, failed },
     });
 
     res.json({
-      requestId,
       total: wallets.length,
       succeeded: wallets.length - failed,
       failed,
@@ -602,13 +767,13 @@ router.get(
 
     try {
       const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
-      const records = toApiRecords(rawRecords);
+      const records = toVerificationRecords(toApiRecords(rawRecords));
       const status = deriveStatus(vaccinated, records);
 
       verifyCache.set(wallet, {
         status,
         vaccinated,
-        records: activeRecords,
+        records,
         timestamp: now
       });
 
@@ -617,7 +782,7 @@ router.get(
         action: 'verify.lookup',
         target: wallet,
         result: 'success',
-        meta: req.verifier ? { verifier_label: req.verifier.label, status } : { status },
+        meta: { status },
       });
 
       const { records: page, meta } = paginateRecords(records, pagination);
@@ -649,8 +814,9 @@ router.get(
 );
 
 router.verifyCache = verifyCache;
-router.toPublicRecord = toPublicRecord;
-router.toPublicRecords = toPublicRecords;
+router.toVerificationRecord = toVerificationRecord;
+router.toVerificationRecords = toVerificationRecords;
+router.VERIFICATION_RECORD_FIELDS = VERIFICATION_RECORD_FIELDS;
 router.VERIFY_STATUS = VERIFY_STATUS;
 router.MAX_RECORDS_LIMIT = MAX_RECORDS_LIMIT;
 router.DEFAULT_RECORDS_LIMIT = DEFAULT_RECORDS_LIMIT;

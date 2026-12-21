@@ -95,6 +95,89 @@ describe('validateEnv', () => {
       );
     });
   });
+
+  describe('TLS enforcement', () => {
+    it('rejects NODE_TLS_REJECT_UNAUTHORIZED=0 in production', () => {
+      expect(() =>
+        validateEnv({
+          ...valid,
+          NODE_ENV: 'production',
+          NODE_TLS_REJECT_UNAUTHORIZED: '0',
+        })
+      ).toThrow(/NODE_TLS_REJECT_UNAUTHORIZED/);
+    });
+
+    it('rejects insecure TLS flags in production', () => {
+      for (const flag of [
+        'TLS_INSECURE_SKIP_VERIFY',
+        'NODE_TLS_INSECURE',
+        'ALLOW_INSECURE_TLS',
+        'INSECURE_TLS',
+      ]) {
+        expect(() =>
+          validateEnv({ ...valid, NODE_ENV: 'production', [flag]: 'true' })
+        ).toThrow(new RegExp(flag));
+      }
+    });
+
+    it('rejects plaintext http URLs for service endpoints in production', () => {
+      expect(() =>
+        validateEnv({
+          ...valid,
+          NODE_ENV: 'production',
+          HORIZON_URL: 'http://horizon-testnet.stellar.org',
+        })
+      ).toThrow(/HORIZON_URL/);
+      expect(() =>
+        validateEnv({
+          ...valid,
+          NODE_ENV: 'production',
+          SOROBAN_RPC_URL: 'http://soroban-testnet.stellar.org',
+        })
+      ).toThrow(/SOROBAN_RPC_URL/);
+    });
+  });
+
+  describe('CORS allowlist configuration', () => {
+    it('accepts an explicit list of https origins', () => {
+      expect(() =>
+        validateEnv({
+          ...valid,
+          NODE_ENV: 'production',
+          CORS_ORIGINS: 'https://app.example.com,https://admin.example.com',
+        })
+      ).not.toThrow();
+    });
+
+    it('rejects a wildcard origin combined with credentials', () => {
+      expect(() =>
+        validateEnv({
+          ...valid,
+          NODE_ENV: 'production',
+          CORS_ORIGINS: '*',
+          CORS_CREDENTIALS: 'true',
+        })
+      ).toThrow(/CORS_ORIGINS/);
+    });
+
+    it('rejects malformed origin values', () => {
+      for (const bad of ['not-a-url', 'https://', 'ftp://app.example.com', 'app.example.com']) {
+        expect(() =>
+          validateEnv({ ...valid, NODE_ENV: 'production', CORS_ORIGINS: bad })
+        ).toThrow(/CORS_ORIGINS/);
+      }
+    });
+
+    it('rejects plaintext http origins in production', () => {
+      expect(() =>
+        validateEnv({
+          ...valid,
+          NODE_ENV: 'production',
+          CORS_ORIGINS: 'http://app.example.com',
+        })
+      ).toThrow(/CORS_ORIGINS/);
+    });
+  });
 });
 
 describe('validateConfig', () => {
@@ -181,6 +264,47 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ ...baseConfig, PORT: -1 })).toThrow();
     expect(exitSpy).not.toHaveBeenCalled();
     exitSpy.mockRestore();
+  });
+
+  it('rejects disabling certificate validation in production', () => {
+    expect(() =>
+      validateConfig({
+        ...baseConfig,
+        NODE_ENV: 'production',
+        NODE_TLS_REJECT_UNAUTHORIZED: '0',
+      })
+    ).toThrow(/NODE_TLS_REJECT_UNAUTHORIZED/);
+  });
+
+  it('rejects insecure TLS flags in production', () => {
+    expect(() =>
+      validateConfig({
+        ...baseConfig,
+        NODE_ENV: 'production',
+        ALLOW_INSECURE_TLS: 'true',
+      })
+    ).toThrow(/ALLOW_INSECURE_TLS/);
+  });
+
+  it('rejects wildcard CORS origins with credentials in production', () => {
+    expect(() =>
+      validateConfig({
+        ...baseConfig,
+        NODE_ENV: 'production',
+        CORS_ORIGINS: '*',
+        CORS_CREDENTIALS: 'true',
+      })
+    ).toThrow(/CORS_ORIGINS/);
+  });
+
+  it('rejects malformed CORS origins in production', () => {
+    expect(() =>
+      validateConfig({
+        ...baseConfig,
+        NODE_ENV: 'production',
+        CORS_ORIGINS: 'https://app.example.com,not-a-url',
+      })
+    ).toThrow(/CORS_ORIGINS/);
   });
 });
 

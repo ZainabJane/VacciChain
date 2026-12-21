@@ -236,3 +236,142 @@ describe('authMiddleware — wrong role', () => {
     expect(next).not.toHaveBeenCalled();
   });
 });
+
+describe('authMiddleware — credential transport (Issue #192)', () => {
+  it('authenticates via the Authorization: Bearer header', () => {
+    const token = signToken(validPayload());
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user).toMatchObject({ role: 'patient', wallet: WALLET });
+  });
+
+  it('does not accept a token supplied only via a cookie', () => {
+    const token = signToken(validPayload());
+    const req = { headers: { cookie: `token=${token}` } };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Missing authorization header' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('does not accept a token supplied only via a cookie named authorization', () => {
+    const token = signToken(validPayload());
+    const req = { headers: { cookie: `authorization=Bearer ${token}` } };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('ignores cookies when a valid Bearer header is present', () => {
+    const token = signToken(validPayload());
+    const req = {
+      headers: {
+        authorization: `Bearer ${token}`,
+        cookie: 'session=unrelated-cookie-value',
+      },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user).toMatchObject({ role: 'patient', wallet: WALLET });
+  });
+});
+
+describe('authMiddleware — cross-origin state-changing requests (Issue #192)', () => {
+  const ORIGIN = 'https://app.example.test';
+  const UNTRUSTED_ORIGIN = 'https://evil.example.test';
+
+  function makeStateChangingReq(token, extraHeaders = {}) {
+    return {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...extraHeaders,
+      },
+    };
+  }
+
+  it('allows a state-changing request from the trusted origin', () => {
+    const token = signToken(validPayload());
+    const req = makeStateChangingReq(token, { origin: ORIGIN });
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user).toMatchObject({ role: 'patient', wallet: WALLET });
+  });
+
+  it('rejects a state-changing request from an untrusted origin', () => {
+    const token = signToken(validPayload());
+    const req = makeStateChangingReq(token, { origin: UNTRUSTED_ORIGIN });
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Untrusted request origin' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('rejects a state-changing request with a mismatched Referer origin', () => {
+    const token = signToken(validPayload());
+    const req = makeStateChangingReq(token, {
+      referer: `${UNTRUSTED_ORIGIN}/attack`,
+    });
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('allows a read-only request from an untrusted origin', () => {
+    const token = signToken(validPayload());
+    const req = {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        origin: UNTRUSTED_ORIGIN,
+      },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a state-changing request with no Origin or Referer when credentials are present', () => {
+    const token = signToken(validPayload());
+    const req = makeStateChangingReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+});

@@ -64,22 +64,41 @@ export default function VerifyPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [lastAddress, setLastAddress] = useState('');
+  const requestIdRef = useRef(0);
 
   const verify = async (address) => {
     const trimmed = address.trim();
+    const requestId = ++requestIdRef.current;
     setLastAddress(trimmed);
     setLoading(true);
     setResult(null);
     setResultWallet(null);
     setError(null);
-    setLastAddress(trimmed);
     try {
-      const res = await fetch(`/v1/verify/${trimmed}`);
+      // Send only the public wallet address needed for verification; no extra
+      // identifiers, cookies, or metadata are attached to the request.
+      const res = await fetch(`/v1/verify/${encodeURIComponent(trimmed)}`, {
+        credentials: 'omit',
+        headers: { Accept: 'application/json' },
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       if (requestId !== requestIdRef.current) return;
-      setResult(data);
-      setResultWallet(address);
+      // Keep only the fields required to render the verification outcome.
+      setResult({
+        vaccinated: Boolean(data.vaccinated),
+        revoked: Boolean(data.revoked),
+        record_count: typeof data.record_count === 'number' ? data.record_count : undefined,
+        records: Array.isArray(data.records)
+          ? data.records.map((r) => ({
+              token_id: r.token_id,
+              vaccine_name: r.vaccine_name,
+              date_administered: r.date_administered,
+              revoked: Boolean(r.revoked),
+            }))
+          : undefined,
+      });
+      setResultWallet(trimmed);
     } catch (e) {
       if (requestId !== requestIdRef.current) return;
       const message = sanitizeMessage(e.message);
@@ -128,12 +147,8 @@ export default function VerifyPage() {
     setResultWallet(null);
     setError(null);
     setLoading(false);
-    const trimmed = value.trim();
-    if (trimmed) {
-      setSearchParams({ wallet: trimmed }, { replace: true });
-    } else {
-      setSearchParams({}, { replace: true });
-    }
+    // Do not mirror the wallet address into the URL while typing; the address
+    // is only placed in the query string once the user submits a valid key.
   };
 
   const handleVerify = (e) => {
@@ -150,7 +165,7 @@ export default function VerifyPage() {
     }
     setValidationError(null);
     if (trimmed !== urlWallet) {
-      setSearchParams({ wallet: trimmed });
+      setSearchParams({ wallet: trimmed }, { replace: true });
     } else {
       verify(trimmed);
     }
@@ -219,7 +234,7 @@ export default function VerifyPage() {
             <CopyButton text={resultWallet} label="wallet address" />
           </p>
           <div style={{ marginTop: '1rem' }}>
-            {result.records?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={result.wallet} />)}
+            {result.records?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={resultWallet} />)}
           </div>
         </div>
       )}

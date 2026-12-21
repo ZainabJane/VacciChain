@@ -5,6 +5,66 @@ const { ERROR_CODES, sendError } = require('../errors');
 const REQUIRED_CLAIMS = ['sub', 'role', 'wallet', 'exp'];
 
 /**
+ * Credential transport (#192): authentication state is carried exclusively in
+ * the `Authorization: Bearer <jwt>` header. No cookie is ever read or set by
+ * this middleware, so the browser does not attach credentials automatically
+ * and classic cookie-based CSRF does not apply to these routes.
+ *
+ * As defence in depth for state-changing requests, `requireTrustedOrigin`
+ * rejects requests whose `Origin` (or, when absent, `Referer`) is not in the
+ * configured allowlist. Requests with neither header (e.g. server-to-server
+ * clients) are allowed only when they do not carry browser session hints.
+ */
+function getAllowedOrigins() {
+  const raw = process.env.ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '';
+  return raw
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
+function originOf(value) {
+  if (!value) return null;
+  try {
+    return new URL(value).origin;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Reject state-changing requests coming from an untrusted browser origin.
+ * Safe methods (GET/HEAD/OPTIONS) pass through untouched.
+ */
+function requireTrustedOrigin(req, res, next) {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+
+  const allowed = getAllowedOrigins();
+  const origin = originOf(req.headers.origin) || originOf(req.headers.referer);
+
+  if (!origin) {
+    // No browser origin information: allow non-browser clients (no cookies are
+    // used for auth), but refuse if a cookie header is present since that
+    // would indicate a credentialed browser flow we do not support.
+    if (req.headers.cookie) {
+      return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, 'Cross-site request blocked: untrusted origin');
+    }
+    return next();
+  }
+
+  if (allowed.length === 0) {
+    // Fail closed when no allowlist is configured and a browser origin is sent.
+    return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, 'Cross-site request blocked: origin not allowed');
+  }
+
+  if (!allowed.includes(origin)) {
+    return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, 'Cross-site request blocked: untrusted origin');
+  }
+  return next();
+}
+
+/**
  * Verify a bearer token against the active keys (#47).
  *
  * The matching `kid` is tried first, then the other active keys so tokens
@@ -163,3 +223,5 @@ module.exports = authMiddleware;
 module.exports.adminAuthMiddleware = adminAuthMiddleware;
 module.exports.requireWalletAccess = requireWalletAccess;
 module.exports.verifyBearer = verifyBearer;
+module.exports.requireTrustedOrigin = requireTrustedOrigin;
+module.exports.getAllowedOrigins = getAllowedOrigins;

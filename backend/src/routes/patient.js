@@ -54,15 +54,16 @@ router.post('/register', authMiddleware, validate(registerSchema), async (req, r
       result: 'success',
     });
 
+    // Minimized payload: only the fields the registration workflow requires.
     res.json({ success: true, wallet: publicKey });
   } catch (err) {
     const errorMessage = resolveContractErrorMessage(err);
+    // Audit records only actor/target/action/result; no error metadata is retained.
     audit({
       actor: publicKey,
       action: 'patient.register',
       target: publicKey,
       result: 'failure',
-      meta: { error: errorMessage },
     });
     res.status(500).json({ error: errorMessage });
   }

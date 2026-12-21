@@ -76,6 +76,130 @@ const SENSITIVE_KEYS = new Set([
   'session_id',
 ]);
 
+// Patient-identifying fields that must never reach logs (data minimization policy #187).
+const PATIENT_KEYS = new Set([
+  // Direct identifiers
+  'patientid',
+  'patient_id',
+  'patient',
+  'patientname',
+  'patient_name',
+  'firstname',
+  'first_name',
+  'lastname',
+  'last_name',
+  'fullname',
+  'full_name',
+  'givenname',
+  'given_name',
+  'familyname',
+  'family_name',
+  'dateofbirth',
+  'date_of_birth',
+  'dob',
+  'birthdate',
+  'birth_date',
+  'ssn',
+  'socialsecuritynumber',
+  'social_security_number',
+  'nationalid',
+  'national_id',
+  'passport',
+  'passportnumber',
+  'passport_number',
+  'email',
+  'emailaddress',
+  'email_address',
+  'phone',
+  'phonenumber',
+  'phone_number',
+  'mobile',
+  'mobilenumber',
+  'mobile_number',
+  'address',
+  'streetaddress',
+  'street_address',
+  'homeaddress',
+  'home_address',
+  'postalcode',
+  'postal_code',
+  'zipcode',
+  'zip_code',
+  'ipaddress',
+  'ip_address',
+  'clientip',
+  'client_ip',
+  'remoteaddress',
+  'remote_address',
+  'useragent',
+  'user_agent',
+  // Wallet / blockchain identifiers
+  'wallet',
+  'walletaddress',
+  'wallet_address',
+  'publickey',
+  'public_key',
+  'accountid',
+  'account_id',
+  'stellaraddress',
+  'stellar_address',
+  'addressid',
+  'address_id',
+  // Vaccination / verification record fields
+  'vaccine',
+  'vaccinename',
+  'vaccine_name',
+  'vaccinetype',
+  'vaccine_type',
+  'vaccinecode',
+  'vaccine_code',
+  'vaccinerecord',
+  'vaccine_record',
+  'vaccinerecordid',
+  'vaccine_record_id',
+  'vaccination',
+  'vaccinationrecord',
+  'vaccination_record',
+  'vaccinationdate',
+  'vaccination_date',
+  'dose',
+  'dosenumber',
+  'dose_number',
+  'lotnumber',
+  'lot_number',
+  'batchnumber',
+  'batch_number',
+  'manufacturer',
+  'administeredby',
+  'administered_by',
+  'providerid',
+  'provider_id',
+  'clinicid',
+  'clinic_id',
+  'medicalrecord',
+  'medical_record',
+  'medicalrecordnumber',
+  'medical_record_number',
+  'mrn',
+  'diagnosis',
+  'condition',
+  'medication',
+  'prescription',
+  'allergies',
+  'immunization',
+  'immunizationrecord',
+  'immunization_record',
+  'certificate',
+  'certificatenumber',
+  'certificate_number',
+  'verificationcode',
+  'verification_code',
+  'verificationtoken',
+  'verification_token',
+  'qrpayload',
+  'qr_payload',
+]);
+
 // Health-related fields that are unnecessary in logs.
 const HEALTH_KEYS = new Set([
   'health',
@@ -105,6 +229,8 @@ const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b/g;
 const BEARER_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
 const API_KEY_PATTERN = /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}\b/g;
 const SIGNED_XDR_PATTERN = /\b(?:AAAAA[A-Za-z0-9+/=]{20,}|[A-Za-z0-9+/=]{100,})\b/g;
+// Email addresses embedded in free-form strings.
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
 function normalizeKey(key) {
   return String(key).toLowerCase().replace(/[-_\s]/g, '');
@@ -115,6 +241,7 @@ function isSensitiveKey(key) {
   return (
     SENSITIVE_KEYS.has(normalized) ||
     SENSITIVE_HEADERS.has(String(key).toLowerCase()) ||
+    PATIENT_KEYS.has(normalized) ||
     HEALTH_KEYS.has(normalized)
   );
 }
@@ -125,7 +252,8 @@ function redactString(value) {
     .replace(BEARER_PATTERN, (match, scheme) => `${scheme} ${REDACTED}`)
     .replace(JWT_PATTERN, REDACTED)
     .replace(API_KEY_PATTERN, REDACTED)
-    .replace(SIGNED_XDR_PATTERN, REDACTED);
+    .replace(SIGNED_XDR_PATTERN, REDACTED)
+    .replace(EMAIL_PATTERN, REDACTED);
 }
 
 function redactSensitive(value, seen = new WeakSet()) {

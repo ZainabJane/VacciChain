@@ -58,7 +58,25 @@ function depthLimitedObject(shape = {}, depth = 0) {
     });
 }
 
-// POST /patient/register has no body parameters, but we define an empty schema for consistency
+/**
+ * Data minimization policy (Backlog #187):
+ * Patient request schemas accept only the fields required by defined
+ * vaccination and verification workflows. Every accepted field must document
+ * its purpose, access policy, and retention rule in its `.describe()` text.
+ * Unknown keys are rejected by `depthLimitedObject` (strict objects), and no
+ * optional identifier or metadata fields (e.g. device info, free-form notes,
+ * external IDs) are accepted.
+ *
+ * Field inventory for this module:
+ * - (none) POST /patient/register requires no body fields; the patient is
+ *   identified solely by the authenticated session subject.
+ *   Purpose: create/lookup the patient record for the authenticated user.
+ *   Access: authenticated patient only (own record).
+ *   Retention: no request payload is stored or logged.
+ */
+
+// POST /patient/register has no body parameters, but we define an empty schema for consistency.
+// Strict + empty: any supplied key (including identifiers/metadata) is rejected.
 const registerSchema = depthLimitedObject({});
 
 module.exports = {

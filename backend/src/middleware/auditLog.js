@@ -15,12 +15,24 @@ const RETENTION_DAYS = parseInt(process.env.AUDIT_LOG_RETENTION_DAYS || '30', 10
 // Keys that must never be written to the audit log (sensitive data guard).
 const SENSITIVE_KEY_PATTERN = /(password|passwd|secret|token|private[_-]?key|seed|mnemonic|authorization|cookie|api[_-]?key|credential)/i;
 
+// Patient-data minimization policy (Backlog #187): patient identifiers and
+// clinical metadata beyond the documented audit purpose must never be
+// persisted in the audit trail. These keys are redacted from `meta`.
+const PATIENT_DATA_KEY_PATTERN = /(patient|dob|date[_-]?of[_-]?birth|birth[_-]?date|ssn|national[_-]?id|passport|medical[_-]?record|mrn|diagnosis|condition|medication|prescription|allerg|blood[_-]?type|phone|mobile|email|address|zip|postal|insurance|vaccine[_-]?lot|lot[_-]?number|batch[_-]?number|latitude|longitude|geo|ip[_-]?address|user[_-]?agent)/i;
+
+// Documented audit entry schema. Only these fields are ever written; any
+// other property supplied by a caller is dropped.
+const AUDIT_ENTRY_FIELDS = Object.freeze(['timestamp', 'actor', 'requestId', 'action', 'target', 'result', 'meta']);
+
+// Maximum serialized size of `meta` (bytes) to prevent unbounded payloads.
+const MAX_META_BYTES = parseInt(process.env.AUDIT_LOG_MAX_META_BYTES || '2048', 10);
+
 // Genesis hash used as the "previous hash" for the very first entry.
 const GENESIS_HASH = '0'.repeat(64);
 
 /**
  * Recursively redact sensitive values from an arbitrary object so that
- * secrets never end up in the audit trail.
+ * secrets and patient data never end up in the audit trail.
  */
 function redactSensitive(value, depth = 0) {
   if (depth > 8) return '[redacted:depth]';
@@ -29,11 +41,39 @@ function redactSensitive(value, depth = 0) {
   if (typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[redacted]' : redactSensitive(v, depth + 1);
+      if (SENSITIVE_KEY_PATTERN.test(k) || PATIENT_DATA_KEY_PATTERN.test(k)) {
+        out[k] = '[redacted]';
+      } else {
+        out[k] = redactSensitive(v, depth + 1);
+      }
     }
     return out;
   }
   return value;
+}
+
+/**
+ * Build the minimal, policy-compliant audit entry from caller input.
+ * Drops undocumented fields, redacts sensitive/patient data, and caps the
+ * size of `meta` so the audit trail cannot become a secondary patient store.
+ */
+function buildAuditEntry({ actor, requestId = null, action, target = null, result, meta = {} }) {
+  const sanitizedMeta = redactSensitive(meta || {});
+  let metaJson = JSON.stringify(sanitizedMeta);
+  if (metaJson && Buffer.byteLength(metaJson, 'utf8') > MAX_META_BYTES) {
+    metaJson = JSON.stringify({ truncated: true });
+  }
+  const entry = {
+    timestamp: new Date().toISOString(),
+    actor,
+    requestId,
+    action,
+    target,
+    result,
+    meta: JSON.parse(metaJson),
+  };
+  if (!requestId) delete entry.requestId;
+  return entry;
 }
 
 /**
@@ -187,7 +227,13 @@ function writeAuditEntry(entry) {
   rotateIfNeeded();
   const prevHash = readLastHash();
   const hash = computeEntryHash(entry, prevHash);
-  const record = { ...entry, prevHash, hash };
+  // Only documented fields are persisted (plus chain metadata).
+  const record = {};
+  for (const field of AUDIT_ENTRY_FIELDS) {
+    if (entry[field] !== undefined) record[field] = entry[field];
+  }
+  record.prevHash = prevHash;
+  record.hash = hash;
   const line = JSON.stringify(record) + '\n';
   // appendFileSync keeps writes atomic enough for a single-process server
   fs.appendFileSync(AUDIT_LOG_PATH, line, 'utf8');
@@ -211,13 +257,16 @@ async function writeAuditEntryTx(entry, client) {
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING id, timestamp, actor, action, target, result, meta
   `;
+  // Re-sanitize at the persistence boundary so no caller can bypass the
+  // patient-data minimization policy.
+  const safeMeta = redactSensitive(entry.meta || {});
   const params = [
     entry.timestamp,
     entry.actor,
     entry.action,
     entry.target,
     entry.result,
-    JSON.stringify(entry.meta || {}),
+    JSON.stringify(safeMeta),
   ];
 
   if (client) {
@@ -252,16 +301,7 @@ async function writeAuditEntryTx(entry, client) {
  * @param {object} [opts.meta]    - Any extra context (token_id, error message, …)
  */
 function audit({ actor, requestId = null, action, target = null, result, meta = {} }) {
-  const entry = {
-    timestamp: new Date().toISOString(),
-    actor,
-    requestId,
-    action,
-    target,
-    result,
-    meta: redactSensitive(meta),
-  };
-  if (requestId) entry.requestId = requestId;
+  const entry = buildAuditEntry({ actor, requestId, action, target, result, meta });
   writeAuditEntry(entry);
 }
 
@@ -304,15 +344,7 @@ function auditVerifierKey({ keyId, action, target = null, result, scopes = [], r
  * @returns {Promise<object>} the persisted database entry
  */
 async function auditTx({ actor, requestId = null, action, target = null, result, meta = {} }, client) {
-  const entry = {
-    timestamp: new Date().toISOString(),
-    actor,
-    requestId,
-    action,
-    target,
-    result,
-    meta: redactSensitive(meta),
-  };
+  const entry = buildAuditEntry({ actor, requestId, action, target, result, meta });
   const persisted = await writeAuditEntryTx(entry, client);
   writeAuditEntry(entry);
   return persisted;
@@ -461,6 +493,8 @@ module.exports = {
   queryAuditLog,
   purgeAuditLog,
   isProtectedEntry,
+  redactSensitive,
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
+  AUDIT_ENTRY_FIELDS,
 };

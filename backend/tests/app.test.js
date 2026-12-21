@@ -132,6 +132,75 @@ describe('Auth routes', () => {
   });
 });
 
+describe('CSRF protection for state-changing requests', () => {
+  const trustedOrigin = 'https://app.example.test';
+  const untrustedOrigin = 'https://evil.example.test';
+
+  it('rejects state-changing requests from an untrusted Origin', async () => {
+    const endpoints = [
+      '/v1/vaccination/issue',
+      '/v1/vaccination/consent',
+      '/v1/auth/sep10',
+      '/v1/auth/verify',
+    ];
+    for (const endpoint of endpoints) {
+      const res = await request(app)
+        .post(endpoint)
+        .set('Origin', untrustedOrigin)
+        .send({});
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatch(/origin/i);
+    }
+  });
+
+  it('rejects state-changing requests with a malformed Origin header', async () => {
+    const res = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Origin', 'not a valid origin')
+      .send({});
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects state-changing requests with a null Origin header', async () => {
+    const res = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Origin', 'null')
+      .send({});
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects state-changing requests when Origin is absent and Referer is untrusted', async () => {
+    const res = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Referer', `${untrustedOrigin}/page`)
+      .send({});
+    expect(res.status).toBe(403);
+  });
+
+  it('allows state-changing requests from an allowlisted Origin to reach auth checks', async () => {
+    const res = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Origin', trustedOrigin)
+      .send({});
+    expect(res.status).toBe(401);
+  });
+
+  it('allows state-changing requests from an allowlisted Origin to reach validation', async () => {
+    const res = await request(app)
+      .post('/v1/auth/sep10')
+      .set('Origin', trustedOrigin)
+      .send({});
+    expect(res.status).toBe(400);
+  });
+
+  it('does not block safe GET requests from untrusted origins', async () => {
+    const res = await request(app)
+      .get('/v1/verify/invalid-address')
+      .set('Origin', untrustedOrigin);
+    expect(res.status).toBe(400);
+  });
+});
+
 describe('Vaccination routes', () => {
   it('POST /vaccination/issue requires auth', async () => {
     const res = await request(app).post('/v1/vaccination/issue').send({});
