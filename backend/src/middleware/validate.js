@@ -69,7 +69,10 @@ const validate = (schema, source = 'body') => (req, res, next) => {
  */
 const validateQuery = (schema) => (req, res, next) => {
   try {
-    const validated = schema.parse(req.query);
+    // Query strings arrive as strings (or arrays); coerce scalars so bounded
+    // numeric filters (e.g. region ids, time-window bounds) validate reliably.
+    const input = coerceQueryScalars(req.query);
+    const validated = schema.parse(input);
     // req.query may be a getter-only property on some Express versions;
     // assign defensively.
     try {
@@ -91,4 +94,33 @@ const validateQuery = (schema) => (req, res, next) => {
   }
 };
 
+/**
+ * Normalizes raw query values before schema parsing.
+ *
+ * - Single-element arrays (e.g. `?region=1`) are unwrapped to their scalar.
+ * - Numeric-looking strings are converted to numbers so `.min()/.max()`
+ *   bounds apply to the actual value rather than lexicographic comparison.
+ * - Empty strings are dropped so optional filters fall back to defaults.
+ * - Unknown keys are preserved here and stripped by the Zod schema.
+ *
+ * @param {Object} query - Raw req.query object
+ * @returns {Object} Normalized query object
+ */
+const coerceQueryScalars = (query) => {
+  if (!query || typeof query !== 'object') return query;
+  const normalized = {};
+  for (const [key, rawValue] of Object.entries(query)) {
+    let value = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+    if (value === '' || value === undefined) continue;
+    if (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim())) {
+      const num = Number(value);
+      if (Number.isFinite(num)) value = num;
+    }
+    normalized[key] = value;
+  }
+  return normalized;
+};
+
 module.exports = validate;
+module.exports.validateQuery = validateQuery;
+module.exports.coerceQueryScalars = coerceQueryScalars;

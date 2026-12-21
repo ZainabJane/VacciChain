@@ -197,4 +197,201 @@ describe('Analytics proxy — /v1/analytics/:resource', () => {
     // Status is forwarded as-is from the upstream.
     expect(res.status).toBe(500);
   });
+
+  // ── Filter validation (region / time window) ───────────────────────────────
+
+  describe('filter validation', () => {
+    const VALID_REGIONS = ['global', 'africa', 'asia', 'europe', 'latin-america', 'middle-east', 'north-america', 'oceania'];
+
+    it('forwards a valid region filter to the upstream', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?region=europe')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(200);
+      const calledPath = httpRequestSpy.mock.calls[0][0].path;
+      expect(calledPath).toContain('region=europe');
+    });
+
+    it('rejects an unknown region without calling the upstream', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?region=atlantis')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/region/i);
+      expect(httpRequestSpy).not.toHaveBeenCalled();
+    });
+
+    it('accepts every region on the bounded allow-list', async () => {
+      for (const region of VALID_REGIONS) {
+        httpRequestSpy.mockImplementation(() =>
+          makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+        );
+
+        const res = await request(app)
+          .get(`/v1/analytics/rates?region=${region}`)
+          .set('Authorization', VALID_TOKEN);
+
+        expect(res.status).toBe(200);
+        expect(httpRequestSpy.mock.calls[0][0].path).toContain(`region=${region}`);
+        httpRequestSpy.mockClear();
+      }
+    });
+
+    it('forwards a valid time window to the upstream', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?window=24h')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(200);
+      expect(httpRequestSpy.mock.calls[0][0].path).toContain('window=24h');
+    });
+
+    it('rejects a time window outside the bounded range', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?window=9999d')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/window/i);
+      expect(httpRequestSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed time window', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?window=not-a-window')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(400);
+      expect(httpRequestSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects an inverted from/to range', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?from=2025-06-01T00:00:00Z&to=2025-01-01T00:00:00Z')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(400);
+      expect(httpRequestSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects a from/to range that exceeds the maximum span', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'rates' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates?from=2020-01-01T00:00:00Z&to=2025-01-01T00:00:00Z')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(400);
+      expect(httpRequestSpy).not.toHaveBeenCalled();
+    });
+
+    it('forwards combined validated filters together', async () => {
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify({ resource: 'issuers' }) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/issuers?region=africa&window=7d')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(200);
+      const calledPath = httpRequestSpy.mock.calls[0][0].path;
+      expect(calledPath).toContain('region=africa');
+      expect(calledPath).toContain('window=7d');
+    });
+  });
+
+  // ── Freshness / provenance propagation ─────────────────────────────────────
+
+  describe('freshness and provenance', () => {
+    it('propagates last-updated and source status from the upstream', async () => {
+      const payload = {
+        resource: 'rates',
+        lastUpdated: '2025-01-01T12:00:00Z',
+        sourceStatus: 'ok',
+        stale: false,
+      };
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify(payload) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/rates')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(200);
+      expect(res.body.lastUpdated).toBe(payload.lastUpdated);
+      expect(res.body.sourceStatus).toBe('ok');
+      expect(res.body.stale).toBe(false);
+    });
+
+    it('propagates stale and partial indicators without rewriting them', async () => {
+      const payload = {
+        resource: 'anomalies',
+        lastUpdated: '2024-12-31T00:00:00Z',
+        sourceStatus: 'partial',
+        stale: true,
+      };
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify(payload) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/anomalies')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(200);
+      expect(res.body.stale).toBe(true);
+      expect(res.body.sourceStatus).toBe('partial');
+      expect(res.body.lastUpdated).toBe(payload.lastUpdated);
+    });
+
+    it('propagates an unavailable source status', async () => {
+      const payload = {
+        resource: 'issuers',
+        lastUpdated: null,
+        sourceStatus: 'unavailable',
+        stale: true,
+      };
+      httpRequestSpy.mockImplementation(() =>
+        makeUpstreamResponse({ body: JSON.stringify(payload) })
+      );
+
+      const res = await request(app)
+        .get('/v1/analytics/issuers')
+        .set('Authorization', VALID_TOKEN);
+
+      expect(res.status).toBe(200);
+      expect(res.body.sourceStatus).toBe('unavailable');
+      expect(res.body.stale).toBe(true);
+    });
+  });
 });

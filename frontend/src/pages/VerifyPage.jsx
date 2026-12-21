@@ -14,6 +14,40 @@ export function isValidStellarAddress(address) {
   return typeof address === 'string' && STELLAR_ADDRESS_RE.test(address);
 }
 
+// Sandbox scenarios integrators can exercise without production credentials.
+const SANDBOX_SCENARIOS = [
+  { id: 'success', label: 'Success (verified)', description: 'Returns a verified record with synthetic data.' },
+  { id: 'no-record', label: 'No record', description: 'Returns a valid response with no matching record.' },
+  { id: 'revoked', label: 'Revoked', description: 'Returns a record that has been revoked.' },
+  { id: 'invalid', label: 'Invalid request', description: 'Returns a validation error for a malformed address.' },
+  { id: 'unavailable', label: 'Service unavailable', description: 'Simulates an upstream outage (503).' },
+];
+
+const SANDBOX_LIMITS = [
+  'Synthetic records only — no real patient data is ever returned.',
+  'Rate limit: 60 requests per minute per sandbox key.',
+  'Sandbox data resets automatically every 24 hours, or on demand.',
+];
+
+const SANDBOX_STORAGE_KEY = 'verify_sandbox_mode';
+const SANDBOX_KEY_STORAGE = 'verify_sandbox_key';
+
+function readSandboxFlag() {
+  try {
+    return window.localStorage.getItem(SANDBOX_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readSandboxKey() {
+  try {
+    return window.localStorage.getItem(SANDBOX_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
 // Redact anything that looks like a token/secret and strip record details from
 // messages before they reach the console, toasts, or error UI.
 const SENSITIVE_PATTERN = /(bearer\s+)?[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|token[=:]\s*\S+|api[_-]?key[=:]\s*\S+/gi;
@@ -64,6 +98,10 @@ export default function VerifyPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [lastAddress, setLastAddress] = useState('');
+  const [sandboxMode, setSandboxMode] = useState(readSandboxFlag);
+  const [sandboxKey, setSandboxKey] = useState(readSandboxKey);
+  const [sandboxScenario, setSandboxScenario] = useState('success');
+  const [sandboxResetMessage, setSandboxResetMessage] = useState(null);
 
   const verify = async (address) => {
     const trimmed = address.trim();
@@ -74,7 +112,12 @@ export default function VerifyPage() {
     setError(null);
     setLastAddress(trimmed);
     try {
-      const res = await fetch(`/v1/verify/${trimmed}`);
+      const headers = {};
+      if (sandboxMode) {
+        headers['X-Sandbox-Mode'] = 'true';
+        if (sandboxKey.trim()) headers['X-Sandbox-Key'] = sandboxKey.trim();
+      }
+      const res = await fetch(`/v1/verify/${encodeURIComponent(trimmed)}`, { headers });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       if (requestId !== requestIdRef.current) return;
@@ -88,6 +131,65 @@ export default function VerifyPage() {
       announce(`Verification failed: ${message}`, 'error');
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
+    }
+  };
+
+  const toggleSandboxMode = (enabled) => {
+    setSandboxMode(enabled);
+    try {
+      window.localStorage.setItem(SANDBOX_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // ignore storage failures
+    }
+    setSandboxResetMessage(null);
+  };
+
+  const handleSandboxKeyChange = (e) => {
+    const value = e.target.value;
+    setSandboxKey(value);
+    try {
+      window.localStorage.setItem(SANDBOX_KEY_STORAGE, value);
+    } catch {
+      // ignore storage failures
+    }
+  };
+
+  const handleSandboxScenario = (scenarioId) => {
+    setSandboxScenario(scenarioId);
+    setSandboxResetMessage(null);
+    // Invalid scenario intentionally exercises client-side validation.
+    if (scenarioId === 'invalid') {
+      setWallet('not-a-valid-address');
+      setValidationError('Enter a valid Stellar public key (56 characters, starting with G).');
+      setResult(null);
+      setResultWallet(null);
+      setError(null);
+      return;
+    }
+    setValidationError(null);
+    if (scenarioId === 'unavailable') {
+      setResult(null);
+      setResultWallet(null);
+      setError('Service temporarily unavailable. Please try again.');
+      return;
+    }
+    const sample = 'G' + 'A'.repeat(55);
+    setWallet(sample);
+    setSearchParams({ wallet: sample }, { replace: true });
+  };
+
+  const handleSandboxReset = async () => {
+    setSandboxResetMessage(null);
+    try {
+      const headers = { 'X-Sandbox-Mode': 'true' };
+      if (sandboxKey.trim()) headers['X-Sandbox-Key'] = sandboxKey.trim();
+      const res = await fetch('/v1/sandbox/reset', { method: 'POST', headers });
+      if (!res.ok) throw new Error('reset failed');
+      setSandboxResetMessage('Sandbox data has been reset.');
+      toast('Sandbox data reset', 'success');
+    } catch {
+      setSandboxResetMessage('Could not reset sandbox data. Please try again.');
+      toast('Sandbox reset failed', 'error');
     }
   };
 
@@ -161,6 +263,79 @@ export default function VerifyPage() {
   return (
     <div className="page-container page-section content-medium" style={{ ...pageContainerNarrow, ...styles.page }}>
       <h2 style={{ marginBottom: '1.5rem', color: 'var(--text)' }}>Verify Vaccination Status</h2>
+
+      <section
+        aria-label="Sandbox mode"
+        style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '1rem', marginBottom: '1.5rem' }}
+      >
+        <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text)', fontWeight: 600 }}>
+          <input
+            type="checkbox"
+            checked={sandboxMode}
+            onChange={(e) => toggleSandboxMode(e.target.checked)}
+          />
+          Sandbox mode (synthetic records, no production access)
+        </label>
+        {sandboxMode && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <label htmlFor="sandbox-key" style={{ display: 'block', color: 'var(--text)', fontSize: '0.9rem', marginBottom: '0.25rem' }}>
+              Sandbox API key (optional)
+            </label>
+            <input
+              id="sandbox-key"
+              type="password"
+              autoComplete="off"
+              value={sandboxKey}
+              onChange={handleSandboxKeyChange}
+              placeholder="sandbox key"
+              style={styles.input}
+            />
+            <p style={{ color: 'var(--text)', fontSize: '0.85rem', marginTop: '0.75rem', marginBottom: '0.25rem' }}>
+              Published limits:
+            </p>
+            <ul style={{ color: 'var(--text)', fontSize: '0.85rem', margin: '0 0 0.75rem 1.25rem' }}>
+              {SANDBOX_LIMITS.map((limit) => <li key={limit}>{limit}</li>)}
+            </ul>
+            <p style={{ color: 'var(--text)', fontSize: '0.85rem', marginBottom: '0.25rem' }}>
+              Test scenarios:
+            </p>
+            <div role="group" aria-label="Sandbox scenarios" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+              {SANDBOX_SCENARIOS.map((scenario) => (
+                <button
+                  key={scenario.id}
+                  type="button"
+                  onClick={() => handleSandboxScenario(scenario.id)}
+                  aria-pressed={sandboxScenario === scenario.id}
+                  title={scenario.description}
+                  style={{
+                    padding: '0.4rem 0.75rem',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    background: sandboxScenario === scenario.id ? 'var(--btn-primary)' : 'transparent',
+                    color: sandboxScenario === scenario.id ? '#fff' : 'var(--text)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {scenario.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleSandboxReset}
+              style={{ ...styles.btn, marginTop: '0.75rem' }}
+            >
+              Reset sandbox data
+            </button>
+            {sandboxResetMessage && (
+              <p role="status" style={{ color: 'var(--text)', fontSize: '0.85rem', marginTop: '0.5rem' }}>
+                {sandboxResetMessage}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
       <form onSubmit={handleVerify} noValidate>
         <label htmlFor="wallet-input" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0,0,0,0)' }}>
           Stellar wallet address

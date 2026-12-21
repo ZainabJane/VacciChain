@@ -352,3 +352,114 @@ describe('verifier API key lifecycle', () => {
     });
   });
 });
+
+// ── sandbox credential behaviour ─────────────────────────────────────────────
+
+describe('sandbox credentials', () => {
+  const verifierApiKey = require('../src/middleware/verifierApiKey');
+
+  function makeReqRes(headerValue) {
+    const req = { headers: headerValue !== undefined ? { 'x-api-key': headerValue } : {} };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const next = jest.fn();
+    return { req, res, next };
+  }
+
+  async function createKey(payload) {
+    const res = await request(app)
+      .post('/admin/api-keys')
+      .set('Authorization', `Bearer ${issuerToken()}`)
+      .send(payload);
+    expect(res.status).toBe(201);
+    return res.body;
+  }
+
+  it('marks a sandbox key as sandbox and never exposes the raw key in the list', async () => {
+    const created = await createKey({ label: 'Sandbox Key', sandbox: true, scopes: ['verify:read'] });
+    expect(created.sandbox).toBe(true);
+
+    const listRes = await request(app)
+      .get('/admin/api-keys')
+      .set('Authorization', `Bearer ${issuerToken()}`);
+    expect(listRes.status).toBe(200);
+    const found = listRes.body.find(k => k.id === created.id);
+    expect(found).toBeDefined();
+    expect(found.sandbox).toBe(true);
+    expect(found.key).toBeUndefined();
+    expect(found.key_hash).toBeUndefined();
+  });
+
+  it('enforces scopes on sandbox keys', async () => {
+    const created = await createKey({ label: 'Sandbox Scoped', sandbox: true, scopes: ['verify:read'] });
+
+    const allowed = makeReqRes(created.key);
+    allowed.req.requiredScope = 'verify:read';
+    verifierApiKey(allowed.req, allowed.res, allowed.next);
+    expect(allowed.next).toHaveBeenCalled();
+    expect(allowed.req.verifier.sandbox).toBe(true);
+
+    const forbidden = makeReqRes(created.key);
+    forbidden.req.requiredScope = 'verify:write';
+    verifierApiKey(forbidden.req, forbidden.res, forbidden.next);
+    expect(forbidden.res.status).toHaveBeenCalledWith(403);
+    expect(forbidden.next).not.toHaveBeenCalled();
+  });
+
+  it('records last-use metadata without exposing the secret', async () => {
+    const created = await createKey({ label: 'Last Use', sandbox: true, scopes: ['verify:read'] });
+
+    const { req, res, next } = makeReqRes(created.key);
+    verifierApiKey(req, res, next);
+    expect(next).toHaveBeenCalled();
+
+    const listRes = await request(app)
+      .get('/admin/api-keys')
+      .set('Authorization', `Bearer ${issuerToken()}`);
+    const found = listRes.body.find(k => k.id === created.id);
+    expect(found).toBeDefined();
+    expect(found.last_used_at).toBeTruthy();
+    expect(found.key).toBeUndefined();
+    expect(found.key_hash).toBeUndefined();
+  });
+
+  it('distinguishes revoked, invalid, and expired keys by error reason', async () => {
+    const revoked = await createKey({ label: 'Reason Revoked', sandbox: true });
+    await request(app)
+      .delete(`/admin/api-keys/${revoked.id}`)
+      .set('Authorization', `Bearer ${issuerToken()}`);
+
+    const revokedReq = makeReqRes(revoked.key);
+    verifierApiKey(revokedReq.req, revokedReq.res, revokedReq.next);
+    expect(revokedReq.res.status).toHaveBeenCalledWith(401);
+    expect(revokedReq.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'revoked' }),
+    );
+
+    const invalidReq = makeReqRes('not-a-real-key');
+    verifierApiKey(invalidReq.req, invalidReq.res, invalidReq.next);
+    expect(invalidReq.res.status).toHaveBeenCalledWith(401);
+    expect(invalidReq.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'invalid' }),
+    );
+
+    const rawKey  = crypto.randomBytes(32).toString('hex');
+    const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+    const expiredId = crypto.randomUUID();
+    insertApiKey({
+      id: expiredId,
+      key_hash: keyHash,
+      label: 'Reason Expired',
+      sandbox: true,
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const expiredReq = makeReqRes(rawKey);
+    verifierApiKey(expiredReq.req, expiredReq.res, expiredReq.next);
+    expect(expiredReq.res.status).toHaveBeenCalledWith(401);
+    expect(expiredReq.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'expired' }),
+    );
+    expect(expiredReq.next).not.toHaveBeenCalled();
+  });
+});

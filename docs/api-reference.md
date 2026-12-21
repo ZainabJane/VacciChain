@@ -495,6 +495,196 @@ Errors:
 
 ---
 
+## Credential self-service
+
+Credential owners (the organization that owns a verifier API key) can review the
+status of their own credentials and request rotations or revocations without
+admin involvement. Self-service is **metadata-only**: a secret is never returned
+again after the initial provisioning response.
+
+### Authorization
+
+- Callers authenticate with a JWT whose subject is the credential owner
+  organization (`Authorization: Bearer <owner_jwt>`).
+- A caller may only act on credentials owned by their own organization. Acting on
+  a credential owned by another organization returns `403` (and is recorded as an
+  audit event with outcome `denied`).
+- Admin JWTs may also call these endpoints; the actor recorded in the audit
+  record is the admin identity.
+
+### Secret non-retrieval guarantee
+
+- No self-service endpoint returns `api_key`, the secret, or any value from
+  which the secret can be derived.
+- Responses expose only metadata: `id`, `prefix`, `label`, `scopes`, `status`,
+  `created_at`, `rotated_at`, `revoked_at`, `previous_valid_until`,
+  `last_used_at`, and `last_used_ip`.
+- Attempts to request a secret (e.g. `?include_secret=true`) are ignored; the
+  secret field is never present in the response body.
+
+### Confirmation requirement
+
+Rotation and revocation are destructive and require explicit confirmation:
+
+- The request body MUST include `"confirm": true` together with the credential
+  `id` being acted on (`"credential_id": "<id>"`).
+- A missing or mismatched confirmation returns `400` with error code
+  `CONFIRMATION_REQUIRED` and performs no state change.
+- Confirmation is required for both rotation and revocation; there is no
+  implicit or default confirmation.
+
+### Audit records
+
+Every self-service action — including denied attempts and confirmation failures
+— creates an audit record containing:
+
+- `event`: `credential.viewed`, `credential.rotation_requested`,
+  `credential.rotated`, `credential.revoked`, or `credential.action_denied`
+- `credential_id` and `prefix` (never the secret)
+- `actor` (organization or admin identity)
+- `timestamp` (UTC, RFC 3339)
+- `outcome` (`success`, `denied`, `confirmation_required`)
+- `reason` (present on failures)
+
+Audit records are append-only and retained for the configured audit retention
+period.
+
+---
+
+## GET /credentials
+
+List credentials owned by the caller's organization with status and last-use
+metadata. Never returns secrets.
+
+Headers:
+- `Authorization: Bearer <owner_jwt>`
+
+Response (200):
+```json
+{
+  "credentials": [
+    {
+      "id": "key_01H...",
+      "prefix": "vck_ab12cd",
+      "label": "Clinic A verifier",
+      "scopes": ["verify:read", "records:read"],
+      "status": "active",
+      "created_at": "2026-05-01T12:34:56Z",
+      "rotated_at": null,
+      "revoked_at": null,
+      "previous_valid_until": null,
+      "last_used_at": "2026-05-03T09:12:00Z",
+      "last_used_ip": "203.0.113.10"
+    }
+  ]
+}
+```
+
+`status` is one of `active`, `rotating` (previous secret still within its grace
+period), or `revoked`. `last_used_at` and `last_used_ip` are `null` if the
+credential has never authenticated successfully.
+
+Errors:
+- 401: missing or invalid JWT
+
+---
+
+## GET /credentials/:id
+
+View metadata and last-use information for a single credential. Never returns
+the secret.
+
+Headers:
+- `Authorization: Bearer <owner_jwt>`
+
+Response (200): a single credential object with the same fields as the list
+response above.
+
+Errors:
+- 401: missing or invalid JWT
+- 403: credential is not owned by the caller's organization
+- 404: credential not found
+
+---
+
+## POST /credentials/:id/rotate
+
+Request rotation of a credential secret. Requires explicit confirmation.
+
+Headers:
+- `Authorization: Bearer <owner_jwt>`
+
+Request:
+```json
+{
+  "credential_id": "key_01H...",
+  "confirm": true,
+  "grace_period_seconds": 86400
+}
+```
+
+Response (202):
+```json
+{
+  "id": "key_01H...",
+  "prefix": "vck_ab12cd",
+  "status": "rotating",
+  "previous_valid_until": "2026-05-02T12:34:56Z",
+  "audit_id": "aud_01H..."
+}
+```
+
+The new secret is **not** returned by this endpoint. It is delivered once
+through the organization's configured secure channel (or by an admin via
+`POST /admin/api-keys/:id/rotate`). The previous secret remains valid until
+`previous_valid_until`.
+
+Errors:
+- 400: `CONFIRMATION_REQUIRED` (missing `confirm: true` or mismatched `credential_id`)
+- 401: missing or invalid JWT
+- 403: credential is not owned by the caller's organization
+- 404: credential not found
+- 409: credential is already revoked
+
+---
+
+## POST /credentials/:id/revoke
+
+Revoke a credential immediately. Requires explicit confirmation.
+
+Headers:
+- `Authorization: Bearer <owner_jwt>`
+
+Request:
+```json
+{
+  "credential_id": "key_01H...",
+  "confirm": true
+}
+```
+
+Response (200):
+```json
+{
+  "id": "key_01H...",
+  "prefix": "vck_ab12cd",
+  "status": "revoked",
+  "revoked_at": "2026-05-03T10:00:00Z",
+  "audit_id": "aud_01H..."
+}
+```
+
+Revocation is immediate and irreversible; the credential cannot be reactivated.
+Provision a new credential instead.
+
+Errors:
+- 400: `CONFIRMATION_REQUIRED` (missing `confirm: true` or mismatched `credential_id`)
+- 401: missing or invalid JWT
+- 403: credential is not owned by the caller's organization
+- 404: credential not found
+
+---
+
 ## Analytics (Python service)
 
 Base URL: `http://localhost:8001`

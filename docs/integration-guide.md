@@ -380,7 +380,90 @@ Integrators must not assume that the absence of a field in the API response mean
 
 ---
 
-## 6. Security Notes
+## 6. Verifier Sandbox
+
+Before requesting production credentials, institutions can evaluate their integration against a **sandbox** environment. The sandbox is fully isolated from production: it has its own synthetic dataset, its own credentials, and its own rate limits.
+
+**Sandbox base URL:** `https://sandbox.api.vaccichain.io` (replace with your deployment's sandbox URL)
+
+### 6.1 Isolation and synthetic records
+
+- The sandbox runs against a **separate contract instance and separate database**. Nothing you do in the sandbox is visible in production, and no production records are readable from the sandbox.
+- All records in the sandbox are **synthetic fixtures** generated for testing. They do not correspond to real people, real issuers, or real vaccinations, and they carry no legal or medical meaning.
+- Sandbox credentials (API keys, JWTs) are **not valid against production**, and production credentials are rejected by the sandbox. Never reuse keys across environments.
+- The sandbox is reset on a schedule (see §6.4). Do not rely on any sandbox state persisting.
+
+### 6.2 Published limits
+
+| Limit | Sandbox value | Notes |
+|-------|---------------|-------|
+| `/verify/:wallet` | 60 req/min per API key | Same shape as production; `429` responses include `retryAfter` |
+| `/auth/sep10` | 10 req/min per API key | Challenge TTL is 5 minutes, as in production |
+| `/batch/verify` | 100 wallets per request, 10 requests/min | Larger batches are rejected with `400` |
+| Records per synthetic wallet | 0–5 | Fixture-dependent; see §6.3 |
+| Sandbox data retention | 7 days | All sandbox state is wiped on reset |
+| Concurrent sandbox API keys per institution | 5 | Request more via support if needed |
+
+Limits are published here and are enforced identically to production, so rate-limit handling you build against the sandbox will behave the same way in production. Limits may be lowered (never raised) without notice; the `RateLimit-*` response headers are authoritative at runtime.
+
+### 6.3 Testing every outcome without production access
+
+The sandbox ships with a fixed set of **fixture wallets** that deterministically produce each verification state. Use these addresses in your tests; they are stable across resets.
+
+| Fixture wallet | Expected `status` | Expected `vaccinated` | HTTP status | What it exercises |
+|----------------|-------------------|-----------------------|-------------|-------------------|
+| `GSANDBOXVALID...` | `"valid"` | `true` | `200` | Active records, `record_count > 0` |
+| `GSANDBOXEMPTY...` | `"absent"` | `false` | `200` | No-record path, empty `records` array |
+| `GSANDBOXREVOKED...` | `"revoked"` | `false` | `200` | Records present but revoked by issuer |
+| `GSANDBOXINVALID...` | — | — | `400` | Malformed wallet; `error: "invalid_argument"` / invalid public key message |
+| `GSANDBOXDOWN...` | `"unavailable"` | `null` | `503` | Contract/RPC unreachable; status unknown |
+
+Notes on each outcome:
+
+- **Success (`valid`)** — returns the full record list. Assert on `status`, `vaccinated`, and `record_count`, not on record ordering.
+- **No-record (`absent`)** — returns `200` with `vaccinated: false`, `record_count: 0`, `records: []`. This is a definitive negative, distinct from `unavailable`.
+- **Revoked (`revoked`)** — returns `200` with `vaccinated: false` and `status: "revoked"`. Your UI must not present this as an active vaccination.
+- **Invalid** — send a malformed address (e.g. `not-a-wallet`) to exercise your input validation and `400` handling. The sandbox also accepts the `GSANDBOXINVALID...` fixture, which is a syntactically valid key that the sandbox treats as invalid for testing purposes.
+- **Unavailable (`unavailable`)** — returns `503` with `vaccinated: null` and `status: "unavailable"`. This is the most important path to test: your integration must surface "could not verify — retry later" and must never map it to `true` or `false`.
+
+You can also exercise the authenticated paths in the sandbox: request a SEP-10 challenge with a sandbox keypair, sign it, and exchange it for a sandbox JWT. Sandbox JWTs are scoped to the sandbox and expire after 1 hour, as in production.
+
+### 6.4 Reset process
+
+The sandbox is reset automatically every **24 hours at 00:00 UTC**, and you can trigger an on-demand reset for your institution's sandbox tenant:
+
+```
+POST https://sandbox.api.vaccichain.io/sandbox/reset
+Authorization: Bearer <sandbox-api-key>
+```
+
+**Response:**
+
+```json
+{
+  "reset": true,
+  "reset_at": "2025-01-15T00:00:00Z",
+  "fixtures_restored": true
+}
+```
+
+What a reset does:
+
+- Deletes all records, consents, allowlist entries, and tokens created in your sandbox tenant.
+- Restores the fixture wallets in §6.3 to their documented states.
+- **Does not** revoke your sandbox API key or any sandbox JWTs you already hold; existing JWTs remain valid until they expire (max 1 hour).
+- Is idempotent: calling it twice in a row is safe.
+
+On-demand resets are limited to **5 per hour** per institution; exceeding this returns `429` with `retryAfter`. Automated resets do not count against this limit.
+
+### 6.5 Moving to production
+
+When your integration handles all five outcomes correctly against the sandbox, request production credentials through your institution's onboarding contact. Production credentials are issued only after the sandbox evaluation, and the production base URL (`https://api.vaccichain.io`) is the only difference in configuration — the request and response shapes documented in §1–§5 are identical.
+
+---
+
+## 7. Security Notes
+=======
 
 - Vaccination records are **soulbound on-chain** — they cannot be transferred or forged at the contract level. A `status: "valid"` response is cryptographically guaranteed.
 - **Results are not medical determinations.** VacciChain reports what is recorded on-chain. It does not assess immunity, medical fitness, or suitability for any purpose. Your organization is responsible for how a result is interpreted and used.

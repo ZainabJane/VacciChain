@@ -5,8 +5,12 @@
  * endpoint configuration lives in exactly one place.
  *
  * Environment variables (Vite):
- *   - VITE_API_BASE_URL        Base URL for the Node API
- *   - VITE_ANALYTICS_BASE_URL  Base URL for the analytics endpoints
+ *   - VITE_API_BASE_URL             Base URL for the Node API
+ *   - VITE_ANALYTICS_BASE_URL       Base URL for the analytics endpoints
+ *   - VITE_SANDBOX_BASE_URL         Base URL for the sandbox API (optional)
+ *   - VITE_SANDBOX_MODE             "true" to target the sandbox by default
+ *   - VITE_ANALYTICS_STALE_AFTER_MS Age (ms) after which metrics are stale
+ *   - VITE_ANALYTICS_PARTIAL_AFTER_MS Age (ms) after which metrics are partial
  *
  * Defaults are provided for development and test. In production, both
  * variables are required and must not point at localhost; otherwise the
@@ -19,16 +23,28 @@ const LOCALHOST_PATTERN = /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[:
 const DEV_DEFAULTS = Object.freeze({
   apiBaseUrl: 'http://localhost:3000',
   analyticsBaseUrl: 'http://localhost:3001',
+  sandboxBaseUrl: 'http://localhost:3000/sandbox',
 });
 
 const TEST_DEFAULTS = Object.freeze({
   apiBaseUrl: 'http://localhost:3000',
   analyticsBaseUrl: 'http://localhost:3001',
+  sandboxBaseUrl: 'http://localhost:3000/sandbox',
 });
 
 const PROD_DEFAULTS = Object.freeze({
   apiBaseUrl: '',
   analyticsBaseUrl: '',
+  sandboxBaseUrl: '',
+});
+
+/**
+ * Freshness thresholds (milliseconds) used to classify analytics metrics
+ * as fresh, stale, or partial. Kept in one place so every view agrees.
+ */
+const DEFAULT_FRESHNESS_THRESHOLDS = Object.freeze({
+  staleAfterMs: 15 * 60 * 1000,
+  partialAfterMs: 60 * 60 * 1000,
 });
 
 /**
@@ -58,6 +74,26 @@ function readEnv(name) {
   const env = import.meta.env || {};
   const value = env[name];
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function readPositiveIntEnv(name, fallback) {
+  const raw = readEnv(name);
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(
+      `[config] Invalid value for ${name}: "${raw}". Expected a positive number of milliseconds.`,
+    );
+  }
+  return Math.floor(parsed);
+}
+
+function readBooleanEnv(name, fallback = false) {
+  const raw = readEnv(name).toLowerCase();
+  if (!raw) return fallback;
+  if (raw === 'true' || raw === '1' || raw === 'yes') return true;
+  if (raw === 'false' || raw === '0' || raw === 'no') return false;
+  return fallback;
 }
 
 /**
@@ -122,9 +158,26 @@ const resolvedApiBaseUrl = normalizeBaseUrl(
 const resolvedAnalyticsBaseUrl = normalizeBaseUrl(
   readEnv('VITE_ANALYTICS_BASE_URL') || DEFAULTS.analyticsBaseUrl,
 );
+const resolvedSandboxBaseUrl = normalizeBaseUrl(
+  readEnv('VITE_SANDBOX_BASE_URL') || DEFAULTS.sandboxBaseUrl,
+);
 
 validateBaseUrl('VITE_API_BASE_URL', resolvedApiBaseUrl, MODE);
 validateBaseUrl('VITE_ANALYTICS_BASE_URL', resolvedAnalyticsBaseUrl, MODE);
+validateBaseUrl('VITE_SANDBOX_BASE_URL', resolvedSandboxBaseUrl, MODE);
+
+const resolvedSandboxMode = readBooleanEnv('VITE_SANDBOX_MODE', false);
+
+const resolvedFreshnessThresholds = Object.freeze({
+  staleAfterMs: readPositiveIntEnv(
+    'VITE_ANALYTICS_STALE_AFTER_MS',
+    DEFAULT_FRESHNESS_THRESHOLDS.staleAfterMs,
+  ),
+  partialAfterMs: readPositiveIntEnv(
+    'VITE_ANALYTICS_PARTIAL_AFTER_MS',
+    DEFAULT_FRESHNESS_THRESHOLDS.partialAfterMs,
+  ),
+});
 
 /**
  * Base URL for the Node API. All Node API callers must use this constant
@@ -137,6 +190,25 @@ export const API_BASE_URL = resolvedApiBaseUrl;
  * this constant instead of hardcoding URLs.
  */
 export const ANALYTICS_BASE_URL = resolvedAnalyticsBaseUrl;
+
+/**
+ * Base URL for the sandbox API. Used by the verifier onboarding and
+ * sandbox experience so integrators can exercise synthetic records
+ * without production credentials.
+ */
+export const SANDBOX_BASE_URL = resolvedSandboxBaseUrl;
+
+/**
+ * Whether the UI should target the sandbox by default.
+ */
+export const SANDBOX_MODE = resolvedSandboxMode;
+
+/**
+ * Freshness thresholds for analytics provenance indicators.
+ * Metrics older than staleAfterMs are marked stale; older than
+ * partialAfterMs are marked partial.
+ */
+export const ANALYTICS_FRESHNESS_THRESHOLDS = resolvedFreshnessThresholds;
 
 /**
  * Build a full URL for the Node API from a relative path.
@@ -162,9 +234,57 @@ export function analyticsUrl(path = '') {
   return `${ANALYTICS_BASE_URL}/${normalizedPath}`;
 }
 
+/**
+ * Build a full URL for the sandbox API from a relative path.
+ *
+ * @param {string} path Relative path, e.g. "/records" or "records".
+ * @returns {string} Absolute URL.
+ */
+export function sandboxUrl(path = '') {
+  const normalizedPath = String(path).replace(/^\/+/, '');
+  if (!normalizedPath) return SANDBOX_BASE_URL;
+  return `${SANDBOX_BASE_URL}/${normalizedPath}`;
+}
+
+/**
+ * Classify an analytics metric's freshness from its last-updated time.
+ *
+ * @param {string|number|Date|null|undefined} lastUpdated
+ * @param {{ now?: number, sourceStatus?: string }} [options]
+ * @returns {'fresh'|'stale'|'partial'|'unavailable'}
+ */
+export function classifyAnalyticsFreshness(lastUpdated, options = {}) {
+  const { now = Date.now(), sourceStatus } = options;
+
+  if (sourceStatus === 'unavailable' || sourceStatus === 'error') {
+    return 'unavailable';
+  }
+
+  const timestamp =
+    lastUpdated instanceof Date ? lastUpdated.getTime() : new Date(lastUpdated).getTime();
+
+  if (!Number.isFinite(timestamp)) {
+    return 'unavailable';
+  }
+
+  const ageMs = now - timestamp;
+  if (ageMs >= ANALYTICS_FRESHNESS_THRESHOLDS.partialAfterMs) {
+    return 'partial';
+  }
+  if (ageMs >= ANALYTICS_FRESHNESS_THRESHOLDS.staleAfterMs) {
+    return 'stale';
+  }
+  return 'fresh';
+}
+
 export default {
   API_BASE_URL,
   ANALYTICS_BASE_URL,
+  SANDBOX_BASE_URL,
+  SANDBOX_MODE,
+  ANALYTICS_FRESHNESS_THRESHOLDS,
   apiUrl,
   analyticsUrl,
+  sandboxUrl,
+  classifyAnalyticsFreshness,
 };

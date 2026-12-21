@@ -685,6 +685,198 @@ describe('Public verification semantics (valid / revoked / absent / unavailable)
   });
 });
 
+describe('Sandbox verification experience', () => {
+  const sandboxWallet = 'GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJJBBX7UYXNMWX5UXVJ5BNLHF';
+  const sandboxOtherWallet = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+
+  const SANDBOX_OUTCOMES = ['success', 'no-record', 'revoked', 'invalid', 'unavailable'];
+
+  let verifyService;
+
+  beforeEach(() => {
+    jest.resetModules();
+    verifyService = require('../src/services/verifyService');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function mockSandboxResult(result) {
+    jest
+      .spyOn(verifyService, 'getVerificationRecords')
+      .mockResolvedValue(result);
+  }
+
+  function mockSandboxFailure(error) {
+    jest
+      .spyOn(verifyService, 'getVerificationRecords')
+      .mockRejectedValue(error);
+  }
+
+  describe('Published sandbox limits', () => {
+    it('should publish the sandbox limits', async () => {
+      const res = await request(app).get('/v1/verify/sandbox/limits');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('limits');
+      expect(typeof res.body.limits).toBe('object');
+      expect(res.body.limits).toHaveProperty('maxRecords');
+      expect(res.body.limits).toHaveProperty('maxBatchWallets');
+      expect(res.body.limits).toHaveProperty('rateLimitPerMinute');
+      expect(Number(res.body.limits.maxRecords)).toBeGreaterThan(0);
+      expect(Number(res.body.limits.maxBatchWallets)).toBeGreaterThan(0);
+      expect(Number(res.body.limits.rateLimitPerMinute)).toBeGreaterThan(0);
+    });
+
+    it('should document the supported sandbox outcomes', async () => {
+      const res = await request(app).get('/v1/verify/sandbox/limits');
+
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.outcomes)).toBe(true);
+      for (const outcome of SANDBOX_OUTCOMES) {
+        expect(res.body.outcomes).toContain(outcome);
+      }
+    });
+  });
+
+  describe('Sandbox outcomes without production access', () => {
+    it('should support the success outcome', async () => {
+      mockSandboxResult({
+        status: 'valid',
+        records: [{ id: 'sbx-1', vaccine: 'COVID-19', revoked: false }],
+      });
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxWallet}`)
+        .set('X-Sandbox-Outcome', 'success');
+
+      expect(res.status).toBe(200);
+      expect(res.body.verified).toBe(true);
+      expect(res.body.status).toBe('valid');
+      expect(Array.isArray(res.body.records)).toBe(true);
+      expect(res.body.records.length).toBeGreaterThan(0);
+    });
+
+    it('should support the no-record outcome', async () => {
+      mockSandboxResult({ status: 'absent', records: [] });
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxOtherWallet}`)
+        .set('X-Sandbox-Outcome', 'no-record');
+
+      expect(res.status).toBe(200);
+      expect(res.body.verified).toBe(false);
+      expect(res.body.status).toBe('absent');
+      expect(res.body.records).toEqual([]);
+    });
+
+    it('should support the revoked outcome', async () => {
+      mockSandboxResult({
+        status: 'revoked',
+        records: [{ id: 'sbx-1', vaccine: 'COVID-19', revoked: true }],
+      });
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxWallet}`)
+        .set('X-Sandbox-Outcome', 'revoked');
+
+      expect(res.status).toBe(200);
+      expect(res.body.verified).toBe(false);
+      expect(res.body.status).toBe('revoked');
+    });
+
+    it('should support the invalid outcome', async () => {
+      const res = await request(app)
+        .get('/v1/verify/sandbox/public/not-a-valid-wallet')
+        .set('X-Sandbox-Outcome', 'invalid');
+
+      expect(res.status).toBe(400);
+      expect(res.body).toHaveProperty('error');
+    });
+
+    it('should support the unavailable outcome', async () => {
+      mockSandboxFailure(new Error('sandbox RPC unavailable'));
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxWallet}`)
+        .set('X-Sandbox-Outcome', 'unavailable');
+
+      expect(res.status).toBeGreaterThanOrEqual(500);
+      expect(res.body.verified).not.toBe(true);
+      if (res.body.status !== undefined) {
+        expect(res.body.status).toBe('unavailable');
+      }
+    });
+
+    it('should not require production credentials for sandbox requests', async () => {
+      mockSandboxResult({ status: 'absent', records: [] });
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxWallet}`)
+        .set('X-Sandbox-Outcome', 'no-record');
+
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+    });
+  });
+
+  describe('Sandbox reset process', () => {
+    it('should reset sandbox state and report the reset', async () => {
+      const res = await request(app).post('/v1/verify/sandbox/reset');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('reset');
+      expect(res.body.reset).toBe(true);
+    });
+
+    it('should be idempotent when reset is called repeatedly', async () => {
+      const first = await request(app).post('/v1/verify/sandbox/reset');
+      const second = await request(app).post('/v1/verify/sandbox/reset');
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(second.body.reset).toBe(true);
+    });
+  });
+
+  describe('Isolation from production data', () => {
+    it('should not expose production records through the sandbox endpoint', async () => {
+      mockSandboxResult({
+        status: 'valid',
+        records: [{ id: 'sbx-1', vaccine: 'COVID-19', revoked: false }],
+      });
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxWallet}`)
+        .set('X-Sandbox-Outcome', 'success');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('sandbox');
+      expect(res.body.sandbox).toBe(true);
+      for (const record of res.body.records) {
+        expect(record).not.toHaveProperty('production', true);
+      }
+    });
+
+    it('should keep sandbox responses free of prohibited fields', async () => {
+      mockSandboxResult({
+        status: 'valid',
+        records: [{ id: 'sbx-1', vaccine: 'COVID-19', revoked: false }],
+      });
+
+      const res = await request(app)
+        .get(`/v1/verify/sandbox/public/${sandboxWallet}`)
+        .set('X-Sandbox-Outcome', 'success');
+
+      expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty('vaccinated');
+      expect(res.body).not.toHaveProperty('record_count');
+      expect(res.body).not.toHaveProperty('private_key');
+    });
+  });
+});
+
 describe('GET /verify/:wallet (authenticated)', () => {
   describe('Authentication required', () => {
     it('should return 401 without Authorization header', async () => {

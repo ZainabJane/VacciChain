@@ -180,6 +180,211 @@ async def test_analytics_anomalies_no_flagged(mock_fetch_events):
 
 
 # ============================================================================
+# Analytics Filter Tests (region + time window)
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_analytics_rates_region_filter(mock_fetch_events):
+    """Region filter restricts aggregates to the requested region."""
+    mock_fetch_events.return_value = [
+        {"payload": {"vaccine_name": "COVID-19", "region": "north"}, "ledger": 100},
+        {"payload": {"vaccine_name": "COVID-19", "region": "north"}, "ledger": 101},
+        {"payload": {"vaccine_name": "COVID-19", "region": "north"}, "ledger": 102},
+        {"payload": {"vaccine_name": "Flu", "region": "south"}, "ledger": 103},
+        {"payload": {"vaccine_name": "Flu", "region": "south"}, "ledger": 104},
+        {"payload": {"vaccine_name": "Flu", "region": "south"}, "ledger": 105},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/rates", params={"region": "north"})
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_mints"] == 3
+    assert body["rates"].get("COVID-19") == 3
+    assert "Flu" not in body["rates"]
+
+
+@pytest.mark.asyncio
+async def test_analytics_rates_time_window_filter(mock_fetch_events):
+    """Time-window filter restricts aggregates to the requested ledger range."""
+    mock_fetch_events.return_value = [
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 100},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 150},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 200},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 250},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get(
+            "/analytics/rates",
+            params={"from_ledger": 120, "to_ledger": 220},
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_mints"] == 2
+
+
+@pytest.mark.asyncio
+async def test_analytics_filters_reject_inverted_window(mock_fetch_events):
+    """from_ledger greater than to_ledger is rejected."""
+    mock_fetch_events.return_value = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get(
+            "/analytics/rates",
+            params={"from_ledger": 500, "to_ledger": 100},
+        )
+
+    assert res.status_code in (400, 422)
+
+
+@pytest.mark.asyncio
+async def test_analytics_filters_reject_out_of_range_ledger(mock_fetch_events):
+    """Negative or absurdly large ledger bounds are rejected."""
+    mock_fetch_events.return_value = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res_negative = await client.get("/analytics/rates", params={"from_ledger": -1})
+        res_huge = await client.get("/analytics/rates", params={"to_ledger": 10**12})
+
+    assert res_negative.status_code in (400, 422)
+    assert res_huge.status_code in (400, 422)
+
+
+@pytest.mark.asyncio
+async def test_analytics_filters_reject_invalid_region(mock_fetch_events):
+    """Region values outside the allowed set are rejected."""
+    mock_fetch_events.return_value = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/rates", params={"region": "not-a-real-region"})
+
+    assert res.status_code in (400, 422)
+
+
+@pytest.mark.asyncio
+async def test_analytics_issuers_region_filter(mock_fetch_events):
+    """Issuer activity respects the region filter."""
+    mock_fetch_events.return_value = [
+        {"payload": {"issuer": "GISSUER1", "region": "north"}, "ledger": 100},
+        {"payload": {"issuer": "GISSUER1", "region": "north"}, "ledger": 101},
+        {"payload": {"issuer": "GISSUER1", "region": "north"}, "ledger": 102},
+        {"payload": {"issuer": "GISSUER2", "region": "south"}, "ledger": 103},
+        {"payload": {"issuer": "GISSUER2", "region": "south"}, "ledger": 104},
+        {"payload": {"issuer": "GISSUER2", "region": "south"}, "ledger": 105},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/issuers", params={"region": "north"})
+
+    assert res.status_code == 200
+    body = res.json()
+    issuers = {i["issuer"] for i in body["issuers"]}
+    assert "GISSUER1" in issuers
+    assert "GISSUER2" not in issuers
+
+
+# ============================================================================
+# Privacy Aggregation Threshold Tests
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_analytics_rates_suppresses_small_groups(mock_fetch_events):
+    """Groups below the privacy threshold are suppressed, not disclosed."""
+    mock_fetch_events.return_value = [
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 100},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 101},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 102},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 103},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 104},
+        {"payload": {"vaccine_name": "Rare"}, "ledger": 105},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/rates")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["rates"].get("COVID-19") == 5
+    # Small group must not be disclosed with an exact count
+    assert "Rare" not in body["rates"]
+    assert body.get("suppressed_groups", 0) >= 1
+
+
+@pytest.mark.asyncio
+async def test_analytics_issuers_suppresses_small_groups(mock_fetch_events):
+    """Issuer activity suppresses issuers below the privacy threshold."""
+    mock_fetch_events.return_value = [
+        {"payload": {"issuer": "GBIG"}, "ledger": 100},
+        {"payload": {"issuer": "GBIG"}, "ledger": 101},
+        {"payload": {"issuer": "GBIG"}, "ledger": 102},
+        {"payload": {"issuer": "GBIG"}, "ledger": 103},
+        {"payload": {"issuer": "GBIG"}, "ledger": 104},
+        {"payload": {"issuer": "GTINY"}, "ledger": 105},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/issuers")
+
+    assert res.status_code == 200
+    body = res.json()
+    issuers = {i["issuer"] for i in body["issuers"]}
+    assert "GBIG" in issuers
+    assert "GTINY" not in issuers
+
+
+# ============================================================================
+# Freshness / Provenance Tests
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_analytics_rates_includes_freshness_metadata(mock_fetch_events):
+    """Rates response exposes safe freshness and provenance fields."""
+    mock_fetch_events.return_value = [
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 100},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 101},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 102},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 103},
+        {"payload": {"vaccine_name": "COVID-19"}, "ledger": 104},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/rates")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert "last_updated" in body
+    assert "source_status" in body
+    assert body["source_status"] in ("ok", "stale", "partial", "unavailable")
+
+
+@pytest.mark.asyncio
+async def test_analytics_issuers_includes_freshness_metadata(mock_fetch_events):
+    """Issuer response exposes safe freshness and provenance fields."""
+    mock_fetch_events.return_value = [
+        {"payload": {"issuer": "GISSUER1"}, "ledger": 100},
+        {"payload": {"issuer": "GISSUER1"}, "ledger": 101},
+        {"payload": {"issuer": "GISSUER1"}, "ledger": 102},
+        {"payload": {"issuer": "GISSUER1"}, "ledger": 103},
+        {"payload": {"issuer": "GISSUER1"}, "ledger": 104},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/issuers")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert "last_updated" in body
+    assert "source_status" in body
+    assert body["source_status"] in ("ok", "stale", "partial", "unavailable")
+
+
+@pytest.mark.asyncio
+async def test_analytics_marks_unavailable_when_backend_fails(mock_fetch_events):
+    """When the backend fetch fails, metrics are marked unavailable rather than implied fresh."""
+    mock_fetch_events.side_effect = Exception("backend down")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/rates")
+
+    assert res.status_code in (200, 503)
+    if res.status_code == 200:
+        body = res.json()
+        assert body.get("source_status") == "unavailable"
+
+
+# ============================================================================
 # Batch Verify Endpoint Tests
 # ============================================================================
 

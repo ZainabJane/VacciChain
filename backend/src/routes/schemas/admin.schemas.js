@@ -157,6 +157,90 @@ const cancelAdminRotationSchema = z.object({
     .describe('Human-readable reason for cancelling the rotation'),
 });
 
+// ---------------------------------------------------------------------------
+// Credential self-service schemas (verifier integration credentials)
+// ---------------------------------------------------------------------------
+
+/**
+ * Identifier for a verifier integration credential.
+ * Bounded to prevent oversized inputs; opaque to callers.
+ */
+const credentialIdSchema = boundedString({
+  min: 1,
+  max: LIMITS.SHORT_STRING_MAX,
+  label: 'credential_id',
+})
+  .regex(/^[A-Za-z0-9_-]+$/, 'credential_id must contain only letters, digits, underscores, or hyphens')
+  .describe('Opaque identifier of a verifier integration credential');
+
+/**
+ * Explicit confirmation token required for destructive credential actions.
+ * Callers must echo the credential identifier to confirm intent.
+ */
+const credentialConfirmationSchema = boundedString({
+  min: 1,
+  max: LIMITS.SHORT_STRING_MAX,
+  label: 'confirm',
+})
+  .describe('Confirmation value echoing the credential identifier');
+
+/**
+ * Request rotation of a verifier integration credential.
+ * Secrets are never returned; rotation issues a new secret out-of-band.
+ */
+const rotateCredentialSchema = withDepthLimit(z.object({
+  credential_id: credentialIdSchema,
+  confirm: credentialConfirmationSchema,
+  reason: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'reason',
+  })
+    .optional()
+    .describe('Optional human-readable justification for the rotation'),
+}).strict().refine(
+  (data) => data.confirm === data.credential_id,
+  { message: 'confirm must match credential_id', path: ['confirm'] }
+));
+
+/**
+ * Request revocation of a verifier integration credential.
+ * Revocation is irreversible and requires explicit confirmation.
+ */
+const revokeCredentialSchema = withDepthLimit(z.object({
+  credential_id: credentialIdSchema,
+  confirm: credentialConfirmationSchema,
+  reason: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'reason',
+  })
+    .min(1, 'reason is required')
+    .describe('Human-readable reason for revoking the credential'),
+}).strict().refine(
+  (data) => data.confirm === data.credential_id,
+  { message: 'confirm must match credential_id', path: ['confirm'] }
+));
+
+/**
+ * Query parameters for listing verifier integration credentials.
+ * Returns metadata only — never secret material.
+ */
+const credentialsQuerySchema = withDepthLimit(z.object({
+  limit: paginationLimitSchema,
+  offset: paginationOffsetSchema,
+  status: z.enum(['active', 'rotating', 'revoked', 'expired'])
+    .optional()
+    .describe('Filter by credential status'),
+  integration: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'integration',
+  })
+    .optional()
+    .describe('Filter by verifier integration name'),
+}).strict());
+
 module.exports = {
   // limits & helpers (exported for reuse/testing)
   LIMITS,
@@ -174,4 +258,11 @@ module.exports = {
   proposeAdminRotationSchema,
   acceptAdminRotationSchema,
   cancelAdminRotationSchema,
+
+  // credential self-service schemas
+  credentialIdSchema,
+  credentialConfirmationSchema,
+  rotateCredentialSchema,
+  revokeCredentialSchema,
+  credentialsQuerySchema,
 };

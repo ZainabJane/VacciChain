@@ -5,7 +5,7 @@ const StellarSdk = require('@stellar/stellar-sdk');
 const authMiddleware = require('../middleware/auth');
 const { adminAuthMiddleware } = require('../middleware/auth');
 const { queryAuditLog, audit } = require('../middleware/auditLog');
-const { insertApiKey, listApiKeys, revokeApiKey, updateApiKeyScopes } = require('../indexer/db');
+const { insertApiKey, listApiKeys, revokeApiKey, updateApiKeyScopes, getApiKeyLastUsed } = require('../indexer/db');
 const { rotateKey, reloadFromEnv } = require('../jwtKeys');
 const {
   approveProposal,
@@ -28,6 +28,58 @@ function adminOnly(req, res, next) {
     return res.status(403).json({ error: 'Admin access required' });
   }
   next();
+}
+
+// ── Credential self-service helpers ───────────────────────────────────────────
+
+/**
+ * Strips any secret material from an API key record and enriches it with
+ * last-use metadata. Secrets are never returned after creation/rotation.
+ */
+function toCredentialMetadata(key) {
+  const lastUsed = typeof getApiKeyLastUsed === 'function' ? getApiKeyLastUsed(key.id) : null;
+  return {
+    id: key.id,
+    label: key.label,
+    scopes: key.scopes || [],
+    created_at: key.created_at,
+    revoked_at: key.revoked_at || null,
+    rotated_from: key.rotated_from || null,
+    last_used_at: lastUsed?.last_used_at || key.last_used_at || null,
+    last_used_ip: lastUsed?.last_used_ip || null,
+    status: key.revoked_at ? 'revoked' : 'active',
+  };
+}
+
+/**
+ * A credential owner is either an admin or the wallet that owns the key.
+ * Keys created through the admin API are owned by the creating wallet when
+ * recorded; otherwise admins retain access.
+ */
+function isCredentialOwner(req, key) {
+  if (req.user?.role === 'admin') return true;
+  const owner = key.owner_wallet || key.created_by || null;
+  return Boolean(owner && req.user?.wallet && owner === req.user.wallet);
+}
+
+/**
+ * Requires an explicit confirmation flag in the request body before a
+ * destructive credential action (rotation/revocation) is performed.
+ */
+function requireConfirmation(req, res, action) {
+  const confirmed = req.body?.confirm === true || req.body?.confirmed === true;
+  if (!confirmed) {
+    audit({
+      actor: req.user?.wallet,
+      action,
+      target: req.params?.id,
+      result: 'failure',
+      meta: { error: 'confirmation_required' },
+    });
+    res.status(400).json({ error: 'Explicit confirmation required (set confirm: true)' });
+    return false;
+  }
+  return true;
 }
 
 
@@ -416,6 +468,130 @@ router.delete('/api-keys/:id', adminAuthMiddleware, adminOnly, (req, res) => {
     res.json({ revoked: true });
   } catch (err) {
     audit({ actor: req.user.wallet, action: 'api_key.revoke', target: id, result: 'failure', meta: { error: err.message } });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Credential self-service ───────────────────────────────────────────────────
+
+/**
+ * GET /admin/credentials
+ * Lists credential metadata (never secrets) for the authenticated owner.
+ * Admins see all credentials; other authorized owners see only their own.
+ */
+router.get('/credentials', authMiddleware, (req, res) => {
+  try {
+    const all = listApiKeys();
+    const visible = all.filter((k) => isCredentialOwner(req, k));
+    res.json({ credentials: visible.map(toCredentialMetadata) });
+  } catch (err) {
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
+});
+
+/**
+ * GET /admin/credentials/:id
+ * Returns metadata and last-use information for a single credential.
+ * The secret is never retrievable again after creation.
+ */
+router.get('/credentials/:id', authMiddleware, (req, res) => {
+  const id = req.params.id;
+  const key = listApiKeys().find((k) => k.id === id);
+  if (!key) {
+    return res.status(404).json({ error: 'Credential not found' });
+  }
+  if (!isCredentialOwner(req, key)) {
+    audit({ actor: req.user?.wallet, action: 'credential.view', target: id, result: 'failure', meta: { error: 'forbidden' } });
+    return res.status(403).json({ error: 'Not authorized to view this credential' });
+  }
+  audit({ actor: req.user?.wallet, action: 'credential.view', target: id, result: 'success' });
+  res.json(toCredentialMetadata(key));
+});
+
+/**
+ * POST /admin/credentials/:id/rotate
+ * Body: { confirm: true }
+ *
+ * Requests rotation of a credential. Requires explicit confirmation and
+ * records an audit entry. The new secret is returned exactly once.
+ */
+router.post('/credentials/:id/rotate', authMiddleware, (req, res) => {
+  const oldId = req.params.id;
+  const existing = listApiKeys().find((k) => k.id === oldId);
+  if (!existing) {
+    audit({ actor: req.user?.wallet, action: 'credential.rotate', target: oldId, result: 'failure', meta: { error: 'not found' } });
+    return res.status(404).json({ error: 'Credential not found' });
+  }
+  if (!isCredentialOwner(req, existing)) {
+    audit({ actor: req.user?.wallet, action: 'credential.rotate', target: oldId, result: 'failure', meta: { error: 'forbidden' } });
+    return res.status(403).json({ error: 'Not authorized to rotate this credential' });
+  }
+  if (existing.revoked_at) {
+    audit({ actor: req.user?.wallet, action: 'credential.rotate', target: oldId, result: 'failure', meta: { error: 'already revoked' } });
+    return res.status(409).json({ error: 'Credential already revoked' });
+  }
+  if (!requireConfirmation(req, res, 'credential.rotate')) return;
+
+  const rawKey = generateApiKey();
+  const keyHash = hashApiKey(rawKey);
+  const newId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+
+  try {
+    insertApiKey({
+      id: newId,
+      key_hash: keyHash,
+      label: existing.label,
+      scopes: existing.scopes || [],
+      created_at: createdAt,
+      rotated_from: oldId,
+    });
+    revokeApiKey(oldId);
+    audit({ actor: req.user?.wallet, action: 'credential.rotate', target: oldId, result: 'success', meta: { new_id: newId } });
+    res.status(201).json({
+      id: newId,
+      label: existing.label,
+      scopes: existing.scopes || [],
+      created_at: createdAt,
+      rotated_from: oldId,
+      key: rawKey,
+    });
+  } catch (err) {
+    audit({ actor: req.user?.wallet, action: 'credential.rotate', target: oldId, result: 'failure', meta: { error: err.message } });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /admin/credentials/:id/revoke
+ * Body: { confirm: true }
+ *
+ * Revokes a credential. Requires explicit confirmation and records an
+ * audit entry.
+ */
+router.post('/credentials/:id/revoke', authMiddleware, (req, res) => {
+  const id = req.params.id;
+  const existing = listApiKeys().find((k) => k.id === id);
+  if (!existing) {
+    audit({ actor: req.user?.wallet, action: 'credential.revoke', target: id, result: 'failure', meta: { error: 'not found' } });
+    return res.status(404).json({ error: 'Credential not found' });
+  }
+  if (!isCredentialOwner(req, existing)) {
+    audit({ actor: req.user?.wallet, action: 'credential.revoke', target: id, result: 'failure', meta: { error: 'forbidden' } });
+    return res.status(403).json({ error: 'Not authorized to revoke this credential' });
+  }
+  if (existing.revoked_at) {
+    audit({ actor: req.user?.wallet, action: 'credential.revoke', target: id, result: 'noop', meta: { reason: 'already_revoked' } });
+    return res.status(200).json({ id, revoked: true, already_revoked: true });
+  }
+  if (!requireConfirmation(req, res, 'credential.revoke')) return;
+
+  try {
+    revokeApiKey(id);
+    audit({ actor: req.user?.wallet, action: 'credential.revoke', target: id, result: 'success' });
+    res.json({ id, revoked: true, already_revoked: false });
+  } catch (err) {
+    audit({ actor: req.user?.wallet, action: 'credential.revoke', target: id, result: 'failure', meta: { error: err.message } });
     res.status(500).json({ error: err.message });
   }
 });
