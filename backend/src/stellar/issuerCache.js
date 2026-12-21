@@ -35,6 +35,65 @@ const IssuerState = Object.freeze({
 });
 
 /**
+ * Trusted sources for issuer organization/location metadata.
+ * - ONCHAIN: read directly from the issuer registry contract (authoritative).
+ * - ADMIN: set by a platform administrator through the governance API.
+ * - SELF_REPORTED: supplied by the issuer wallet itself (unverified display text).
+ */
+const MetadataSource = Object.freeze({
+  ONCHAIN: 'onchain',
+  ADMIN: 'admin',
+  SELF_REPORTED: 'self_reported'
+});
+
+/**
+ * Verification status of issuer organization/location metadata.
+ * - VERIFIED: backed by a trusted source (on-chain registry or admin review).
+ * - UNVERIFIED: display text only; must never be presented as authoritative.
+ */
+const MetadataVerification = Object.freeze({
+  VERIFIED: 'verified',
+  UNVERIFIED: 'unverified'
+});
+
+const TRUSTED_SOURCES = new Set([MetadataSource.ONCHAIN, MetadataSource.ADMIN]);
+
+/**
+ * Normalize issuer organization/location metadata so the verified/unverified
+ * distinction is always explicit and preserved in the cache.
+ *
+ * @param {object|null|undefined} metadata
+ * @returns {{
+ *   organizationName: string|null,
+ *   location: string|null,
+ *   source: string,
+ *   verification: string,
+ *   verified: boolean,
+ *   updatedAt: number|null
+ * }}
+ */
+function normalizeIssuerMetadata(metadata) {
+  const raw = metadata && typeof metadata === 'object' ? metadata : {};
+  const source = Object.values(MetadataSource).includes(raw.source)
+    ? raw.source
+    : MetadataSource.SELF_REPORTED;
+  const verified = raw.verified === true && TRUSTED_SOURCES.has(source);
+
+  return {
+    organizationName: typeof raw.organizationName === 'string' && raw.organizationName.trim()
+      ? raw.organizationName.trim()
+      : null,
+    location: typeof raw.location === 'string' && raw.location.trim()
+      ? raw.location.trim()
+      : null,
+    source,
+    verification: verified ? MetadataVerification.VERIFIED : MetadataVerification.UNVERIFIED,
+    verified,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : null
+  };
+}
+
+/**
  * Check if a wallet address is an authorized issuer on-chain.
  * Results are cached for `ISSUER_CACHE_TTL_MS` (the revocation consistency window).
  *
@@ -44,9 +103,12 @@ const IssuerState = Object.freeze({
  * - On simulation failure nothing is cached, allowing retries.
  *
  * @param {string} wallet
+ * @param {object} [metadata] Optional issuer organization/location metadata to
+ *   cache alongside the authorization state. The verified/unverified
+ *   distinction is preserved via `normalizeIssuerMetadata`.
  * @returns {Promise<boolean>}
  */
-async function isAuthorizedIssuer(wallet) {
+async function isAuthorizedIssuer(wallet, metadata) {
   const now = Date.now();
   const cached = cache.get(wallet);
 
@@ -67,7 +129,8 @@ async function isAuthorizedIssuer(wallet) {
     cache.set(wallet, {
       state: isAuthorized ? IssuerState.ACTIVE : IssuerState.REVOKED,
       value: isAuthorized,
-      cachedAt: Date.now()
+      cachedAt: Date.now(),
+      metadata: normalizeIssuerMetadata(metadata)
     });
 
     return isAuthorized;
@@ -81,7 +144,12 @@ async function isAuthorizedIssuer(wallet) {
  * Get the cached issuer state for a wallet without hitting the chain.
  * Returns null if there is no fresh cached entry.
  * @param {string} wallet
- * @returns {{ state: string, value: boolean, cachedAt: number } | null}
+ * @returns {{
+ *   state: string,
+ *   value: boolean,
+ *   cachedAt: number,
+ *   metadata: object
+ * } | null}
  */
 function getCachedIssuerState(wallet) {
   const now = Date.now();
@@ -90,11 +158,37 @@ function getCachedIssuerState(wallet) {
   if (cached) {
     const age = now - cached.cachedAt;
     if (age >= 0 && age < TTL) {
-      return cached;
+      return {
+        ...cached,
+        metadata: normalizeIssuerMetadata(cached.metadata)
+      };
     }
   }
 
   return null;
+}
+
+/**
+ * Update the cached organization/location metadata for a wallet without
+ * touching its authorization state. Used when metadata changes (admin update,
+ * issuer self-report) so the verified/unverified distinction stays accurate.
+ *
+ * @param {string} wallet
+ * @param {object} metadata
+ * @returns {object|null} The normalized metadata, or null if not cached.
+ */
+function updateCachedIssuerMetadata(wallet, metadata) {
+  const cached = cache.get(wallet);
+  if (!cached) {
+    return null;
+  }
+
+  const normalized = normalizeIssuerMetadata(metadata);
+  cache.set(wallet, {
+    ...cached,
+    metadata: normalized
+  });
+  return normalized;
 }
 
 /**
@@ -141,9 +235,13 @@ function invalidateOnLifecycleChange(wallets) {
 module.exports = {
   isAuthorizedIssuer,
   getCachedIssuerState,
+  updateCachedIssuerMetadata,
+  normalizeIssuerMetadata,
   invalidateCache,
   invalidateAllIssuers,
   invalidateOnLifecycleChange,
   IssuerState,
+  MetadataSource,
+  MetadataVerification,
   ISSUER_CACHE_TTL_MS: TTL
 };

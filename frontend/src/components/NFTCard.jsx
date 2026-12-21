@@ -42,6 +42,52 @@ async function exportCertificate(record, locale, t) {
   doc.save(`VacciChain_${safeName}_${datePart}.pdf`);
 }
 
+const RECORD_STATUSES = {
+  active: {
+    labelKey: 'nftCard.status.active',
+    defaultLabel: 'Active',
+    color: '#86efac',
+    background: '#166534',
+  },
+  revoked: {
+    labelKey: 'nftCard.status.revoked',
+    defaultLabel: 'Revoked',
+    color: '#fca5a5',
+    background: '#7f1d1d',
+  },
+  corrected: {
+    labelKey: 'nftCard.status.corrected',
+    defaultLabel: 'Corrected',
+    color: '#fde68a',
+    background: '#78350f',
+  },
+  missing: {
+    labelKey: 'nftCard.status.missing',
+    defaultLabel: 'Missing',
+    color: '#cbd5e1',
+    background: '#334155',
+  },
+};
+
+function normalizeRecordStatus(record) {
+  const raw = String(record?.status ?? '').trim().toLowerCase();
+  if (raw === 'revoked' || record?.revoked === true || record?.revoked_at) return 'revoked';
+  if (raw === 'corrected' || record?.corrected === true || record?.corrected_at) return 'corrected';
+  if (raw === 'missing' || record?.missing === true) return 'missing';
+  if (raw === 'active' || raw === 'valid' || raw === 'verified') return 'active';
+  // Records without an explicit status are only treated as active when they
+  // carry the core on-chain fields; otherwise they are surfaced as missing.
+  if (record?.token_id != null && record?.vaccine_name) return 'active';
+  return 'missing';
+}
+
+function normalizeIssuerVerification(record) {
+  const raw = record?.issuer_verified ?? record?.issuerVerification ?? record?.issuer_metadata?.verified;
+  if (raw === true || raw === 'verified' || raw === 'trusted') return 'verified';
+  if (raw === false || raw === 'unverified' || raw === 'pending') return 'unverified';
+  return 'unknown';
+}
+
 export default function NFTCard({ record, patientWallet, onClick, loading = false }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -54,16 +100,29 @@ export default function NFTCard({ record, patientWallet, onClick, loading = fals
     t('nftCard.invalidDate', 'Date unavailable'),
   );
 
+  const status = normalizeRecordStatus(record);
+  const statusMeta = RECORD_STATUSES[status];
+  const isActive = status === 'active';
+  const statusLabel = t(statusMeta.labelKey, statusMeta.defaultLabel);
+
+  const issuerVerification = normalizeIssuerVerification(record);
+  const issuerOrgName = record.issuer_metadata?.name ?? record.issuer_name ?? null;
+  const issuerVerifiedLabel = t('nftCard.issuer.verified', 'Verified organization');
+  const issuerUnverifiedLabel = t('nftCard.issuer.unverified', 'Unverified display text');
+  const issuerUnknownLabel = t('nftCard.issuer.unknown', 'Verification status unknown');
+
   return (
     <div
       data-testid="nft-card"
-      aria-label={`Vaccination record: ${record.vaccine_name}`}
+      data-record-status={status}
+      data-issuer-verification={issuerVerification}
+      aria-label={`Vaccination record: ${record.vaccine_name} (${statusLabel})`}
       tabIndex={0}
       onClick={onClick}
       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onClick?.()}
       style={{
         background: '#1e293b',
-        border: '1px solid #334155',
+        border: `1px solid ${isActive ? '#334155' : statusMeta.color}`,
         borderRadius: 12,
         padding: '1.25rem',
         marginBottom: '1rem',
@@ -72,15 +131,30 @@ export default function NFTCard({ record, patientWallet, onClick, loading = fals
         width: '100%',
         boxSizing: 'border-box',
         minWidth: 0,
+        opacity: isActive ? 1 : 0.85,
       }}
       onMouseEnter={(e) => (e.currentTarget.style.borderColor = '#38bdf8')}
-      onMouseLeave={(e) => (e.currentTarget.style.borderColor = '#334155')}
+      onMouseLeave={(e) => (e.currentTarget.style.borderColor = isActive ? '#334155' : statusMeta.color)}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-        <span style={{ fontSize: '1.1rem', fontWeight: 600, color: '#38bdf8', minWidth: 0, wordBreak: 'break-word' }}>
+        <span style={{ fontSize: '1.1rem', fontWeight: 600, color: isActive ? '#38bdf8' : statusMeta.color, minWidth: 0, wordBreak: 'break-word' }}>
           💉 {record.vaccine_name}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <span
+            data-testid="nft-card-status"
+            style={{
+              fontSize: '0.72rem',
+              fontWeight: 600,
+              padding: '0.15rem 0.5rem',
+              borderRadius: 99,
+              background: statusMeta.background,
+              color: statusMeta.color,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {statusLabel}
+          </span>
           {record.dose_number == null && record.dose_series != null && (
             <span style={{ fontSize: '0.72rem', color: '#93c5fd' }}>{record.dose_series}-dose series</span>
           )}
@@ -137,6 +211,44 @@ export default function NFTCard({ record, patientWallet, onClick, loading = fals
       <p style={{ color: '#94a3b8', fontSize: '0.8rem', marginTop: '0.25rem' }}>
         Issuer: {record.issuer?.slice(0, 8)}…{record.issuer?.slice(-4)}
       </p>
+      <p
+        data-testid="nft-card-issuer"
+        data-issuer-verification={issuerVerification}
+        style={{ color: issuerVerification === 'verified' ? '#86efac' : '#94a3b8', fontSize: '0.8rem', marginTop: '0.25rem' }}
+      >
+        {issuerVerification === 'verified' && (
+          <>
+            <span aria-hidden="true">✓ </span>
+            {issuerOrgName ? `${issuerOrgName} — ` : ''}
+            {issuerVerifiedLabel}
+          </>
+        )}
+        {issuerVerification === 'unverified' && (
+          <>
+            <span aria-hidden="true">⚠ </span>
+            {issuerOrgName ? `${issuerOrgName} — ` : ''}
+            {issuerUnverifiedLabel}
+          </>
+        )}
+        {issuerVerification === 'unknown' && (
+          <>
+            {issuerOrgName ? `${issuerOrgName} — ` : ''}
+            {issuerUnknownLabel}
+          </>
+        )}
+      </p>
+      {!isActive && (
+        <p
+          data-testid="nft-card-status-note"
+          role="status"
+          style={{ color: statusMeta.color, fontSize: '0.8rem', marginTop: '0.25rem' }}
+        >
+          {t('nftCard.statusNote', {
+            status: statusLabel,
+            defaultValue: 'This record is {{status}} and is not shown as an active vaccination record.',
+          })}
+        </p>
+      )}
       <button
         aria-label={`Export certificate for ${record.vaccine_name}`}
         onClick={(e) => { e.stopPropagation(); exportCertificate(record, locale, t); }}

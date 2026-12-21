@@ -2,6 +2,74 @@ const { isAuthorizedIssuer, getIssuerState } = require('../stellar/issuerCache')
 const logger = require('../logger');
 
 /**
+ * Issuer metadata verification statuses.
+ *
+ * - VERIFIED: organization name/location came from a trusted, governed source.
+ * - UNVERIFIED: display text was supplied by the issuer and has not been verified.
+ * - MISSING: no organization metadata is available for the issuer.
+ */
+const METADATA_STATUS = Object.freeze({
+  VERIFIED: 'verified',
+  UNVERIFIED: 'unverified',
+  MISSING: 'missing',
+});
+
+/**
+ * Normalize issuer metadata into a shape that always distinguishes verified
+ * organization data from unverified display text.
+ *
+ * @param {Object|null|undefined} metadata - Raw issuer metadata record
+ * @returns {Object} Normalized metadata with explicit verification status
+ */
+function normalizeIssuerMetadata(metadata) {
+  if (!metadata || typeof metadata !== 'object') {
+    return {
+      status: METADATA_STATUS.MISSING,
+      verified: false,
+      organization: null,
+      location: null,
+      displayText: null,
+      displayTextVerified: false,
+    };
+  }
+
+  const isVerified = metadata.verified === true || metadata.status === METADATA_STATUS.VERIFIED;
+  const organization = metadata.organization || metadata.name || null;
+  const location = metadata.location || null;
+  const displayText = metadata.displayText || metadata.displayName || organization || null;
+
+  return {
+    status: isVerified ? METADATA_STATUS.VERIFIED : METADATA_STATUS.UNVERIFIED,
+    verified: isVerified,
+    organization: isVerified ? organization : null,
+    location: isVerified ? location : null,
+    displayText,
+    displayTextVerified: isVerified,
+    source: metadata.source || null,
+    updatedAt: metadata.updatedAt || null,
+  };
+}
+
+/**
+ * Load issuer metadata for a wallet, tolerating missing providers.
+ *
+ * @param {string} wallet - Stellar public key of the issuer
+ * @returns {Promise<Object>} Normalized issuer metadata
+ */
+async function resolveIssuerMetadata(wallet) {
+  try {
+    const issuerCache = require('../stellar/issuerCache');
+    if (typeof issuerCache.getIssuerMetadata === 'function') {
+      const metadata = await issuerCache.getIssuerMetadata(wallet);
+      return normalizeIssuerMetadata(metadata);
+    }
+  } catch (error) {
+    logger.warn('Failed to load issuer metadata', { wallet, error: error.message });
+  }
+  return normalizeIssuerMetadata(null);
+}
+
+/**
  * Issuer lifecycle states.
  *
  * - ACTIVE: issuer is authorized on-chain and may issue credentials.
@@ -86,13 +154,30 @@ async function issuerMiddleware(req, res, next) {
     }
   } catch (error) {
     logger.error('Error verifying issuer allowlist', { wallet, error: error.message });
-    res.status(500).json({
+    return res.status(500).json({
       error: 'Failed to verify issuer authorization',
       code: 'ISSUER_AUTHORIZATION_CHECK_FAILED',
     });
   }
+
+  const metadata = await resolveIssuerMetadata(wallet);
+  req.issuerMetadata = metadata;
+  req.issuerMetadataStatus = metadata.status;
+  req.issuerMetadataVerified = metadata.verified;
+
+  if (!metadata.verified && metadata.displayText) {
+    logger.info('Issuer metadata is unverified display text', {
+      wallet,
+      status: metadata.status,
+    });
+  }
+
+  return next();
 }
 
 module.exports = issuerMiddleware;
 module.exports.ISSUER_STATE = ISSUER_STATE;
+module.exports.METADATA_STATUS = METADATA_STATUS;
 module.exports.resolveIssuerState = resolveIssuerState;
+module.exports.resolveIssuerMetadata = resolveIssuerMetadata;
+module.exports.normalizeIssuerMetadata = normalizeIssuerMetadata;

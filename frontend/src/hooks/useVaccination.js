@@ -7,7 +7,75 @@ import { apiUrl } from '../config';
 export const cache = new Map();
 const PAGE_SIZE = 10;
 const recordsUrl = (wallet, page) => `/v1/vaccination/${wallet}?page=${page}&limit=${PAGE_SIZE}`;
+const historyUrl = (wallet) => `/v1/vaccination/${wallet}/history`;
+const issuerMetadataUrl = (wallet) => `/v1/issuer/${wallet}/metadata`;
 const CACHE_TTL = 30_000; // 30 seconds
+
+// Record statuses that must never be presented as active.
+const INACTIVE_STATUSES = new Set(['revoked', 'corrected', 'superseded', 'missing', 'deleted']);
+
+// Normalize a raw record into a stable shape for timeline and record views.
+// `verified` is only true when the backend explicitly attests to a trusted
+// source; anything else is treated as unverified display text.
+export function normalizeRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const status = typeof record.status === 'string' ? record.status.toLowerCase() : 'active';
+  const issuer = record.issuer && typeof record.issuer === 'object' ? record.issuer : {};
+  const verified = record.verified === true || issuer.verified === true;
+  const date = record.date ?? record.issuedAt ?? record.timestamp ?? null;
+  return {
+    id: record.id ?? record.tokenId ?? null,
+    tokenId: record.tokenId ?? record.id ?? null,
+    vaccineName: record.vaccineName ?? record.name ?? 'Unknown vaccine',
+    date,
+    status,
+    active: !INACTIVE_STATUSES.has(status),
+    issuer: {
+      name: issuer.name ?? record.issuerName ?? 'Unknown issuer',
+      location: issuer.location ?? record.location ?? null,
+      verified,
+      source: verified ? (issuer.source ?? record.source ?? 'trusted-registry') : 'unverified-display-text',
+    },
+    transactionHash: record.transactionHash ?? null,
+    provenance: record.provenance ?? null,
+  };
+}
+
+// Stable chronological ordering: newest first, ties broken by id so the
+// timeline never reorders between renders.
+export function sortHistory(events) {
+  return [...events].sort((a, b) => {
+    const ta = a.date ? Date.parse(a.date) : NaN;
+    const tb = b.date ? Date.parse(b.date) : NaN;
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta;
+    if (!Number.isNaN(ta) !== !Number.isNaN(tb)) return Number.isNaN(ta) ? 1 : -1;
+    return String(b.id ?? '').localeCompare(String(a.id ?? ''));
+  });
+}
+
+export function normalizeHistory(payload) {
+  const raw = Array.isArray(payload?.data)
+    ? payload.data
+    : Array.isArray(payload?.events)
+      ? payload.events
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  return sortHistory(raw.map(normalizeRecord).filter(Boolean));
+}
+
+export function normalizeIssuerMetadata(payload) {
+  const data = payload && typeof payload === 'object' ? (payload.data ?? payload) : {};
+  const verified = data.verified === true;
+  return {
+    name: data.name ?? null,
+    location: data.location ?? null,
+    verified,
+    source: verified ? (data.source ?? 'trusted-registry') : 'unverified-display-text',
+    updatePermission: data.updatePermission ?? null,
+    auditPolicy: data.auditPolicy ?? null,
+  };
+}
 
 // Transaction lifecycle constants
 const TX_POLL_INTERVAL = 2_000; // 2 seconds
@@ -83,6 +151,8 @@ export function useVaccination(walletAddress) {
   const toast = useToast();
   const announce = useAnnounce();
   const [records, setRecords] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [issuerMetadata, setIssuerMetadata] = useState(null);
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ total: 0, limit: PAGE_SIZE });
   const [loading, setLoading] = useState(false);
@@ -105,7 +175,7 @@ export function useVaccination(walletAddress) {
       const res = await apiFetchRef.current(url, { signal });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      const list = Array.isArray(data.data) ? data.data : [];
+      const list = (Array.isArray(data.data) ? data.data : []).map(normalizeRecord).filter(Boolean);
       if (signal.aborted) return;
       const meta = { total: data.total ?? list.length, limit: data.limit ?? PAGE_SIZE };
       cache.set(url, { records: list, ...meta, timestamp: Date.now() });
@@ -128,7 +198,48 @@ export function useVaccination(walletAddress) {
   useEffect(() => {
     setPage(1);
     setRecords([]);
+    setHistory([]);
+    setIssuerMetadata(null);
     setPagination({ total: 0, limit: PAGE_SIZE });
+  }, [walletAddress]);
+
+  // Fetch the full chronological history for the timeline. Failures are
+  // non-fatal: the paginated record list remains available.
+  useEffect(() => {
+    if (!walletAddress) return;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await apiFetchRef.current(historyUrl(walletAddress), { signal: controller.signal });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        setHistory(normalizeHistory(data));
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        setHistory([]);
+      }
+    })();
+    return () => { controller.abort(); };
+  }, [walletAddress]);
+
+  // Fetch issuer organization/location metadata and its verification status.
+  useEffect(() => {
+    if (!walletAddress) return;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await apiFetchRef.current(issuerMetadataUrl(walletAddress), { signal: controller.signal });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        setIssuerMetadata(normalizeIssuerMetadata(data));
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        setIssuerMetadata(null);
+      }
+    })();
+    return () => { controller.abort(); };
   }, [walletAddress]);
 
   useEffect(() => {
@@ -223,5 +334,18 @@ export function useVaccination(walletAddress) {
 
   const totalPages = Math.max(1, Math.ceil(pagination.total / pagination.limit));
 
-  return { page, setPage, total: pagination.total, totalPages, records, loading, error, refetch, issueVaccination, checkIssuerStatus };
+  return {
+    page,
+    setPage,
+    total: pagination.total,
+    totalPages,
+    records,
+    history,
+    issuerMetadata,
+    loading,
+    error,
+    refetch,
+    issueVaccination,
+    checkIssuerStatus,
+  };
 }

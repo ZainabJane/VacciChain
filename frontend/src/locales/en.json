@@ -203,5 +203,56 @@
     "copied": "Link copied to clipboard.",
     "copyFailed": "Could not copy the link. Select the URL above and copy it manually.",
     "clipboardDenied": "Clipboard access was denied. Select the URL above and copy it manually."
+  },
+  "recordStatus": {
+    "label": "Record status",
+    "active": "Active",
+    "revoked": "Revoked",
+    "corrected": "Corrected",
+    "missing": "Missing",
+    "activeDescription": "This record is current and can be used for verification.",
+    "revokedDescription": "This record has been revoked and is not valid for verification.",
+    "correctedDescription": "This record was replaced by a corrected entry. See the timeline for the current version.",
+    "missingDescription": "This record is no longer available. It is not shown as active."
+  },
+  "timeline": {
+    "title": "Record history",
+    "ariaLabel": "Chronological history of vaccination and revocation events",
+    "empty": "No history events are available for this record.",
+    "loading": "Loading record history…",
+    "error": "Could not load record history: {{message}}",
+    "eventLabel": "{{event}} on {{date}}",
+    "eventTypes": {
+      "issued": "Issued",
+      "revoked": "Revoked",
+      "corrected": "Corrected",
+      "missing": "Marked missing"
+    },
+    "fields": {
+      "issuer": "Issuer",
+      "date": "Date",
+      "status": "Current status",
+      "provenance": "Source",
+      "transaction": "Transaction"
+    },
+    "provenance": {
+      "onChain": "Recorded on-chain",
+      "offChain": "Reported off-chain",
+      "unknown": "Source unknown"
+    },
+    "currentStatus": "Current status: {{status}}",
+    "notActiveNotice": "This record is not active. Do not treat it as proof of vaccination."
+  },
+  "issuerMetadata": {
+    "organization": "Organization",
+    "location": "Location",
+    "verifiedLabel": "Verified organization data",
+    "unverifiedLabel": "Unverified display text",
+    "verifiedDescription": "This organization name and location were verified against a trusted source.",
+    "unverifiedDescription": "This organization name and location were supplied as display text and have not been verified.",
+    "sourceLabel": "Trusted source",
+    "lastUpdated": "Last updated: {{date}}",
+    "unknownOrganization": "Organization not provided",
+    "unknownLocation": "Location not provided"
   }
 }

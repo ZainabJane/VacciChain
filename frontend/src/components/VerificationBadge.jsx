@@ -15,7 +15,7 @@ const LoadingSpinner = () => (
   </svg>
 );
 
-export default function VerificationBadge({ status, vaccinated, recordCount = 0 }) {
+export default function VerificationBadge({ status, vaccinated, recordCount = 0, issuerMetadata }) {
   const { t } = useTranslation();
 
   const configs = {
@@ -55,35 +55,87 @@ export default function VerificationBadge({ status, vaccinated, recordCount = 0 
   // never depends on color alone.
   const accessibleName = `${config.statusWord}: ${config.label}`;
 
+  // Issuer organization / location metadata governance (#229): verified
+  // organization data is rendered distinctly from unverified display text.
+  const metadataVerified = issuerMetadata?.verified === true;
+  const metadataConfig = metadataVerified
+    ? {
+        bg: 'rgba(22, 163, 74, 0.1)', border: 'rgba(22, 163, 74, 0.2)', color: '#16a34a',
+        label: t('badge.issuerVerified', { defaultValue: 'Verified organization' }),
+        statusWord: t('badge.statusIssuerVerified', { defaultValue: 'Verified organization' }),
+        icon: '✓',
+      }
+    : {
+        bg: 'rgba(217, 119, 6, 0.1)', border: 'rgba(217, 119, 6, 0.2)', color: '#b45309',
+        label: t('badge.issuerUnverified', { defaultValue: 'Unverified display text' }),
+        statusWord: t('badge.statusIssuerUnverified', { defaultValue: 'Unverified display text' }),
+        icon: '!',
+      };
+  const metadataAccessibleName = `${metadataConfig.statusWord}: ${metadataConfig.label}`;
+
   return (
-    <div
-      data-testid="verification-badge"
-      id="verification-badge"
-      role="status"
-      aria-label={accessibleName}
-      style={{
-        display: 'inline-flex', alignItems: 'center', gap: '0.625rem',
-        padding: '0.5rem 1rem', borderRadius: '12px',
-        backgroundColor: config.bg, border: `1px solid ${config.border}`,
-        color: config.color, fontSize: '0.875rem', fontWeight: '600',
-        transition: 'all 0.2s ease', cursor: 'default', backdropFilter: 'blur(4px)',
-      }}
-    >
-      <span
-        aria-hidden="true"
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '18px', height: '18px', fontSize: '1rem' }}
-      >
-        {config.icon}
-      </span>
-      <span>{config.label}</span>
-      <span
+    <>
+      <div
+        data-testid="verification-badge"
+        id="verification-badge"
+        role="status"
+        aria-label={accessibleName}
         style={{
-          position: 'absolute', width: '1px', height: '1px', padding: 0, margin: '-1px',
-          overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', whiteSpace: 'nowrap', border: 0,
+          display: 'inline-flex', alignItems: 'center', gap: '0.625rem',
+          padding: '0.5rem 1rem', borderRadius: '12px',
+          backgroundColor: config.bg, border: `1px solid ${config.border}`,
+          color: config.color, fontSize: '0.875rem', fontWeight: '600',
+          transition: 'all 0.2s ease', cursor: 'default', backdropFilter: 'blur(4px)',
         }}
       >
-        {config.statusWord}
-      </span>
-    </div>
+        <span
+          aria-hidden="true"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '18px', height: '18px', fontSize: '1rem' }}
+        >
+          {config.icon}
+        </span>
+        <span>{config.label}</span>
+        <span
+          style={{
+            position: 'absolute', width: '1px', height: '1px', padding: 0, margin: '-1px',
+            overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', whiteSpace: 'nowrap', border: 0,
+          }}
+        >
+          {config.statusWord}
+        </span>
+      </div>
+      {issuerMetadata && (
+        <div
+          data-testid="issuer-metadata-badge"
+          data-metadata-verified={metadataVerified ? 'true' : 'false'}
+          role="status"
+          aria-label={metadataAccessibleName}
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: '0.625rem',
+            padding: '0.5rem 1rem', borderRadius: '12px',
+            backgroundColor: metadataConfig.bg, border: `1px solid ${metadataConfig.border}`,
+            color: metadataConfig.color, fontSize: '0.875rem', fontWeight: '600',
+            transition: 'all 0.2s ease', cursor: 'default', backdropFilter: 'blur(4px)',
+            fontStyle: metadataVerified ? 'normal' : 'italic',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '18px', height: '18px', fontSize: '1rem' }}
+          >
+            {metadataConfig.icon}
+          </span>
+          <span>{metadataConfig.label}</span>
+          <span
+            style={{
+              position: 'absolute', width: '1px', height: '1px', padding: 0, margin: '-1px',
+              overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', whiteSpace: 'nowrap', border: 0,
+            }}
+          >
+            {metadataConfig.statusWord}
+          </span>
+        </div>
+      )}
+    </>
   );
 }

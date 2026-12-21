@@ -170,6 +170,167 @@ describe('PatientDashboard', () => {
       expect(screen.getByText(/1 record/i)).toBeInTheDocument();
       expect(screen.getByText(/some records could not be loaded/i)).toBeInTheDocument();
     });
+
+    describe('record history timeline', () => {
+      const timelineRecords = [
+        {
+          token_id: '3',
+          vaccine_name: 'Hepatitis B',
+          date_administered: '2024-03-10',
+          issuer: 'G333',
+          status: 'active',
+        },
+        {
+          token_id: '1',
+          vaccine_name: 'COVID-19',
+          date_administered: '2023-01-05',
+          issuer: 'G111',
+          status: 'active',
+        },
+        {
+          token_id: '2',
+          vaccine_name: 'Flu',
+          date_administered: '2023-10-01',
+          issuer: 'G222',
+          status: 'revoked',
+        },
+      ];
+
+      it('renders events in stable chronological order', () => {
+        useVaccination.mockReturnValue({
+          records: timelineRecords,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const items = Array.from(timeline.querySelectorAll('li'));
+        expect(items).toHaveLength(3);
+        expect(items[0]).toHaveTextContent(/COVID-19/);
+        expect(items[1]).toHaveTextContent(/Flu/);
+        expect(items[2]).toHaveTextContent(/Hepatitis B/);
+      });
+
+      it('keeps ordering stable regardless of input order', () => {
+        const reversed = [...timelineRecords].reverse();
+        useVaccination.mockReturnValue({
+          records: reversed,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const items = Array.from(timeline.querySelectorAll('li'));
+        expect(items[0]).toHaveTextContent(/COVID-19/);
+        expect(items[1]).toHaveTextContent(/Flu/);
+        expect(items[2]).toHaveTextContent(/Hepatitis B/);
+      });
+
+      it('labels issuer, date, and status accessibly for each event', () => {
+        useVaccination.mockReturnValue({
+          records: timelineRecords,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const items = Array.from(timeline.querySelectorAll('li'));
+        items.forEach((item) => {
+          expect(item).toHaveTextContent(/Issuer:/i);
+          expect(item).toHaveTextContent(/Date:/i);
+          expect(item).toHaveTextContent(/Status:/i);
+        });
+        expect(items[0]).toHaveTextContent(/G111/);
+        expect(items[0]).toHaveTextContent(/2023-01-05/);
+        expect(items[0]).toHaveTextContent(/Active/i);
+      });
+
+      it('does not present revoked records as active', () => {
+        useVaccination.mockReturnValue({
+          records: timelineRecords,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const items = Array.from(timeline.querySelectorAll('li'));
+        const revokedItem = items.find((item) => /Flu/.test(item.textContent));
+        expect(revokedItem).toBeDefined();
+        expect(revokedItem).toHaveTextContent(/Revoked/i);
+        expect(revokedItem).not.toHaveTextContent(/Status:\s*Active/i);
+      });
+
+      it('does not present corrected records as active', () => {
+        const records = [
+          {
+            token_id: '4',
+            vaccine_name: 'Tetanus',
+            date_administered: '2024-02-01',
+            issuer: 'G444',
+            status: 'corrected',
+          },
+        ];
+        useVaccination.mockReturnValue({
+          records,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const item = timeline.querySelector('li');
+        expect(item).toHaveTextContent(/Corrected/i);
+        expect(item).not.toHaveTextContent(/Status:\s*Active/i);
+      });
+
+      it('does not present missing records as active', () => {
+        const records = [
+          {
+            token_id: '5',
+            vaccine_name: 'Measles',
+            date_administered: '2024-04-01',
+            issuer: 'G555',
+            status: 'missing',
+          },
+        ];
+        useVaccination.mockReturnValue({
+          records,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const item = timeline.querySelector('li');
+        expect(item).toHaveTextContent(/Missing/i);
+        expect(item).not.toHaveTextContent(/Status:\s*Active/i);
+      });
+
+      it('handles records without a status as not active', () => {
+        const records = [
+          {
+            token_id: '6',
+            vaccine_name: 'Polio',
+            date_administered: '2024-05-01',
+            issuer: 'G666',
+          },
+        ];
+        useVaccination.mockReturnValue({
+          records,
+          loading: false,
+          error: null,
+          refetch: jest.fn(),
+        });
+        render(<PatientDashboard />);
+        const timeline = screen.getByRole('list', { name: /record history timeline/i });
+        const item = timeline.querySelector('li');
+        expect(item).not.toHaveTextContent(/Status:\s*Active/i);
+      });
+    });
   });
 
   describe('when the wallet account changes', () => {

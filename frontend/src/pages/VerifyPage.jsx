@@ -8,6 +8,25 @@ import { useToast } from '../hooks/useToast';
 import { API_BASE_URL } from '../config';
 import { pageContainerNarrow } from '../layout.js';
 
+// Issuer metadata governance: only fields flagged as verified by the backend's
+// trusted source are presented as verified organization data. Anything else is
+// shown as unverified display text so patients/verifiers can tell them apart.
+function normalizeIssuerMetadata(record) {
+  const issuer = record?.issuer || record?.issuer_metadata || {};
+  const verified = issuer.verified === true || issuer.verification_status === 'verified';
+  const orgName = typeof issuer.organization_name === 'string' ? issuer.organization_name.trim() : '';
+  const location = typeof issuer.location === 'string' ? issuer.location.trim() : '';
+  const displayName = typeof issuer.display_name === 'string' ? issuer.display_name.trim() : '';
+  const source = typeof issuer.source === 'string' ? issuer.source.trim() : '';
+  return {
+    verified,
+    orgName: orgName || null,
+    location: location || null,
+    displayName: displayName || null,
+    source: source || null,
+  };
+}
+
 const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
 
 export function isValidStellarAddress(address) {
@@ -64,15 +83,22 @@ export default function VerifyPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [lastAddress, setLastAddress] = useState('');
+  const [validationError, setValidationError] = useState(null);
+  const requestIdRef = useRef(0);
+  const announce = (message, level) => {
+    if (typeof window !== 'undefined' && window.console) {
+      window.console[level === 'error' ? 'error' : 'info'](message);
+    }
+  };
 
   const verify = async (address) => {
     const trimmed = address.trim();
+    const requestId = (requestIdRef.current += 1);
     setLastAddress(trimmed);
     setLoading(true);
     setResult(null);
     setResultWallet(null);
     setError(null);
-    setLastAddress(trimmed);
     try {
       const res = await fetch(`/v1/verify/${trimmed}`);
       const data = await res.json();
@@ -219,7 +245,72 @@ export default function VerifyPage() {
             <CopyButton text={resultWallet} label="wallet address" />
           </p>
           <div style={{ marginTop: '1rem' }}>
-            {result.records?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={result.wallet} />)}
+            {result.records?.map((r) => {
+              const issuerMeta = normalizeIssuerMetadata(r);
+              return (
+                <div key={r.token_id}>
+                  <NFTCard record={r} patientWallet={result.wallet} />
+                  {(issuerMeta.orgName || issuerMeta.location || issuerMeta.displayName) && (
+                    <section
+                      aria-label={t('verify.issuerMetadata.label', 'Issuer organization and location')}
+                      style={{ marginTop: '0.5rem', fontSize: '0.9rem', color: 'var(--text)' }}
+                    >
+                      {issuerMeta.verified ? (
+                        <div>
+                          <span
+                            role="status"
+                            aria-label={t('verify.issuerMetadata.verifiedLabel', 'Verified organization data')}
+                            style={{ color: '#16a34a', fontWeight: 600 }}
+                          >
+                            {t('verify.issuerMetadata.verified', 'Verified')}
+                          </span>
+                          {issuerMeta.orgName && (
+                            <p style={{ margin: '0.25rem 0 0' }}>
+                              {t('verify.issuerMetadata.organization', 'Organization')}: {issuerMeta.orgName}
+                            </p>
+                          )}
+                          {issuerMeta.location && (
+                            <p style={{ margin: '0.25rem 0 0' }}>
+                              {t('verify.issuerMetadata.location', 'Location')}: {issuerMeta.location}
+                            </p>
+                          )}
+                          {issuerMeta.source && (
+                            <p style={{ margin: '0.25rem 0 0', color: '#64748b' }}>
+                              {t('verify.issuerMetadata.source', 'Source')}: {issuerMeta.source}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <span
+                            role="status"
+                            aria-label={t('verify.issuerMetadata.unverifiedLabel', 'Unverified display text')}
+                            style={{ color: '#b45309', fontWeight: 600 }}
+                          >
+                            {t('verify.issuerMetadata.unverified', 'Unverified display text')}
+                          </span>
+                          {issuerMeta.displayName && (
+                            <p style={{ margin: '0.25rem 0 0' }}>
+                              {t('verify.issuerMetadata.displayName', 'Display name')}: {issuerMeta.displayName}
+                            </p>
+                          )}
+                          {issuerMeta.orgName && (
+                            <p style={{ margin: '0.25rem 0 0' }}>
+                              {t('verify.issuerMetadata.organization', 'Organization')}: {issuerMeta.orgName}
+                            </p>
+                          )}
+                          {issuerMeta.location && (
+                            <p style={{ margin: '0.25rem 0 0' }}>
+                              {t('verify.issuerMetadata.location', 'Location')}: {issuerMeta.location}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

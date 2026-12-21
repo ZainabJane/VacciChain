@@ -17,7 +17,17 @@ const MOCK_TOKEN_ID = 'TOKEN-E2E-001';
 const VACCINE_NAME  = 'COVID-19 Pfizer';
 const DATE_ADM      = '2026-01-15';
 
-test('issuer connects wallet, issues vaccination, patient sees record', async ({ page, context }) => {
+/**
+ * User story: US-ISSUE-01 — Issuer onboarding and vaccination issuance
+ * (see ACCEPTANCE_CRITERIA.md).
+ *
+ * Actors: authorized issuer (Freighter wallet), patient (record owner).
+ * Preconditions: issuer wallet connected and authorized; patient has consented.
+ * Success: record minted once, confirmation shown, patient sees the record.
+ * Failure: unauthorized issuer cannot issue; cancelled confirmation sends nothing.
+ * Privacy: only the issuer's own view is shown; no patient PII is rendered.
+ */
+test('US-ISSUE-01: issuer connects wallet, issues vaccination, patient sees record', async ({ page, context }) => {
   // ── 1. Mock Freighter extension ──────────────────────────────────────────
   // @stellar/freighter-api checks window.freighter for the extension object.
   await context.addInitScript((issuerKey) => {
@@ -161,9 +171,76 @@ test('issuer connects wallet, issues vaccination, patient sees record', async ({
 
   // ── 10. Verify the new record appears ────────────────────────────────────
   await expect(page.getByText(VACCINE_NAME)).toBeVisible({ timeout: 10_000 });
+
+  // ── 11. Privacy expectation: no patient PII is rendered ──────────────────
+  // Only the public Stellar address and vaccine metadata may be displayed.
+  const bodyText = await page.locator('body').innerText();
+  expect(bodyText).not.toMatch(/@/); // no email addresses
+  expect(bodyText).not.toMatch(/\b\d{3}-\d{2}-\d{4}\b/); // no SSN-shaped values
 });
 
-test('cancelling the confirmation dialog does not send a request', async ({ page, context }) => {
+test('US-ISSUE-02: unauthorized issuer cannot issue a vaccination', async ({ page, context }) => {
+  // ── 1. Mock Freighter extension ──────────────────────────────────────────
+  await context.addInitScript((issuerKey) => {
+    window.freighter = {
+      isConnected:      () => Promise.resolve({ isConnected: true }),
+      getPublicKey:     () => Promise.resolve(issuerKey),
+      signTransaction:  (_xdr, _opts) => Promise.resolve('SIGNED_XDR_MOCK'),
+      getNetwork:       () => Promise.resolve({ network: 'TESTNET', networkUrl: '' }),
+      getNetworkDetails: () => Promise.resolve({ network: 'TESTNET', networkPassphrase: 'Test SDF Network ; September 2015', networkUrl: '' }),
+    };
+  }, ISSUER_KEY);
+
+  // ── 2. Intercept backend API calls ───────────────────────────────────────
+  await context.route('**/v1/auth/sep10', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ transaction: 'MOCK_XDR', nonce: 'mock-nonce' }),
+    })
+  );
+
+  await context.route('**/v1/auth/verify', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ token: 'mock.jwt.issuer', role: 'issuer' }),
+    })
+  );
+
+  // Issuer is NOT authorized
+  await context.route('**/v1/vaccination/issuer/status**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ authorized: false }),
+    })
+  );
+
+  let issueRequestCount = 0;
+  await context.route('**/v1/vaccination/issue', (route) => {
+    issueRequestCount += 1;
+    return route.fulfill({
+      status: 403,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Issuer not authorized' }),
+    });
+  });
+
+  // ── 3. Navigate and connect ──────────────────────────────────────────────
+  await page.goto('/issuer');
+  await page.getByRole('button', { name: /connect.*wallet/i }).click();
+
+  // ── 4. Failure expectation: the issuance form is not available ───────────
+  await expect(page.getByRole('form')).toBeHidden({ timeout: 10_000 });
+  await expect(page.getByText(/not authorized|unauthorized/i).first()).toBeVisible({ timeout: 10_000 });
+
+  // No issuance request should ever be attempted
+  expect(issueRequestCount).toBe(0);
+});
+
+test('US-ISSUE-03: cancelling the confirmation dialog does not send a request', async ({ page, context }) => {
+=======
   // ── 1. Mock Freighter extension ──────────────────────────────────────────
   await context.addInitScript((issuerKey) => {
     window.freighter = {
