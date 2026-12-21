@@ -286,6 +286,45 @@ describe('SEP-10 Authentication Flow', () => {
         new StellarSdk.Transaction(testnetTx.toXDR(), MAINNET_PASSPHRASE);
       }).toThrow();
     });
+
+    it('should reject a testnet challenge re-signed for mainnet at the trust boundary', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+
+      // Re-decode the challenge under the mainnet passphrase and sign it there.
+      // The resulting XDR is structurally valid but bound to a different network.
+      const mainnetTx = new StellarSdk.Transaction(transaction, MAINNET_PASSPHRASE);
+      mainnetTx.sign(CLIENT_KEYPAIR);
+      const crossNetworkXDR = mainnetTx.toXDR();
+
+      await expect(verifyChallenge(crossNetworkXDR, nonce)).rejects.toThrow();
+    });
+
+    it('should reject a challenge whose server signature was produced for another network', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+
+      // Build an equivalent transaction on mainnet and sign it with the server key.
+      const mainnetTx = new StellarSdk.Transaction(transaction, MAINNET_PASSPHRASE);
+      mainnetTx.sign(SERVER_KEYPAIR);
+      mainnetTx.sign(CLIENT_KEYPAIR);
+
+      await expect(verifyChallenge(mainnetTx.toXDR(), nonce)).rejects.toThrow();
+    });
+
+    it('should reject verification when the configured network passphrase changes after issuance', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const originalPassphrase = process.env.STELLAR_NETWORK_PASSPHRASE;
+      process.env.STELLAR_NETWORK_PASSPHRASE = MAINNET_PASSPHRASE;
+
+      try {
+        await expect(verifyChallenge(signedXDR, nonce)).rejects.toThrow();
+      } finally {
+        process.env.STELLAR_NETWORK_PASSPHRASE = originalPassphrase;
+      }
+    });
   });
 
   describe('Signature Validation', () => {
@@ -454,6 +493,69 @@ describe('SEP-10 Authentication Flow', () => {
       // The sequence number doesn't affect SEP-10 verification directly
       // But the transaction must be valid
       expect(signedXDR).toBeDefined();
+    });
+
+    it('should reject a challenge whose sequence number was altered after issuance', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const alteredTx = new StellarSdk.Transaction(signedXDR, TESTNET_PASSPHRASE);
+      alteredTx.sequence = (BigInt(alteredTx.sequence) + 1n).toString();
+
+      await expect(verifyChallenge(alteredTx.toXDR(), nonce)).rejects.toThrow();
+    });
+
+    it('should reject a challenge whose source account was altered after issuance', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const alteredTx = new StellarSdk.Transaction(signedXDR, TESTNET_PASSPHRASE);
+      alteredTx.source = WRONG_KEYPAIR.publicKey();
+
+      await expect(verifyChallenge(alteredTx.toXDR(), nonce)).rejects.toThrow();
+    });
+
+    it('should reject a challenge whose client operation source was swapped to another account', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const alteredTx = new StellarSdk.Transaction(signedXDR, TESTNET_PASSPHRASE);
+      alteredTx.operations[0].source = WRONG_KEYPAIR.publicKey();
+
+      await expect(verifyChallenge(alteredTx.toXDR(), nonce)).rejects.toThrow();
+    });
+
+    it('should reject a challenge whose time bounds were extended after issuance', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const alteredTx = new StellarSdk.Transaction(signedXDR, TESTNET_PASSPHRASE);
+      alteredTx.timeBounds = {
+        minTime: alteredTx.timeBounds.minTime,
+        maxTime: String(Number(alteredTx.timeBounds.maxTime) + 60 * 60),
+      };
+
+      await expect(verifyChallenge(alteredTx.toXDR(), nonce)).rejects.toThrow();
+    });
+
+    it('should reject a challenge whose nonce value was altered after issuance', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const alteredTx = new StellarSdk.Transaction(signedXDR, TESTNET_PASSPHRASE);
+      alteredTx.operations[0].value = Buffer.from('tampered-nonce');
+
+      await expect(verifyChallenge(alteredTx.toXDR(), nonce)).rejects.toThrow();
     });
   });
 
@@ -683,6 +785,72 @@ describe('SEP-10 Authentication Flow', () => {
       } finally {
         Date.now = originalDateNow;
       }
+    });
+
+    it('should reject a stale challenge replayed after expiry even if it was valid at issuance', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      // Advance well past the 5-minute window (e.g. a captured payload replayed later).
+      const originalDateNow = Date.now;
+      Date.now = jest.fn(() => originalDateNow() + (60 * 60 * 1000));
+      try {
+        await expectRejection(verifyChallenge(signedXDR, nonce), 'Challenge expired');
+      } finally {
+        Date.now = originalDateNow;
+      }
+    });
+
+    it('should not consume the nonce when verification fails due to expiry', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const consumeSpy = jest.spyOn(nonceStore, 'consume');
+
+      const originalDateNow = Date.now;
+      Date.now = jest.fn(() => originalDateNow() + (5 * 60 * 1000) + 1000);
+      try {
+        await expectRejection(verifyChallenge(signedXDR, nonce), 'Challenge expired');
+        expect(consumeSpy).not.toHaveBeenCalled();
+      } finally {
+        Date.now = originalDateNow;
+        consumeSpy.mockRestore();
+      }
+    });
+
+    it('should reject a cross-network replay of a previously valid challenge', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      // Re-encode the same payload under the mainnet passphrase and re-sign.
+      const mainnetTx = new StellarSdk.Transaction(signedXDR, MAINNET_PASSPHRASE);
+      mainnetTx.sign(CLIENT_KEYPAIR);
+
+      await expect(verifyChallenge(mainnetTx.toXDR(), nonce)).rejects.toThrow();
+
+      // The original testnet payload must still be usable exactly once.
+      expect(await verifyChallenge(signedXDR, nonce)).toBe(CLIENT_KEYPAIR.publicKey());
+      await expectRejection(verifyChallenge(signedXDR, nonce), 'Invalid or already used nonce');
+    });
+
+    it('should reject a challenge replayed against a different client account', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      // Attacker signs the same challenge with their own key and swaps the operation source.
+      const attackerTx = new StellarSdk.Transaction(signedXDR, TESTNET_PASSPHRASE);
+      attackerTx.operations[0].source = WRONG_KEYPAIR.publicKey();
+      attackerTx.sign(WRONG_KEYPAIR);
+
+      await expect(verifyChallenge(attackerTx.toXDR(), nonce)).rejects.toThrow();
     });
 
     it('should fail explicitly when the nonce store is unavailable', async () => {

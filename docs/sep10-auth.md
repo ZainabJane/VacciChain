@@ -110,6 +110,31 @@ The verified `clientPublicKey` is returned and used to mint the JWT.
 
 ---
 
+## Trust-Boundary Validation
+
+Every signed payload that crosses the trust boundary — SEP-10 challenges, signed transactions, and contract invocations — is validated against the same set of invariants before any state is trusted. The checks are enforced server-side at the boundary (in `verifyChallenge` and the transaction/contract validation helpers), never delegated to the client.
+
+| Boundary check | What is verified | Attack it blocks |
+|---|---|---|
+| **Network passphrase** | The transaction is parsed and its signatures verified with the configured network passphrase (`STELLAR_NETWORK_PASSPHRASE` / `NETWORK_PASSPHRASE`). A transaction signed for testnet is rejected on mainnet and vice versa. | **Cross-network replay** — a challenge or transaction captured on one network cannot be replayed against another. |
+| **Source account** | The transaction source must be the server keypair, and the `manage_data` operation source must equal the client public key being authenticated. The client signature is verified against `op.source`, and the derived `clientPublicKey` is the only identity used to mint the JWT. | **Account substitution** — a signature from account A cannot be presented as proof of ownership for account B. |
+| **Sequence number** | The challenge sequence number must be exactly `0`, confirming it was never submitted to the ledger. | **Replay of a submitted transaction** — a real on-chain transaction cannot be repurposed as an auth challenge. |
+| **Expiration / time bounds** | The transaction must carry `timeBounds` and the current time must fall within `[minTime, maxTime]` (5-minute window). Expired challenges are rejected even if the nonce were somehow still present. | **Stale payload replay** — a challenge captured earlier cannot be used after its window closes. |
+| **Single-use nonce** | The nonce embedded in the challenge is consumed atomically (`GETDEL` / compare-and-delete) before any other check. Exactly one verification can succeed per nonce. | **Concurrent / repeated replay** — a captured challenge cannot be verified twice. |
+| **Altered payloads** | Any modification to the transaction envelope (source, sequence, time bounds, operations, or nonce) invalidates the server and/or client signatures, so the transaction is rejected. | **Tampering** — an attacker cannot change the account, network, or expiry of a signed challenge. |
+
+### How cross-network and replay attacks are rejected
+
+- **Cross-network:** the passphrase is part of the transaction hash that is signed. A challenge issued for one network produces a different hash on another, so signature verification fails immediately at step 2. There is no fallback to a default or "any" network.
+- **Stale / expired:** time bounds are checked against the server clock at step 4, and the nonce TTL is enforced independently by the store. Both must pass.
+- **Replayed / concurrent:** the nonce is consumed atomically before signature checks, so a second attempt with the same challenge fails with `"Invalid or already used nonce"` regardless of timing.
+- **Altered:** signatures cover the full transaction envelope; any change to source account, sequence, time bounds, or operation data causes signature verification to fail.
+- **Fail-closed:** if the nonce store or network configuration is unavailable, verification is rejected (`503` / explicit error code) rather than allowed through.
+
+The same invariants apply to contract invocations: the invocation's network passphrase, source account, sequence/expiration, and nonce are validated at the boundary before the call is forwarded, so a signed invocation cannot be replayed across networks or accounts.
+
+---
+
 ## JWT Issuance
 
 After successful verification ([`backend/src/routes/auth.js`](../backend/src/routes/auth.js)):

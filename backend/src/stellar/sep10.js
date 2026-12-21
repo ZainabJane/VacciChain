@@ -114,24 +114,52 @@ async function verifyChallenge(transactionXDR, nonce) {
   const serverKeypair = StellarSdk.Keypair.fromSecret(config.SEP10_SERVER_KEY);
 
   // 2. Parse with the expected network passphrase (rejects wrong-network transactions)
-  const tx = new StellarSdk.Transaction(transactionXDR, NETWORK_PASSPHRASE);
+  let tx;
+  try {
+    tx = new StellarSdk.Transaction(transactionXDR, NETWORK_PASSPHRASE);
+  } catch (err) {
+    throw new Error('Challenge transaction is malformed or targets a different network');
+  }
+
+  // 2b. Explicitly verify the network passphrase embedded in the transaction
+  //     matches the configured network (defence in depth against cross-network replay).
+  if (tx.networkPassphrase !== NETWORK_PASSPHRASE) {
+    throw new Error('Challenge transaction network passphrase mismatch');
+  }
 
   // 3. Sequence number must be 0
   if (tx.sequence !== '0') {
     throw new Error('Challenge transaction sequence number must be 0');
   }
 
-  // Validate time bounds
+  // 3b. Transaction source account must be the server account that issued the challenge
+  if (tx.source !== serverKeypair.publicKey()) {
+    throw new Error('Challenge transaction source account mismatch');
+  }
+
+  // Validate time bounds (must be present and currently within the window)
   const now = Math.floor(Date.now() / 1000);
-  if (tx.timeBounds && (now < Number(tx.timeBounds.minTime) || now > Number(tx.timeBounds.maxTime))) {
+  if (!tx.timeBounds) {
+    throw new Error('Challenge transaction is missing time bounds');
+  }
+  const minTime = Number(tx.timeBounds.minTime);
+  const maxTime = Number(tx.timeBounds.maxTime);
+  if (!Number.isFinite(minTime) || !Number.isFinite(maxTime) || maxTime <= minTime) {
+    throw new Error('Challenge transaction has invalid time bounds');
+  }
+  if (now < minTime || now > maxTime) {
     throw new Error('Challenge transaction has expired');
   }
 
   // 4. Verify server signature
   const txHash = tx.hash();
-  const serverSigned = tx.signatures.some((sig) =>
-    serverKeypair.verify(txHash, sig.signature())
-  );
+  const serverSigned = tx.signatures.some((sig) => {
+    try {
+      return serverKeypair.verify(txHash, sig.signature());
+    } catch {
+      return false;
+    }
+  });
   if (!serverSigned) throw new Error('Invalid server signature');
 
   // 5. First op must be manage_data with key '<home_domain> auth'
@@ -142,9 +170,39 @@ async function verifyChallenge(transactionXDR, nonce) {
     throw new Error(`Invalid manage_data key: expected "${expectedKey}", got "${op.name}"`);
   }
 
-  // 6. Verify client signature
+  // 5b. The first op must be sourced from the client account (not the server or
+  //     an arbitrary third party), and its value must be the issued nonce.
   const clientPublicKey = op.source;
-  const clientKeypair = StellarSdk.Keypair.fromPublicKey(clientPublicKey);
+  if (!clientPublicKey) {
+    throw new Error('Challenge transaction is missing client source account');
+  }
+  if (clientPublicKey === serverKeypair.publicKey()) {
+    throw new Error('Challenge transaction client source account must not be the server account');
+  }
+  if (op.value === undefined || op.value === null) {
+    throw new Error('Challenge transaction is missing nonce value');
+  }
+  const opValue = Buffer.isBuffer(op.value) ? op.value.toString('base64') : String(op.value);
+  if (opValue !== nonce) {
+    throw new Error('Challenge transaction nonce does not match issued nonce');
+  }
+
+  // 5c. Second op must be the server's web_auth_domain manage_data operation
+  const secondOp = tx.operations[1];
+  if (!secondOp || secondOp.type !== 'manageData' || secondOp.name !== 'web_auth_domain') {
+    throw new Error('Invalid challenge format: missing web_auth_domain operation');
+  }
+  if (secondOp.source !== serverKeypair.publicKey()) {
+    throw new Error('Challenge transaction web_auth_domain source account mismatch');
+  }
+
+  // 6. Verify client signature
+  let clientKeypair;
+  try {
+    clientKeypair = StellarSdk.Keypair.fromPublicKey(clientPublicKey);
+  } catch {
+    throw new Error('Challenge transaction client source account is invalid');
+  }
   const clientSigned = tx.signatures.some((sig) => {
     try {
       return clientKeypair.verify(txHash, sig.signature());

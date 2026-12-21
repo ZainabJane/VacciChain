@@ -5,6 +5,35 @@ const { ERROR_CODES, sendError } = require('../errors');
 const REQUIRED_CLAIMS = ['sub', 'role', 'wallet', 'exp'];
 
 /**
+ * Network binding (#210): when the deployment pins a Stellar network
+ * passphrase, tokens must carry a matching `net` claim so a token minted on
+ * one network cannot be replayed against another. Tokens minted from SEP-10
+ * verification carry `net` (passphrase) and `acct` (verified account).
+ */
+function expectedNetworkPassphrase() {
+  return process.env.STELLAR_NETWORK_PASSPHRASE || process.env.NETWORK_PASSPHRASE || null;
+}
+
+function checkNetworkBinding(decoded) {
+  const expected = expectedNetworkPassphrase();
+  if (!expected) return null;
+  if (!decoded.net) {
+    return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Token is not bound to a network' };
+  }
+  if (decoded.net !== expected) {
+    return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Token network does not match this deployment' };
+  }
+  return null;
+}
+
+function checkAccountBinding(decoded) {
+  if (decoded.acct && decoded.acct !== decoded.wallet) {
+    return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Token account does not match wallet claim' };
+  }
+  return null;
+}
+
+/**
  * Verify a bearer token against the active keys (#47).
  *
  * The matching `kid` is tried first, then the other active keys so tokens
@@ -54,6 +83,10 @@ function verifyBearer(req, allowedRoles) {
   if (decoded.sub !== decoded.wallet) {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Token subject does not match wallet claim' };
   }
+  const networkError = checkNetworkBinding(decoded);
+  if (networkError) return networkError;
+  const accountError = checkAccountBinding(decoded);
+  if (accountError) return accountError;
   if (!allowedRoles.includes(decoded.role)) {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid role claim' };
   }
@@ -117,7 +150,7 @@ function requireAdmin(req, res, next) {
   }
 
   const token = header.slice(7);
-  const keys = getVerificationKeys();
+  const keys = jwtKeys.getVerificationKeys();
   let decoded = null;
 
   let preferredKid = null;
@@ -129,10 +162,11 @@ function requireAdmin(req, res, next) {
   const ordered = preferredKid
     ? [...keys].sort((a) => (a.kid === preferredKid ? -1 : 1))
     : keys;
+  const options = typeof jwtKeys.verifyOptions === 'function' ? jwtKeys.verifyOptions() : { algorithms: ['HS256'] };
 
   for (const key of ordered) {
     try {
-      decoded = jwt.verify(token, key.secret);
+      decoded = jwt.verify(token, key.secret, options);
       break;
     } catch (_) {}
   }
@@ -146,6 +180,18 @@ function requireAdmin(req, res, next) {
     if (!decoded[claim]) {
       return res.status(401).json({ error: `Missing or empty claim: ${claim}` });
     }
+  }
+
+  if (decoded.sub !== decoded.wallet) {
+    return res.status(401).json({ error: 'Token subject does not match wallet claim' });
+  }
+  const networkError = checkNetworkBinding(decoded);
+  if (networkError) {
+    return res.status(401).json({ error: networkError.message });
+  }
+  const accountError = checkAccountBinding(decoded);
+  if (accountError) {
+    return res.status(401).json({ error: accountError.message });
   }
 
   if (decoded.role !== 'admin') {
@@ -163,3 +209,6 @@ module.exports = authMiddleware;
 module.exports.adminAuthMiddleware = adminAuthMiddleware;
 module.exports.requireWalletAccess = requireWalletAccess;
 module.exports.verifyBearer = verifyBearer;
+module.exports.requireAdmin = requireAdmin;
+module.exports.checkNetworkBinding = checkNetworkBinding;
+module.exports.checkAccountBinding = checkAccountBinding;

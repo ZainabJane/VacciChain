@@ -5,6 +5,12 @@ const { getConsent, recordConsent, hasConsented, transaction } = require('../ind
 const validate = require('../middleware/validate');
 const { recordConsentSchema } = require('./schemas/consent.schemas');
 const { AppError } = require('../middleware/errors');
+const {
+  CONSENT_STATES,
+  deriveConsentState,
+  enforceConsentPolicy,
+  revokeConsent,
+} = require('../security/consentPolicy');
 
 const router = express.Router();
 
@@ -38,16 +44,22 @@ const router = express.Router();
  * only read their own consent; issuers (re-verified on-chain, used before
  * minting) and admins may read any wallet's.
  */
-router.get('/consent/:wallet', adminAuthMiddleware, requireWalletAccess('wallet'), (req, res) => {
-  const { wallet } = req.params;
+router.get(
+  '/consent/:wallet',
+  adminAuthMiddleware,
+  requireWalletAccess('wallet'),
+  enforceConsentPolicy('consent:read', (req) => req.params.wallet),
+  (req, res, next) => {
+    const { wallet } = req.params;
 
-  if (req.user.role === 'patient' && req.user.wallet !== wallet) {
-    return next(new AppError('forbidden', 'Patients may only access their own consent data', 403));
+    if (req.user.role === 'patient' && req.user.wallet !== wallet) {
+      return next(new AppError('forbidden', 'Patients may only access their own consent data', 403));
+    }
+
+    const consent = getConsent(wallet);
+    res.json(buildConsentResponse(wallet, consent));
   }
-
-  const consent = getConsent(wallet);
-  res.json(buildConsentResponse(wallet, consent));
-});
+);
 
 /**
  * @swagger
@@ -90,7 +102,12 @@ router.get('/consent/:wallet', adminAuthMiddleware, requireWalletAccess('wallet'
  * observe "no consent" and race to insert. The transaction is rolled back on
  * any partial failure.
  */
-router.post('/consent', authMiddleware, validate(recordConsentSchema), (req, res, next) => {
+router.post(
+  '/consent',
+  authMiddleware,
+  validate(recordConsentSchema),
+  enforceConsentPolicy('consent:write', (req) => req.user.publicKey),
+  (req, res, next) => {
   const { publicKey } = req.user;
 
   let existing = null;
@@ -129,7 +146,8 @@ router.post('/consent', authMiddleware, validate(recordConsentSchema), (req, res
     success: true,
     ...buildConsentResponse(publicKey, updated),
   });
-});
+  }
+);
 
 /**
  * DELETE /patient/consent
@@ -142,26 +160,31 @@ router.post('/consent', authMiddleware, validate(recordConsentSchema), (req, res
  * Note: revocation stops future issuance but does not remove already-issued
  * credentials from the public chain.
  */
-router.delete('/consent', authMiddleware, (req, res) => {
-  const { publicKey } = req.user;
-  const existing = getConsent(publicKey);
-  const current = deriveConsentState(existing);
+router.delete(
+  '/consent',
+  authMiddleware,
+  enforceConsentPolicy('consent:revoke', (req) => req.user.publicKey),
+  (req, res) => {
+    const { publicKey } = req.user;
+    const existing = getConsent(publicKey);
+    const current = deriveConsentState(existing);
 
-  if (current.state === CONSENT_STATES.ABSENT || current.state === CONSENT_STATES.REVOKED) {
-    return res.json({
+    if (current.state === CONSENT_STATES.ABSENT || current.state === CONSENT_STATES.REVOKED) {
+      return res.json({
+        success: true,
+        ...buildConsentResponse(publicKey, existing),
+        already_revoked: current.state === CONSENT_STATES.REVOKED,
+      });
+    }
+
+    revokeConsent(publicKey);
+    const updated = getConsent(publicKey);
+    res.json({
       success: true,
-      ...buildConsentResponse(publicKey, existing),
-      already_revoked: current.state === CONSENT_STATES.REVOKED,
+      ...buildConsentResponse(publicKey, updated),
     });
   }
-
-  revokeConsent(publicKey);
-  const updated = getConsent(publicKey);
-  res.json({
-    success: true,
-    ...buildConsentResponse(publicKey, updated),
-  });
-});
+);
 
 module.exports = router;
 module.exports.CONSENT_STATES = CONSENT_STATES;

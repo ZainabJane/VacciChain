@@ -6,6 +6,7 @@ const { resolveContractErrorMessage } = require('../stellar/contractErrors');
 const { audit } = require('../middleware/auditLog');
 const validate = require('../middleware/validate');
 const { registerSchema } = require('./schemas/patient.schemas');
+const { requireConsent } = require('../middleware/consent');
 
 const router = express.Router();
 
@@ -39,7 +40,9 @@ const router = express.Router();
  */
 
 // POST /patient/register — self-register wallet into the on-chain allowlist.
-// Requires a valid patient JWT (SEP-10 authenticated).
+// Requires a valid patient JWT (SEP-10 authenticated). Registration is the
+// patient's own action on their own wallet, so it does not require an existing
+// consent grant; consent is enforced on all read/exposure paths below.
 router.post('/register', authMiddleware, validate(registerSchema), async (req, res) => {
   const { publicKey } = req.user;
 
@@ -66,6 +69,23 @@ router.post('/register', authMiddleware, validate(registerSchema), async (req, r
     });
     res.status(500).json({ error: errorMessage });
   }
+});
+
+// GET /patient/me — return the authenticated patient's own profile data.
+// Consent policy: issuer/verifier access to patient data requires an active
+// (non-revoked) consent grant; missing or revoked consent is rejected here,
+// server-side, regardless of frontend state.
+router.get('/me', authMiddleware, requireConsent('patient.read'), async (req, res) => {
+  const { publicKey } = req.user;
+
+  audit({
+    actor: publicKey,
+    action: 'patient.read',
+    target: publicKey,
+    result: 'success',
+  });
+
+  res.json({ success: true, wallet: publicKey });
 });
 
 module.exports = router;

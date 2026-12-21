@@ -312,3 +312,183 @@ describe('verifyChallenge — spec validation', () => {
     );
   });
 });
+
+// ── Replay & cross-network boundaries ─────────────────────────────────────────
+
+describe('verifyChallenge — replay and cross-network boundaries', () => {
+  const MAINNET_PASSPHRASE = 'Public Global Stellar Network ; September 2015';
+
+  test('rejects a challenge signed for a different network passphrase', async () => {
+    const { buildChallenge } = require('../src/stellar/sep10');
+    const { transaction, nonce } = await buildChallenge(clientKeypair.publicKey());
+
+    // Sign the challenge against the mainnet passphrase instead of testnet.
+    const mainnetTx = new StellarSdk.Transaction(transaction, MAINNET_PASSPHRASE);
+    mainnetTx.sign(clientKeypair);
+    const mainnetSignedXdr = mainnetTx.toXDR();
+
+    const { verifyChallenge } = require('../src/stellar/sep10');
+    await expect(verifyChallenge(mainnetSignedXdr, nonce)).rejects.toThrow();
+  });
+
+  test('rejects a challenge built on mainnet when server is configured for testnet', async () => {
+    // Build a challenge while the module is configured for mainnet.
+    process.env.STELLAR_NETWORK = 'mainnet';
+    process.env.STELLAR_NETWORK_PASSPHRASE = MAINNET_PASSPHRASE;
+    jest.resetModules();
+    const { Horizon } = require('@stellar/stellar-sdk');
+    Horizon.Server.mockImplementation(() => ({
+      loadAccount: jest.fn().mockResolvedValue(
+        new StellarSdk.Account(serverKeypair.publicKey(), '-1')
+      ),
+    }));
+
+    const { buildChallenge: buildMainnet } = require('../src/stellar/sep10');
+    const { transaction, nonce } = await buildMainnet(clientKeypair.publicKey());
+    const tx = new StellarSdk.Transaction(transaction, MAINNET_PASSPHRASE);
+    tx.sign(clientKeypair);
+    const signedXdr = tx.toXDR();
+
+    // Now switch back to testnet and try to verify the mainnet challenge.
+    process.env.STELLAR_NETWORK = 'testnet';
+    process.env.STELLAR_NETWORK_PASSPHRASE = NETWORK_PASSPHRASE;
+    jest.resetModules();
+    const { Horizon: Horizon2 } = require('@stellar/stellar-sdk');
+    Horizon2.Server.mockImplementation(() => ({
+      loadAccount: jest.fn().mockResolvedValue(
+        new StellarSdk.Account(serverKeypair.publicKey(), '-1')
+      ),
+    }));
+    const { verifyChallenge } = require('../src/stellar/sep10');
+    const nonceStore = require('../src/stellar/nonceStore');
+    await nonceStore.set(nonce, clientKeypair.publicKey());
+
+    await expect(verifyChallenge(signedXdr, nonce)).rejects.toThrow();
+  });
+
+  test('rejects a stale challenge whose timeBounds have expired', async () => {
+    const { buildChallenge, verifyChallenge, NETWORK_PASSPHRASE: NP } = require('../src/stellar/sep10');
+    const { transaction, nonce } = await buildChallenge(clientKeypair.publicKey());
+
+    // Rebuild the same challenge with an already-expired time bound.
+    const account = new StellarSdk.Account(serverKeypair.publicKey(), '-1');
+    const expiredTx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: NP,
+      timebounds: {
+        minTime: 0,
+        maxTime: Math.floor(Date.now() / 1000) - 60,
+      },
+    })
+      .addOperation(
+        StellarSdk.Operation.manageData({
+          name: `${process.env.HOME_DOMAIN} auth`,
+          value: Buffer.from(nonce, 'base64'),
+          source: clientKeypair.publicKey(),
+        })
+      )
+      .addOperation(
+        StellarSdk.Operation.manageData({
+          name: 'web_auth_domain',
+          value: process.env.WEB_AUTH_DOMAIN,
+          source: serverKeypair.publicKey(),
+        })
+      )
+      .build();
+    expiredTx.sign(serverKeypair);
+    expiredTx.sign(clientKeypair);
+
+    // Sanity: the original challenge is still valid before we test the stale one.
+    expect(transaction).toBeTruthy();
+
+    await expect(verifyChallenge(expiredTx.toXDR(), nonce)).rejects.toThrow();
+  });
+
+  test('rejects an altered payload (tampered nonce value)', async () => {
+    const { buildChallenge, verifyChallenge, NETWORK_PASSPHRASE: NP } = require('../src/stellar/sep10');
+    const { transaction, nonce } = await buildChallenge(clientKeypair.publicKey());
+
+    // Rebuild the challenge with a different nonce value but keep the original nonce.
+    const account = new StellarSdk.Account(serverKeypair.publicKey(), '-1');
+    const tamperedTx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: NP,
+    })
+      .addOperation(
+        StellarSdk.Operation.manageData({
+          name: `${process.env.HOME_DOMAIN} auth`,
+          value: Buffer.from('B'.repeat(64), 'base64'),
+          source: clientKeypair.publicKey(),
+        })
+      )
+      .addOperation(
+        StellarSdk.Operation.manageData({
+          name: 'web_auth_domain',
+          value: process.env.WEB_AUTH_DOMAIN,
+          source: serverKeypair.publicKey(),
+        })
+      )
+      .setTimeout(300)
+      .build();
+    tamperedTx.sign(serverKeypair);
+    tamperedTx.sign(clientKeypair);
+
+    expect(transaction).toBeTruthy();
+    await expect(verifyChallenge(tamperedTx.toXDR(), nonce)).rejects.toThrow();
+  });
+
+  test('rejects a challenge whose client account does not match the nonce binding', async () => {
+    const { buildChallenge, verifyChallenge } = require('../src/stellar/sep10');
+    const otherKeypair = StellarSdk.Keypair.random();
+    const { transaction, nonce } = await buildChallenge(clientKeypair.publicKey());
+
+    // Sign with a different account than the one the nonce was bound to.
+    const tx = new StellarSdk.Transaction(transaction, NETWORK_PASSPHRASE);
+    tx.sign(otherKeypair);
+
+    await expect(verifyChallenge(tx.toXDR(), nonce)).rejects.toThrow();
+  });
+
+  test('rejects a challenge signed by a different account than the challenge source', async () => {
+    const { buildChallenge, verifyChallenge, NETWORK_PASSPHRASE: NP } = require('../src/stellar/sep10');
+    const otherKeypair = StellarSdk.Keypair.random();
+    const { transaction, nonce } = await buildChallenge(clientKeypair.publicKey());
+
+    // Rebuild the challenge so the client operation source is the other account,
+    // but sign with the original client keypair.
+    const account = new StellarSdk.Account(serverKeypair.publicKey(), '-1');
+    const mismatchedTx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: NP,
+    })
+      .addOperation(
+        StellarSdk.Operation.manageData({
+          name: `${process.env.HOME_DOMAIN} auth`,
+          value: Buffer.from(nonce, 'base64'),
+          source: otherKeypair.publicKey(),
+        })
+      )
+      .addOperation(
+        StellarSdk.Operation.manageData({
+          name: 'web_auth_domain',
+          value: process.env.WEB_AUTH_DOMAIN,
+          source: serverKeypair.publicKey(),
+        })
+      )
+      .setTimeout(300)
+      .build();
+    mismatchedTx.sign(serverKeypair);
+    mismatchedTx.sign(clientKeypair);
+
+    expect(transaction).toBeTruthy();
+    await expect(verifyChallenge(mismatchedTx.toXDR(), nonce)).rejects.toThrow();
+  });
+
+  test('rejects a reused nonce even when the payload is otherwise valid', async () => {
+    const { verifyChallenge } = require('../src/stellar/sep10');
+    const { xdr, nonce } = await buildAndSign();
+
+    await expect(verifyChallenge(xdr, nonce)).resolves.toBe(clientKeypair.publicKey());
+    await expect(verifyChallenge(xdr, nonce)).rejects.toThrow('Invalid or already used nonce');
+  });
+});

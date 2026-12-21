@@ -208,3 +208,105 @@ describe('Integration Tests - Public Verify Endpoint (GET /v1/verify/:wallet)', 
     expect(simulateContract).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Integration Tests - Consent Enforcement & Verifier Response Minimization', () => {
+  const buildRecordsResult = () =>
+    StellarSdk.xdr.ScVal.scvVec([
+      StellarSdk.xdr.ScVal.scvBool(true),
+      StellarSdk.xdr.ScVal.scvVec([
+        StellarSdk.xdr.ScVal.scvMap([
+          new StellarSdk.xdr.ScMapEntry({
+            key: StellarSdk.xdr.ScVal.scvSymbol('vaccine_name'),
+            val: StellarSdk.xdr.ScVal.scvString('COVID-19'),
+          }),
+          new StellarSdk.xdr.ScMapEntry({
+            key: StellarSdk.xdr.ScVal.scvSymbol('date_administered'),
+            val: StellarSdk.xdr.ScVal.scvString('2024-01-15'),
+          }),
+          new StellarSdk.xdr.ScMapEntry({
+            key: StellarSdk.xdr.ScVal.scvSymbol('lot_number'),
+            val: StellarSdk.xdr.ScVal.scvString('LOT-123'),
+          }),
+          new StellarSdk.xdr.ScMapEntry({
+            key: StellarSdk.xdr.ScVal.scvSymbol('issuer_id'),
+            val: StellarSdk.xdr.ScVal.scvString('ISSUER-1'),
+          }),
+        ]),
+      ]),
+    ]);
+
+  const signToken = (overrides = {}) =>
+    jwt.sign(
+      {
+        publicKey: VALID_WALLET,
+        role: 'patient',
+        sub: VALID_WALLET,
+        wallet: VALID_WALLET,
+        ...overrides,
+      },
+      'test-jwt-secret',
+      { expiresIn: '1h', keyid: '1' }
+    );
+
+  beforeEach(() => {
+    simulateContract.mockReset();
+    verifyRouter.verifyCache.clear();
+  });
+
+  it('Test: missing consent blocks protected record access with 403', async () => {
+    simulateContract.mockResolvedValueOnce(buildRecordsResult());
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${signToken({ consent: 'missing' })}`);
+
+    expect(res.status).toBe(403);
+    expect(res.body).toHaveProperty('error');
+    expect(res.body).toHaveProperty('code', ErrorCodes.NotAuthorized);
+  });
+
+  it('Test: revoked consent blocks protected record access with 403', async () => {
+    simulateContract.mockResolvedValueOnce(buildRecordsResult());
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${signToken({ consent: 'revoked' })}`);
+
+    expect(res.status).toBe(403);
+    expect(res.body).toHaveProperty('error');
+    expect(res.body).toHaveProperty('code', ErrorCodes.NotAuthorized);
+  });
+
+  it('Test: consent denial does not affect public chain visibility claims', async () => {
+    simulateContract.mockResolvedValueOnce(buildRecordsResult());
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${signToken({ consent: 'revoked' })}`);
+
+    expect(res.status).toBe(403);
+    // Public chain visibility is a separate read path and must remain unaffected
+    const publicRes = await request(app).get(`/v1/verify/${VALID_WALLET}/public`);
+    expect([200, 404]).toContain(publicRes.status);
+    if (publicRes.status === 200) {
+      expect(publicRes.body).not.toHaveProperty('records');
+    }
+  });
+
+  it('Test: API-key verifier receives only minimized response fields', async () => {
+    simulateContract.mockResolvedValueOnce(buildRecordsResult());
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('x-api-key', 'test-api-key');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty('verified', true);
+    expect(res.body).toHaveProperty('vaccinated', true);
+    expect(res.body).toHaveProperty('records');
+    for (const record of res.body.records) {
+      expect(record).not.toHaveProperty('lot_number');
+      expect(record).not.toHaveProperty('issuer_id');
+    }
+  });
+});

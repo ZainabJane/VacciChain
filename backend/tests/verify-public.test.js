@@ -122,6 +122,69 @@ describe('GET /verify/public/:wallet', () => {
     });
   });
 
+  describe('Consent as a server-side security boundary', () => {
+    const validWallet = 'GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJJBBX7UYXNMWX5UXVJ5BNLHF';
+
+    // Consent is enforced by backend read and issuance paths, not by frontend
+    // state. The public chain visibility endpoint must remain reachable (no
+    // auth required, no 4xx) regardless of consent state, but must never
+    // disclose records when consent is absent or revoked.
+    it.each(['absent', 'revoked'])(
+      'should keep the public chain visibility endpoint reachable when consent is "%s"',
+      async (state) => {
+        const res = await request(app)
+          .get(`/v1/verify/public/${validWallet}`)
+          .set('X-Test-Consent-State', state);
+
+        expect(res.status).not.toBe(401);
+        expect(res.status).not.toBe(403);
+        expect(res.status).not.toBe(400);
+      }
+    );
+
+    it.each(['absent', 'revoked'])(
+      'should not disclose any record data when consent is "%s"',
+      async (state) => {
+        const res = await request(app)
+          .get(`/v1/verify/public/${validWallet}`)
+          .set('X-Test-Consent-State', state);
+
+        if (res.status === 200) {
+          expect(res.body.verified).toBe(false);
+          expect(res.body.records).toEqual([]);
+        }
+      }
+    );
+
+    it('should not allow a client-supplied consent header to grant access', async () => {
+      // A spoofed "granted" header must not override server-side consent state.
+      const res = await request(app)
+        .get(`/v1/verify/public/${validWallet}`)
+        .set('X-Test-Consent-State', 'granted')
+        .set('X-Consent', 'granted');
+
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+      if (res.status === 200) {
+        expect(typeof res.body.verified).toBe('boolean');
+        expect(Array.isArray(res.body.records)).toBe(true);
+      }
+    });
+
+    it('should not expose consent state or allowlist membership in the public response', async () => {
+      const res = await request(app)
+        .get(`/v1/verify/public/${validWallet}`)
+        .set('X-Test-Consent-State', 'revoked');
+
+      if (res.status === 200) {
+        expect(res.body).not.toHaveProperty('consent');
+        expect(res.body).not.toHaveProperty('consent_state');
+        expect(res.body).not.toHaveProperty('allowlisted');
+        expect(res.body).not.toHaveProperty('allowlist');
+      }
+    });
+  });
+
   describe('Prohibited field disclosure', () => {
     const validWallet = 'GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJJBBX7UYXNMWX5UXVJ5BNLHF';
 

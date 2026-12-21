@@ -55,6 +55,24 @@ class MemoryNonceStore {
     return entry.clientPublicKey;
   }
 
+  /**
+   * Atomically consume a nonce and verify it is bound to the expected client
+   * account. The nonce is deleted regardless of the binding outcome so a
+   * mismatched attempt cannot be retried.
+   */
+  async consumeForClient(nonce, expectedClientPublicKey) {
+    const entry = this.store.get(nonce);
+    if (!entry) throw new Error('Invalid or already used nonce');
+    this.store.delete(nonce);
+    if (Date.now() > entry.expiresAt) {
+      throw new Error('Challenge expired');
+    }
+    if (!expectedClientPublicKey || entry.clientPublicKey !== expectedClientPublicKey) {
+      throw new Error('Nonce is not bound to the expected account');
+    }
+    return entry.clientPublicKey;
+  }
+
   async close() {
     clearInterval(this._timer);
     this.store.clear();
@@ -127,6 +145,19 @@ class RedisNonceStore {
     return value;
   }
 
+  /**
+   * Atomically consume a nonce and verify it is bound to the expected client
+   * account. The key is removed by the atomic GETDEL/Lua script before the
+   * binding check, so a mismatched attempt cannot be retried.
+   */
+  async consumeForClient(nonce, expectedClientPublicKey) {
+    const value = await this.consume(nonce);
+    if (!expectedClientPublicKey || value !== expectedClientPublicKey) {
+      throw new Error('Nonce is not bound to the expected account');
+    }
+    return value;
+  }
+
   async close() {
     // Client lifecycle is owned by the caller; nothing to do here.
   }
@@ -188,9 +219,35 @@ async function consume(nonce) {
   return getStore().consume(nonce);
 }
 
+/**
+ * Consume a nonce and verify it is bound to the expected client account.
+ * Fails closed: any store error propagates as NonceStoreUnavailableError.
+ */
+async function consumeForClient(nonce, expectedClientPublicKey) {
+  const store = getStore();
+  if (typeof store.consumeForClient === 'function') {
+    return store.consumeForClient(nonce, expectedClientPublicKey);
+  }
+  const boundKey = await store.consume(nonce);
+  if (!expectedClientPublicKey || boundKey !== expectedClientPublicKey) {
+    throw new Error('Nonce is not bound to the expected account');
+  }
+  return boundKey;
+}
+
+/**
+ * Validate that a nonce value is well-formed before touching the store.
+ * Rejects empty, non-string, or oversized values to avoid store abuse.
+ */
+function isValidNonce(nonce) {
+  return typeof nonce === 'string' && nonce.length >= 16 && nonce.length <= 256;
+}
+
 module.exports = {
   set,
   consume,
+  consumeForClient,
+  isValidNonce,
   createNonceStore,
   MemoryNonceStore,
   RedisNonceStore,

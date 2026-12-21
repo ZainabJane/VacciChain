@@ -140,6 +140,53 @@ const schema = z.object({
 
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // Patient consent policy (#208)
+  // Master switch for server-side consent enforcement. When true (default),
+  // reads and issuance paths require a valid, non-revoked consent record for
+  // any operation the policy marks as consent-gated. Public chain visibility
+  // claims (e.g. on-chain proof existence) are never consent-gated.
+  CONSENT_ENFORCEMENT_ENABLED: z.coerce.boolean().default(true),
+  // How long consent records are cached before re-reading from the store.
+  // This is the documented revocation consistency window for consent.
+  CONSENT_CACHE_TTL_MS: z.coerce.number().int().nonnegative().default(30000),
+  // Default consent scope applied when a record does not specify one.
+  // Comma-separated list of operation scopes, e.g. "read:record,issue:record".
+  CONSENT_DEFAULT_SCOPES: z
+    .string()
+    .default('read:record,issue:record')
+    .transform(v =>
+      v
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+    ),
+  // When true, missing consent is treated as denied for all consent-gated
+  // operations (fail-closed). When false, missing consent is allowed but
+  // revoked consent is still denied. Defaults to fail-closed.
+  CONSENT_FAIL_CLOSED: z.coerce.boolean().default(true),
+
+  // Third-party verifier access (#209)
+  // Default per-key request quota within VERIFIER_QUOTA_WINDOW_MS.
+  VERIFIER_DEFAULT_QUOTA: z.coerce.number().int().positive().default(1000),
+  // Length of the quota window in milliseconds (default: 1 hour).
+  VERIFIER_QUOTA_WINDOW_MS: z.coerce.number().int().positive().default(3600000),
+  // Comma-separated list of response fields verifiers are allowed to receive.
+  // Anything not listed is stripped from verifier responses (minimum necessary).
+  VERIFIER_ALLOWED_RESPONSE_FIELDS: z
+    .string()
+    .default('recordId,status,issuedAt,issuerPublicKey,proofHash')
+    .transform(v =>
+      v
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+    ),
+  // Maximum lifetime of a verifier API key before it must be rotated, in ms.
+  // 0 disables automatic expiry.
+  VERIFIER_KEY_MAX_AGE_MS: z.coerce.number().int().nonnegative().default(7776000000),
+  // When true, revoked verifier keys are rejected immediately (no cache grace).
+  VERIFIER_REVOCATION_STRICT: z.coerce.boolean().default(true),
 }).superRefine((val, ctx) => {
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
@@ -169,6 +216,20 @@ const schema = z.object({
       message: 'DEFAULT_PAGE_SIZE must not exceed MAX_RECORD_HISTORY',
     });
   }
+  if (val.VERIFIER_ALLOWED_RESPONSE_FIELDS.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['VERIFIER_ALLOWED_RESPONSE_FIELDS'],
+      message: 'must contain at least one allowed response field',
+    });
+  }
+  if (val.CONSENT_DEFAULT_SCOPES.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['CONSENT_DEFAULT_SCOPES'],
+      message: 'must contain at least one consent scope',
+    });
+  }
 });
 
 // Expected network passphrases for each Stellar network.
@@ -192,6 +253,9 @@ const NUMERIC_RANGES = {
   SOROBAN_TIP: [0, 10000000],
   HEALTH_POLL_INTERVAL_MS: [1000, 3600000],
   EVENT_POLL_INTERVAL_MS: [1000, 3600000],
+  VERIFIER_DEFAULT_QUOTA: [1, 1000000],
+  VERIFIER_QUOTA_WINDOW_MS: [1000, 86400000],
+  CONSENT_CACHE_TTL_MS: [0, 3600000],
 };
 
 function hostMatchesNetwork(url, network) {
@@ -289,6 +353,28 @@ function validateConfig(cfg) {
     } else if (!isWritableDir(parent)) {
       errors.push(`DATABASE_PATH parent directory "${parent}" is not writable.`);
     }
+  }
+
+  // --- Verifier response field allowlist sanity ---
+  const allowedFields = Array.isArray(cfg.VERIFIER_ALLOWED_RESPONSE_FIELDS)
+    ? cfg.VERIFIER_ALLOWED_RESPONSE_FIELDS
+    : [];
+  if (allowedFields.length === 0) {
+    errors.push('VERIFIER_ALLOWED_RESPONSE_FIELDS must contain at least one field.');
+  }
+  const duplicateFields = allowedFields.filter((f, i) => allowedFields.indexOf(f) !== i);
+  if (duplicateFields.length > 0) {
+    errors.push(
+      `VERIFIER_ALLOWED_RESPONSE_FIELDS contains duplicate entries: ${[...new Set(duplicateFields)].join(', ')}.`
+    );
+  }
+
+  // --- Consent policy sanity ---
+  const consentScopes = Array.isArray(cfg.CONSENT_DEFAULT_SCOPES)
+    ? cfg.CONSENT_DEFAULT_SCOPES
+    : [];
+  if (consentScopes.length === 0) {
+    errors.push('CONSENT_DEFAULT_SCOPES must contain at least one scope.');
   }
 
   if (errors.length > 0) {

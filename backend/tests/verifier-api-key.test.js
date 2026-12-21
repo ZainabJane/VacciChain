@@ -351,4 +351,95 @@ describe('verifier API key lifecycle', () => {
       });
     });
   });
+
+  describe('abuse: revoked, expired, under-scoped, and over-quota keys', () => {
+    it('rejects a revoked key on protected operations', async () => {
+      const created = await createKey({ label: 'Abuse Revoked', scopes: ['verify:read'] });
+
+      const revokeRes = await request(app)
+        .delete(`/admin/api-keys/${created.id}`)
+        .set('Authorization', `Bearer ${issuerToken()}`);
+      expect(revokeRes.status).toBe(200);
+
+      const { req, res, next } = makeReqRes(created.key);
+      req.requiredScope = 'verify:read';
+      verifierApiKey(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired key', async () => {
+      const rawKey  = crypto.randomBytes(32).toString('hex');
+      const keyHash = sha256(rawKey);
+      const id      = crypto.randomUUID();
+      insertApiKey({
+        id,
+        key_hash: keyHash,
+        label: 'Expired',
+        scopes: ['verify:read'],
+        created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+        expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+      });
+
+      const { req, res, next } = makeReqRes(rawKey);
+      req.requiredScope = 'verify:read';
+      verifierApiKey(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('rejects an over-quota key', async () => {
+      const rawKey  = crypto.randomBytes(32).toString('hex');
+      const keyHash = sha256(rawKey);
+      const id      = crypto.randomUUID();
+      insertApiKey({
+        id,
+        key_hash: keyHash,
+        label: 'Over Quota',
+        scopes: ['verify:read'],
+        quota: 1,
+        created_at: new Date().toISOString(),
+      });
+
+      const first = makeReqRes(rawKey);
+      first.req.requiredScope = 'verify:read';
+      verifierApiKey(first.req, first.res, first.next);
+      expect(first.next).toHaveBeenCalled();
+
+      const second = makeReqRes(rawKey);
+      second.req.requiredScope = 'verify:read';
+      verifierApiKey(second.req, second.res, second.next);
+      expect(second.res.status).toHaveBeenCalledWith(429);
+      expect(second.next).not.toHaveBeenCalled();
+    });
+
+    it('rejects an under-scoped key on a protected operation', async () => {
+      const created = await createKey({ label: 'Abuse Scope', scopes: ['verify:read'] });
+      const { req, res, next } = makeReqRes(created.key);
+      req.requiredScope = 'verify:write';
+      verifierApiKey(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('filters response fields for scoped keys', async () => {
+      const created = await createKey({ label: 'Field Filter', scopes: ['verify:read'] });
+      const { req, res, next } = makeReqRes(created.key);
+      req.requiredScope = 'verify:read';
+      verifierApiKey(req, res, next);
+      expect(next).toHaveBeenCalled();
+
+      const { filterVerifierResponse } = require('../src/middleware/verifierApiKey');
+      const filtered = filterVerifierResponse(req.verifier, {
+        verified: true,
+        subject: 'patient-1',
+        wallet: VALID_WALLET,
+        internalNotes: 'do not expose',
+        key_hash: 'should-not-leak',
+      });
+      expect(filtered).toEqual({ verified: true, subject: 'patient-1' });
+      expect(filtered.internalNotes).toBeUndefined();
+      expect(filtered.key_hash).toBeUndefined();
+    });
+  });
 });
