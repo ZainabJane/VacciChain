@@ -150,6 +150,9 @@ This checklist must be completed by a reviewer **independent of the deployer**. 
 | 10 | Audit report covers pinned commit and WASM hash | Confirmed | ☐ |
 | 11 | No unresolved critical/high audit findings | Confirmed | ☐ |
 | 12 | All artifact hashes in Section 2 match | Equal | ☐ |
+| 13 | Data protection / jurisdictional compliance assessment (Backlog #214) complete: qualified counsel has identified applicable jurisdictions, controller/processor roles, and required controls | Confirmed | ☐ |
+| 14 | Compliance findings and remediation owners are documented | Confirmed | ☐ |
+| 15 | No unsupported compliance claims remain in public documentation | Confirmed | ☐ |
 
 **Reviewer sign-off**
 
@@ -174,8 +177,11 @@ If any verification step fails or any hash does not match, do **not** use the co
 ## 8. References
 
 - Backlog item #100 — Publish a mainnet contract verification package
+- Backlog item #214 — Review data protection and jurisdictional compliance obligations
 - Dependency #73 — Reproducible build pipeline
 - Dependency #93 — Security audit report
 - Dependency #94 — Mainnet deployment
+- Dependency #146 — Compliance/privacy prerequisite
+- Dependency #153 — Compliance/privacy prerequisite
 - Stellar CLI documentation: `https://developers.stellar.org/docs/tools/developer-tools/cli`
 - Soroban reproducible builds: `https://github.com/stellar/rs-soroban-env`

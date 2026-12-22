@@ -11,6 +11,45 @@ const CURRENT_SCHEMA_VERSION = 1;
 const MAX_STRING_BYTES = 100;
 const MAX_U32 = 0xffffffff;
 
+// Fields that identify a person or wallet and must never leave the system by default.
+// Interoperability exports (#234) opt in explicitly via `includePrivateIdentifiers`.
+const PRIVATE_IDENTIFIER_FIELDS = Object.freeze(['patient', 'patient_address', 'issuer', 'issuer_address']);
+const PRIVATE_IDENTIFIER_SET = new Set(PRIVATE_IDENTIFIER_FIELDS);
+======
+
+<<<<<<< SEARCH
+module.exports = {
+  CURRENT_SCHEMA_VERSION, issueRequestV1, recordV1, toRecord, toApiRecords, toIndexedMint,
+};
+=======
+/**
+ * Strip private identifiers from a record (or list of records) for export.
+ * Data minimization (#234): identifiers are excluded unless the caller opts in.
+ */
+function toExportRecord(raw, { includePrivateIdentifiers = false } = {}) {
+  const record = toRecord(raw);
+  if (includePrivateIdentifiers) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !PRIVATE_IDENTIFIER_SET.has(key)),
+  );
+}
+
+function toExportRecords(records, options = {}) {
+  return (Array.isArray(records) ? records : []).map((raw) => toExportRecord(raw, options));
+}
+
+module.exports = {
+  CURRENT_SCHEMA_VERSION,
+  PRIVATE_IDENTIFIER_FIELDS,
+  issueRequestV1,
+  recordV1,
+  toRecord,
+  toApiRecords,
+  toIndexedMint,
+  toExportRecord,
+  toExportRecords,
+};
+
 // Old field name -> canonical (contract) field name.
 const LEGACY_ALIASES = {
   patient_address: 'patient',

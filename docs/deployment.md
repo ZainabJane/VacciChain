@@ -34,6 +34,7 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 17. [Terraform Dependency Scanning](#17-terraform-dependency-scanning)
 18. [Canary / Blue-Green Deployment and Rollback Drills](#18-canary--blue-green-deployment-and-rollback-drills)
 19. [Image and Artifact Retention Policy](#19-image-and-artifact-retention-policy)
+20. [Data Protection and Jurisdictional Compliance Gate](#20-data-protection-and-jurisdictional-compliance-gate)
 
 ---
 
@@ -42,6 +43,7 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 Complete these steps before touching any infrastructure.
 
 - [ ] External security audit completed and all critical findings resolved
+- [ ] Data protection and jurisdictional compliance assessment completed by qualified counsel, with remediation owners documented and unsupported compliance claims removed (see [section 20](#20-data-protection-and-jurisdictional-compliance-gate)) — production deployment is blocked otherwise
 - [ ] All tests passing: `npm test` (backend), `cargo test` (contracts), `pytest` (python-service)
 - [ ] Staging smoke tests passing (`npm run smoke:staging` against staging) — production promotion is blocked otherwise
 - [ ] Dependency scans clean: `npm audit`, `cargo audit`, `pip audit`
@@ -1581,6 +1583,43 @@ Cleanup jobs run in dry-run mode first and log every candidate for deletion; any
 
 ---
 
+## 20. Data Protection and Jurisdictional Compliance Gate
+
+VacciChain processes vaccination and health-related records, which are regulated personal data in most jurisdictions. **No production deployment may proceed, and no compliance claim may be published, until this gate is complete.** This gate implements backlog item #214.
+
+### 20.1 Required Assessment
+
+Before production deployment, qualified counsel (external or in-house legal with health-data privacy expertise) must complete and record a written assessment covering:
+
+- **Relevant jurisdictions** — every jurisdiction where issuers, patients, or operators are located, and the health-data/privacy laws that apply in each (for example, but not limited to, GDPR, HIPAA, and applicable national health-record statutes).
+- **Controller / processor roles** — for each data flow (issuer → backend → contract → analytics), who is the data controller, who is a processor, and what data processing agreement or contract terms are required.
+- **Required controls** — the technical and organizational controls the applicable law requires (for example, data subject rights handling, retention limits, cross-border transfer mechanisms, breach notification timelines, consent capture, and audit logging).
+- **Gaps and remediation** — any control not yet implemented, with a named remediation owner and target date.
+
+The assessment is recorded in [`docs/compliance-assessment.md`](./compliance-assessment.md) (or an equivalent counsel-approved document referenced from it) and must be reviewed whenever a new jurisdiction, data flow, or sub-processor is added.
+
+### 20.2 Unsupported Compliance Claims
+
+Marketing copy, documentation, UI text, and READMEs must not claim compliance with a regulation (for example "HIPAA compliant", "GDPR compliant", "SOC 2 certified") unless the claim is supported by the counsel assessment and, where applicable, a completed certification or audit.
+
+- Audit the repository for compliance claims before each production release.
+- Remove or qualify any claim that is not backed by the assessment.
+- Record the removal (file, previous wording, date) in the compliance assessment so the change is traceable.
+
+### 20.3 Gate Enforcement
+
+Production deployment is **blocked** unless all of the following are recorded:
+
+- [ ] Counsel assessment completed and signed off, with the date and counsel reference recorded
+- [ ] Jurisdictions, controller/processor roles, and required controls documented
+- [ ] Every identified gap has a named remediation owner and target date
+- [ ] Unsupported compliance claims removed from docs, UI, and marketing copy
+- [ ] Assessment reviewed and re-confirmed after any change to data flows or sub-processors
+
+The release approver confirms this gate in the [Contract Release Checklist](./contract-release-checklist.md) alongside the other go/no-go gates. If any item is unmet, the release is **NO-GO**.
+
+---
+
 ## 13. Multisig Admin Configuration
 
 On-chain admin operations are protected by a multisignature policy. The authoritative record of the signer set, threshold, key custody, and approval procedures lives in [`docs/admin-multisig.md`](./admin-multisig.md) (issue #83).
@@ -1607,6 +1646,7 @@ If a signer key is lost or a custodian is unavailable, follow the recovery proce
 - [Configuration Reference](./configuration.md) — All environment variables
 - [TLS Setup](./tls-setup.md) — HTTPS and certificate configuration
 - [Contract Release Checklist](./contract-release-checklist.md) — Mandatory go/no-go gates for every contract release
+- [Compliance Assessment](./compliance-assessment.md) — Counsel-reviewed data protection and jurisdictional compliance findings
 - [Mainnet Launch Checklist](./mainnet-launch.md) — Pre-launch sign-off checklist
 - [Contract Upgrade Guide](./contract-upgrade.md) — Upgrading the Soroban contract
 - [Persistence Migration](./persistence-migration.md) — Moving the event index to PostgreSQL

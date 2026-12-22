@@ -5,7 +5,7 @@ import VerificationBadge from '../components/VerificationBadge';
 import NFTCard from '../components/NFTCard';
 import CopyButton from '../components/CopyButton';
 import { useToast } from '../hooks/useToast';
-import { API_BASE_URL } from '../config';
+import { API_BASE_URL, IS_DEMO_ENV } from '../config';
 import { pageContainerNarrow } from '../layout.js';
 
 const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
@@ -157,10 +157,32 @@ export default function VerifyPage() {
   };
 
   const showResult = result && resultWallet && resultWallet === urlWallet;
+  const isDemoResult = Boolean(result && (result.demo === true || result.environment === 'demo' || result.network === 'testnet'));
+  const showDemoNotice = IS_DEMO_ENV || isDemoResult;
 
   return (
     <div className="page-container page-section content-medium" style={{ ...pageContainerNarrow, ...styles.page }}>
       <h2 style={{ marginBottom: '1.5rem', color: 'var(--text)' }}>Verify Vaccination Status</h2>
+      {showDemoNotice && (
+        <div
+          role="note"
+          aria-label="Demo environment notice"
+          style={{
+            marginBottom: '1.25rem',
+            padding: '0.75rem 1rem',
+            border: '1px solid #f59e0b',
+            borderRadius: 8,
+            background: 'rgba(245, 158, 11, 0.12)',
+            color: 'var(--text)',
+            fontSize: '0.9rem',
+            lineHeight: 1.4,
+          }}
+        >
+          <strong>Demo / Testnet environment.</strong> These verification results are simulated
+          test-network records, not production healthcare records. Demo data can be reset at any
+          time and must not be used for real vaccination decisions.
+        </div>
+      )}
       <form onSubmit={handleVerify} noValidate>
         <label htmlFor="wallet-input" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0,0,0,0)' }}>
           Stellar wallet address
@@ -209,6 +231,22 @@ export default function VerifyPage() {
 
       {!loading && !error && result && (
         <div style={{ marginTop: '1.5rem' }} aria-live="polite">
+          {isDemoResult && (
+            <p
+              role="status"
+              style={{
+                marginBottom: '0.75rem',
+                padding: '0.5rem 0.75rem',
+                border: '1px dashed #f59e0b',
+                borderRadius: 8,
+                color: 'var(--text)',
+                fontSize: '0.85rem',
+              }}
+            >
+              Simulated testnet result — demo records are resettable and are not production
+              healthcare records.
+            </p>
+          )}
           <VerificationBadge
             status={deriveStatus(result)}
             vaccinated={result.vaccinated}

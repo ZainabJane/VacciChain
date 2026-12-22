@@ -21,6 +21,7 @@ No mainnet deployment may proceed unless **all** of the following are recorded a
 | Resource gate | Contract resource limits (CPU, memory, ledger entries) within budget | Resource test results | ⬜ |
 | Compatibility gate | Contract ABI/interface compatible with deployed backend and clients | Compatibility test results | ⬜ |
 | Artifact-integrity gate | Deployed WASM hash matches the reviewed, checksummed build artifact | Artifact checksum + hash comparison | ⬜ |
+| Compliance gate | Qualified counsel assessment complete; controller/processor roles documented; remediation owners assigned; unsupported compliance claims removed | Counsel assessment + role documentation + remediation owner log + claims review | ⬜ |
 
 ### Expected Contract and Network Identifiers
 
@@ -44,8 +45,9 @@ Mainnet release cannot proceed without recorded approval from the required appro
 | Security Lead | _______________ | _______________ | ⬜ |
 | Dev Lead | _______________ | _______________ | ⬜ |
 | DevOps Lead | _______________ | _______________ | ⬜ |
+| Compliance Lead | _______________ | _______________ | ⬜ |
 
-**Go/No-Go Criteria**: All four gates pass, all identifiers match the expected values, and all approvals are recorded. Otherwise the release is **No-Go**.
+**Go/No-Go Criteria**: All five gates pass, all identifiers match the expected values, and all approvals are recorded. Otherwise the release is **No-Go**.
 
 ---
 
@@ -69,8 +71,12 @@ Mainnet release cannot proceed without recorded approval from the required appro
 | Internal security review | Tech Lead | ⬜ | Review auth, key management, rate limiting |
 | Dependency vulnerability scan | DevOps | ⬜ | Run `npm audit`, `cargo audit`, `pip audit` |
 | Penetration testing (optional) | Security Lead | ⬜ | Consider for high-value deployments |
+| Engage qualified counsel for data protection assessment | Compliance Lead | ⬜ | Counsel identifies applicable jurisdictions (e.g., GDPR, HIPAA, local health-data laws) and required controls |
+| Document controller/processor roles | Compliance Lead | ⬜ | Record VacciChain's role (controller, processor, or joint controller) per jurisdiction and data category |
+| Record counsel findings and remediation owners | Compliance Lead | ⬜ | Log each finding with a named remediation owner and target date |
+| Remove unsupported compliance claims | Product Lead | ⬜ | Audit website, docs, and marketing for compliance claims not backed by the counsel assessment; remove or qualify them |
 
-**Go/No-Go Criteria**: Audit scope, pinned source revision, WASM hash, and findings are recorded; all critical and high findings are fixed and independently verified; privacy review and soulbound enforcement review signed off; input-bound boundary tests pass; audit report approved.
+**Go/No-Go Criteria**: Audit scope, pinned source revision, WASM hash, and findings are recorded; all critical and high findings are fixed and independently verified; privacy review and soulbound enforcement review signed off; input-bound boundary tests pass; audit report approved; counsel assessment complete, controller/processor roles documented, remediation owners assigned, and unsupported compliance claims removed.
 
 ---
 
@@ -367,6 +373,7 @@ Production deployments are gated by the following controls:
 ## References
 
 - [Contract Release Checklist](./contract-release-checklist.md)
+- [Data Protection and Jurisdictional Compliance Assessment](./compliance/data-protection-assessment.md)
 - [Stellar Documentation](https://developers.stellar.org/)
 - [Soroban Smart Contracts](https://soroban.stellar.org/)
 - [VacciChain Architecture](../README.md)

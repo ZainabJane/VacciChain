@@ -9,6 +9,7 @@ Welcome to VacciChain! This guide will help you view and manage your vaccination
 - [Viewing Your Records](#viewing-your-records)
 - [Exporting Your Certificate](#exporting-your-certificate)
 - [Sharing Your Status](#sharing-your-status)
+- [Correcting or Revoking a Record](#correcting-or-revoking-a-record)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -164,6 +165,84 @@ When someone verifies your status, they see:
 
 ---
 
+## Correcting or Revoking a Record
+
+Mistakes happen — a wrong date, a misspelled name, a vaccine recorded twice, or a record that should never have been issued. VacciChain has an accountable workflow for fixing these, but it works differently from editing a normal database entry.
+
+### What Can and Cannot Be Changed
+
+Vaccination records are **soulbound NFTs on the Stellar blockchain**. Once a record is issued and confirmed on-chain, it is **immutable**:
+
+- ❌ **Records cannot be edited or deleted.** The original record stays on the blockchain permanently, exactly as it was issued.
+- ✅ **Records can be revoked.** The issuer can mark a record as revoked, so verifiers see it as no longer valid.
+- ✅ **Records can be superseded.** The issuer can issue a new, corrected record that replaces the old one. Verifiers see the new record as current and the old one as superseded.
+
+In practice, a correction is always a **new record** plus a **revocation or supersession marker** on the old one. Nothing is erased — the full history remains visible for audit.
+
+### Who Does What
+
+| Role | Who | Responsibility |
+|------|-----|----------------|
+| **Requester** | You (the patient), or a healthcare provider acting on your behalf | Reports the problem and requests a correction or revocation |
+| **Approver** | The **issuing organization** that originally issued the record (e.g., the clinic or health department) | Reviews the request, confirms the facts, and decides whether to approve |
+| **Executor** | The issuing organization's authorized issuer account | Submits the on-chain revocation and/or issues the replacement record |
+
+VacciChain itself does **not** approve or execute corrections. Only the organization that issued the original record can revoke or supersede it. If the issuer no longer exists or is unresponsive, see "If the Issuer Cannot Help" below.
+
+### How to Request a Correction or Revocation
+
+1. On your Patient Dashboard, open the record you believe is incorrect.
+2. Click **"Request Correction"** (or **"Request Revocation"** if the record should not exist at all).
+3. Choose the reason:
+   - **Incorrect details** — wrong name, date, vaccine type, or dose number
+   - **Duplicate record** — the same vaccination was recorded more than once
+   - **Issued in error** — you never received this vaccination, or it was recorded for the wrong person
+   - **Other** — describe the problem
+4. Add any supporting details (for example, the correct date or a photo of your vaccination card).
+5. Submit. The request is sent to the issuing organization and appears in your dashboard under **"My Requests"** with status **Pending**.
+
+You can also ask your healthcare provider to start the request on your behalf, or contact the issuer directly using the contact details shown on the record.
+
+### What Happens Next
+
+1. **Review** — The issuing organization reviews your request. They may contact you for clarification.
+2. **Decision** — The issuer approves or declines the request. You are notified either way, and a decline includes a reason.
+3. **Execution** — If approved, the issuer's authorized account:
+   - revokes the incorrect record on-chain, and/or
+   - issues a corrected replacement record linked to the original.
+4. **Confirmation** — Your dashboard updates to show the record as **Revoked** or **Superseded**, with a link to the replacement record if one was issued.
+
+Typical turnaround depends on the issuing organization; VacciChain does not set or guarantee a deadline.
+
+### What the Audit Trail Shows
+
+Every step is recorded and visible to you and to verifiers:
+
+- **Who requested** the change and when
+- **Who approved or declined** it and when
+- **Who executed** the on-chain revocation or replacement, and the transaction ID
+- **The link** between the original record and its replacement
+- **The original record itself**, unchanged and still verifiable
+
+This means a correction never hides the past. Anyone verifying your status can see that a record was superseded or revoked, by whom, and when — which protects you as much as it protects verifiers.
+
+### If the Issuer Cannot Help
+
+If the issuing organization has closed, merged, or does not respond:
+
+- Contact VacciChain support at support@vaccichain.example.com with the record's Token ID and a description of the problem.
+- Support can help you reach the right organization or escalate, but **cannot** revoke or edit a record on an issuer's behalf.
+- As a last resort, a new record from a current healthcare provider can be issued alongside the old one. The old record will remain on-chain, but verifiers will see the newer record as current.
+
+### Limits to Be Aware Of
+
+- **Immutability is intentional.** No one — not VacciChain, not the issuer, not you — can erase an on-chain record. Plan for corrections to appear as an added revocation or replacement, not a deletion.
+- **Revocation is not deletion.** A revoked record still exists and still shows its history.
+- **Only the issuer can act.** If you believe a record is wrong, the fastest path is usually to contact the issuing provider directly.
+- **Verifiers may see history.** Sharing a status link may reveal that a record was revoked or superseded, depending on your privacy settings.
+
+---
+
 ## Troubleshooting
 
 ### "Wallet Not Connected"
@@ -248,7 +327,13 @@ A: No. Records are stored on the Stellar blockchain permanently. As long as you 
 A: If you have your recovery phrase, you can restore your wallet on any device. Without it, your records are inaccessible.
 
 **Q: Can I delete my records?**  
-A: No. Records are permanent on the blockchain. However, you can request revocation from the issuing healthcare provider.
+A: No. Records are permanent on the blockchain and cannot be edited or deleted. However, you can request a correction or revocation from the issuing healthcare provider — see [Correcting or Revoking a Record](#correcting-or-revoking-a-record). A correction is issued as a new record that supersedes the old one, and the old record is marked revoked or superseded.
+
+**Q: Who can approve a correction to my record?**  
+A: Only the organization that issued the original record. You (or a provider acting for you) request the change; the issuer reviews and approves it; the issuer's authorized account executes the revocation or replacement on-chain. VacciChain cannot approve or execute corrections on an issuer's behalf.
+
+**Q: Will anyone know a record was corrected?**  
+A: Yes. Every request, approval, and on-chain action is recorded in an audit trail, and the original record remains visible as revoked or superseded. This is by design — it keeps corrections accountable and prevents silent changes.
 
 **Q: How much does this cost?**  
 A: VacciChain is free. You only pay minimal Stellar network fees (typically <$0.01).
@@ -269,5 +354,6 @@ A: Yes, if your mobile browser supports Freighter (iOS Safari, Android Chrome).
 ## Next Steps
 
 - [View the Issuer Guide](./user-guide-issuer.md) if you're a healthcare provider
+- [Read the Correction & Revocation Policy](./correction-revocation-policy.md) for the full roles and approval rules
 - [Learn about Stellar](https://developers.stellar.org/learn) for technical details
 - [Verify someone's status](../README.md#verification) using the public verification endpoint

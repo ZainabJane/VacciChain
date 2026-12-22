@@ -1,4 +1,9 @@
-name: Weekly Demo Environment Reset
+name: Weekly Demo Environment Reset (TESTNET DEMO DATA ONLY)
+
+# SAFETY NOTICE:
+# This workflow resets RESETTABLE DEMO DATA on the Stellar TESTNET only.
+# It must NEVER be pointed at mainnet or production healthcare records.
+# All demo records created by this workflow are disposable and will be wiped on each run.
 
 on:
   schedule:
@@ -13,6 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # Hard-pinned to testnet. Do not override.
+      NETWORK: TESTNET
+      RPC_URL: https://soroban-testnet.stellar.org
+      DEMO_ENVIRONMENT: testnet-demo
     steps:
       - name: Checkout Code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -26,12 +36,53 @@ jobs:
         working-directory: ./backend
         run: npm ci
 
-      - name: Run Seeding Script
+      - name: Guard Against Mainnet Configuration
+        env:
+          ADMIN_SECRET: ${{ secrets.DEMO_ADMIN_SECRET }}
+          DEMO_ISSUER_SECRET: ${{ secrets.DEMO_ISSUER_SECRET }}
+          DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          echo "::notice::Demo reset workflow — TESTNET ONLY. Resettable demo data will be wiped."
+
+          # Fail if any mainnet indicators are present in the environment.
+          if [ "${NETWORK:-}" != "TESTNET" ]; then
+            echo "::error::NETWORK must be TESTNET (got '${NETWORK:-}'). Refusing to run."
+            exit 1
+          fi
+
+          case "${RPC_URL:-}" in
+            *mainnet*|*stellar.org:443*|*soroban-mainnet*)
+              echo "::error::RPC_URL appears to point at mainnet ('${RPC_URL}'). Refusing to run."
+              exit 1
+              ;;
+          esac
+
+          if [ -z "${ADMIN_SECRET:-}" ] || [ -z "${DEMO_ISSUER_SECRET:-}" ] || [ -z "${DATABASE_URL:-}" ]; then
+            echo "::error::Missing required isolated demo secrets (DEMO_ADMIN_SECRET, DEMO_ISSUER_SECRET, DEMO_DATABASE_URL)."
+            exit 1
+          fi
+
+          # Ensure the demo database is not a production database.
+          case "${DATABASE_URL}" in
+            *prod*|*production*)
+              echo "::error::DATABASE_URL appears to reference a production database. Refusing to run."
+              exit 1
+              ;;
+          esac
+
+          echo "::notice::Mainnet guard passed. Proceeding with TESTNET demo reset."
+
+      - name: Run Seeding Script (Resettable Demo Data)
         working-directory: ./scripts
         env:
           NETWORK: TESTNET
           RPC_URL: https://soroban-testnet.stellar.org
+          DEMO_ENVIRONMENT: testnet-demo
           ADMIN_SECRET: ${{ secrets.DEMO_ADMIN_SECRET }}
           DEMO_ISSUER_SECRET: ${{ secrets.DEMO_ISSUER_SECRET }}
           DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
-        run: node seed_demo.js
+        run: |
+          echo "::notice::Seeding TESTNET demo data. These records are resettable and not production healthcare records."
+          node seed_demo.js

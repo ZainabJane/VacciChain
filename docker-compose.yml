@@ -42,6 +42,12 @@ services:
   frontend:
     build: ./frontend
     # No ports exposed — nginx serves static assets from ./frontend/dist volume
+    environment:
+      # Demo safety labeling (#242): build-time banner/confirmation copy so the
+      # UI always identifies the test network and data reset behavior.
+      - VITE_DEMO_MODE=${DEMO_MODE:-true}
+      - VITE_DEMO_BANNER_TEXT=${DEMO_BANNER_TEXT:-DEMO ENVIRONMENT — TEST NETWORK — DATA IS RESET PERIODICALLY}
+      - VITE_STELLAR_NETWORK=${STELLAR_NETWORK:-testnet}
     depends_on:
       backend:
         condition: service_healthy
@@ -91,6 +97,19 @@ services:
     # No host port — only reachable via nginx on the internal network
     env_file: .env
     environment:
+      # Demo safety labeling (#242): this stack is a resettable testnet
+      # demonstration environment. It must never be confused with production
+      # healthcare records, and it must not point at mainnet by default.
+      - DEMO_MODE=${DEMO_MODE:-true}
+      - DEMO_DATA_RESETTABLE=${DEMO_DATA_RESETTABLE:-true}
+      - DEMO_BANNER_TEXT=${DEMO_BANNER_TEXT:-DEMO ENVIRONMENT — TEST NETWORK — DATA IS RESET PERIODICALLY}
+      - STELLAR_NETWORK=${STELLAR_NETWORK:-testnet}
+      - STELLAR_HORIZON_URL=${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
+      - STELLAR_NETWORK_PASSPHRASE=${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
+      # Isolated demo credentials: never reuse production keys here.
+      - DEMO_STELLAR_SECRET=${DEMO_STELLAR_SECRET:-}
+      - DEMO_STELLAR_PUBLIC=${DEMO_STELLAR_PUBLIC:-}
+      - ALLOW_MAINNET=${ALLOW_MAINNET:-false}
       - EVENT_POLL_INTERVAL_MS=${EVENT_POLL_INTERVAL_MS:-15000}
       - DATABASE_PATH=/data/vaccichain.db
       # Persistence strategy (#52): SQLite in WAL mode with busy timeout for
@@ -142,6 +161,12 @@ services:
     # No host port — only reachable via nginx on the internal network
     env_file: .env
     environment:
+      # Demo safety labeling (#242): mirror the testnet-only defaults so the
+      # analytics service cannot silently target mainnet either.
+      - DEMO_MODE=${DEMO_MODE:-true}
+      - STELLAR_NETWORK=${STELLAR_NETWORK:-testnet}
+      - STELLAR_HORIZON_URL=${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
+      - ALLOW_MAINNET=${ALLOW_MAINNET:-false}
       # Resolve the backend via private service discovery (compose network DNS),
       # never loopback, so this matches the ECS private endpoint pattern.
       - BACKEND_URL=${BACKEND_URL:-http://backend:4000}
@@ -183,6 +208,11 @@ services:
     build: ./backup
     env_file: .env
     environment:
+      # Demo safety labeling (#242): backups of the demo stack are resettable
+      # testnet data and must be labeled as such.
+      - DEMO_MODE=${DEMO_MODE:-true}
+      - STELLAR_NETWORK=${STELLAR_NETWORK:-testnet}
+      - ALLOW_MAINNET=${ALLOW_MAINNET:-false}
       - DATABASE_PATH=/data/vaccichain.db
       - BACKUP_DIR=/backups
       - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-30}
@@ -204,9 +234,37 @@ services:
         max-file: "3"
     restart: unless-stopped
 
+# Demo safety guard (#242): refuse to start if the stack is pointed at mainnet
+# without an explicit ALLOW_MAINNET=true override. This keeps the default
+# compose environment testnet-only and prevents accidental production use.
+x-demo-safety-guard: &demo-safety-guard
+  # Applied to services that talk to Stellar; see the `demo-guard` service below.
+
 networks:
   vaccichain:
     driver: bridge
+
+  # One-shot guard that fails fast when mainnet is requested without the
+  # explicit ALLOW_MAINNET=true override (Backlog #242).
+  demo-guard:
+    image: alpine:3.19
+    environment:
+      - STELLAR_NETWORK=${STELLAR_NETWORK:-testnet}
+      - ALLOW_MAINNET=${ALLOW_MAINNET:-false}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ "$$STELLAR_NETWORK" = "mainnet" ] || [ "$$STELLAR_NETWORK" = "public" ]; then
+          if [ "$$ALLOW_MAINNET" != "true" ]; then
+            echo "REFUSING TO START: STELLAR_NETWORK=$$STELLAR_NETWORK requires ALLOW_MAINNET=true. This stack is a resettable testnet demo environment." >&2
+            exit 1
+          fi
+        fi
+        echo "Demo safety guard OK: STELLAR_NETWORK=$$STELLAR_NETWORK ALLOW_MAINNET=$$ALLOW_MAINNET"
+    networks:
+      - vaccichain
+    restart: "no"
 
 volumes:
   vaccichain_db:

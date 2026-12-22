@@ -390,3 +390,44 @@ Integrators must not assume that the absence of a field in the API response mean
 - JWTs are scoped by role (`patient` or `issuer`) and expire after 1 hour.
 - SEP-10 nonces are single-use. A replayed challenge will be rejected with `401`.
 - Verifier API keys are stored only as salted hashes; treat the plaintext key like a password and never commit it to source control.
+
+---
+
+## 7. Interoperability and Health Credential Formats
+
+> **Status: research / backlog (#234). No standards support is claimed.**
+> VacciChain does **not** currently emit, accept, or claim conformance with any health credential standard (for example SMART Health Cards, EU Digital COVID Certificate, or any other national or international credential format). The API responses documented in this guide are VacciChain-native JSON and must not be presented to downstream systems as a standard-conformant credential.
+
+### 7.1 Scope of the interoperability work
+
+The interoperability effort is tracked as backlog item #234 (dependencies: #233, #214). Its purpose is to **evaluate** mapping VacciChain records to applicable health credential formats before any implementation is committed. Stakeholders are expected to:
+
+- **Select target standards** — decide which credential format(s), if any, are in scope for a given deployment or jurisdiction.
+- **Define required fields** — agree the minimum field set each target format requires, and how each maps to the fields documented in §1.
+- **Define the trust model** — specify issuer identity, key discovery, revocation handling, and how a verifier establishes trust in an exported credential.
+- **Define conformance tests** — agree the test vectors and acceptance criteria that an implementation must pass before any standards-support claim is made.
+
+Until those items are agreed and the conformance tests pass, treat any mapping as experimental and out of scope for production integrations.
+
+### 7.2 Data minimization expectations
+
+Any future export or mapping implementation must preserve data minimization:
+
+- Export **only the fields required** by the selected target standard. Do not include optional or "just in case" fields.
+- Do not add fields to an export that are not already returned by the documented API responses in §1.
+- Prefer derived or aggregate values (e.g. a verification status) over raw record detail wherever the target format permits it.
+- Exports must be scoped to a single subject and a single purpose; do not bundle records for multiple wallets.
+
+### 7.3 Private identifiers are not exposed by default
+
+- **Private identifiers are never included in an export by default.** This includes patient identity data, consent state, allowlist membership, issuer-private metadata, and any internal record or token identifiers not required by the target standard.
+- Any field that could identify a person beyond the wallet address must be **explicitly opted in** by the patient and explicitly requested by the integrator, and must be justified by the selected standard's required field list.
+- The public `/verify/:wallet` endpoint (§1) continues to omit prohibited fields as described in §5.3. Interoperability work does not change that behaviour.
+- As noted in §5.3 and §6, on-chain records are publicly readable on the Stellar ledger. Omitting a field from an API response or export does not make the underlying on-chain data private.
+
+### 7.4 What integrators should do today
+
+- Do not advertise or rely on standards conformance for VacciChain responses.
+- Use the documented JSON responses in §1 and §4 as-is, and handle all four verification states explicitly.
+- If you have a requirement for a specific credential format, raise it against backlog item #234 so it can be considered in the standards selection and field-mapping work.
+=======

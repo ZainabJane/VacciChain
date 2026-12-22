@@ -9,6 +9,7 @@ Welcome to VacciChain! This guide will help you issue and manage vaccination rec
 - [Issuing Records](#issuing-records)
 - [Managing Records](#managing-records)
 - [Revoking Records](#revoking-records)
+- [Corrections and Revocations](#corrections-and-revocations)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -90,8 +91,11 @@ As an issuer, you have:
 
 - ✅ **Issue Records** — Create vaccination NFTs for patients
 - ✅ **Revoke Records** — Remove records if needed (e.g., data correction)
+- ✅ **Request Corrections** — Submit a correction request for a record you issued
+- ✅ **Execute Approved Corrections** — Revoke and re-issue once a correction is approved
 - ✅ **View History** — See all records you've issued
 - ❌ **Modify Records** — Cannot change issued records (must revoke and re-issue)
+- ❌ **Approve Your Own Corrections** — Approval must come from a VacciChain administrator
 - ❌ **Access Patient Data** — Cannot see other patients' records
 
 **Screenshot**: Issuer dashboard showing authorization status
@@ -236,6 +240,58 @@ All revocations are logged with:
 
 ---
 
+## Corrections and Revocations
+
+Vaccination records are **immutable** once issued. There is no edit function: the blockchain entry cannot be altered, overwritten, or deleted. Any mistake — a wrong vaccine name, a mistyped date, a duplicate, or a record issued to the wrong wallet — is handled through an accountable **correction workflow** that ends in a revocation and, where appropriate, a new record.
+
+### Who May Request, Approve, and Execute
+
+| Role | Who | Responsibilities |
+|------|-----|------------------|
+| **Requester** | The patient (via the patient portal or by contacting the issuer), or the issuing provider on the patient's behalf | Identifies the incorrect or incomplete record and describes the correction needed |
+| **Approver** | A VacciChain administrator (never the requester, and never the issuer who created the record) | Reviews the request, confirms the reason, and approves or rejects it |
+| **Executor** | The issuer who originally issued the record | Carries out the approved action: revoke the incorrect record and, if needed, issue a corrected replacement |
+
+Key rules:
+
+- **No self-approval.** An issuer cannot approve a correction or revocation request for a record they issued, and cannot approve their own request. Approval always comes from a VacciChain administrator.
+- **Only the issuing provider can execute.** If you did not issue the record, you cannot revoke it. Direct the patient to the provider who did, or to an administrator.
+- **Patients can request, but not execute.** Patients may ask for a correction or revocation at any time; the change is only made after administrator approval and execution by the issuing provider.
+- **Every step is logged.** Requests, approvals, rejections, revocations, and re-issuances are recorded with the actor's wallet address, a timestamp, and the stated reason.
+
+### How to Handle a Correction Request
+
+1. **Receive the request** — from the patient, or raised by your own staff after spotting an error.
+2. **Verify the details** — confirm the patient's wallet address, the record in question, and exactly what is wrong. Ask the patient to confirm the corrected values in writing where possible.
+3. **Submit the correction request** — from the record's detail view, choose "Request Correction", select the type (data error, duplicate, wrong recipient, other), and describe the correction needed. Do not revoke the record yet.
+4. **Wait for administrator approval** — the request moves to **Pending Review**. You will be notified when an administrator approves or rejects it. A rejection includes the administrator's reason.
+5. **Execute the approved action** — once approved:
+   - Revoke the incorrect record, citing the approved request in the revocation reason.
+   - If a corrected record is needed, issue a new record with the correct information, referencing the original record's token ID in your internal notes.
+6. **Confirm with the patient** — let the patient know the old record is revoked and, if applicable, that a replacement has been issued.
+
+### What Cannot Be Done
+
+- ❌ **Editing a record in place** — impossible by design; the original entry stays on-chain forever.
+- ❌ **Deleting a record** — records are never removed, only marked as revoked.
+- ❌ **Restoring a revoked record** — a revocation is final; the only path forward is to issue a new record.
+- ❌ **Hiding history** — revoked records remain visible in the audit trail and on-chain history, marked as revoked.
+
+### Auditability
+
+Every correction leaves a permanent, verifiable trail:
+
+- The **original record** remains on-chain, with its original issuer, timestamp, and transaction hash.
+- The **revocation** is recorded on-chain with the revoking issuer's address, timestamp, reason, and transaction hash.
+- The **correction request and approval** are recorded in the application audit log with the requester, the approving administrator, timestamps, and reasons.
+- The **replacement record**, if any, is a separate on-chain entry with its own token ID and transaction hash.
+
+This means a patient, an auditor, or a regulator can always reconstruct what happened: what was originally issued, what was revoked and why, who approved it, and what replaced it.
+
+**Screenshot**: Correction request form and approval status
+
+---
+
 ## Best Practices
 
 ### Data Quality
@@ -334,7 +390,16 @@ All revocations are logged with:
 ## Frequently Asked Questions
 
 **Q: Can I modify a record after issuing?**  
-A: No. Records are immutable on the blockchain. You must revoke and re-issue if changes are needed.
+A: No. Records are immutable on the blockchain. You must revoke and re-issue if changes are needed. See [Corrections and Revocations](#corrections-and-revocations) for the full workflow.
+
+**Q: Who approves a correction or revocation?**  
+A: A VacciChain administrator. You can request and execute the change for records you issued, but you cannot approve your own request.
+
+**Q: Can I revoke a record issued by another provider?**  
+A: No. Only the provider who issued the record can revoke it. Ask the patient to contact that provider, or escalate to an administrator.
+
+**Q: Will patients see that a record was revoked?**  
+A: Yes. Revoked records remain in the on-chain history marked as revoked, along with the reason and timestamp. This is intentional for auditability.
 
 **Q: How long does it take to issue a record?**  
 A: Usually 5-10 seconds. The blockchain confirms the transaction automatically.
@@ -376,7 +441,8 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 ### Record Retention
 
 - Records are permanent on the blockchain
-- You cannot delete records (only revoke)
+- You cannot delete or edit records (only revoke and re-issue)
+- Correction and revocation requests, approvals, and executions are retained in the audit log
 - Maintain local backups for your records
 
 ### Reporting
@@ -398,6 +464,6 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 
 ## Next Steps
 
-- [View the Patient Guide](./user-guide-patient.md) to understand the patient experience
+- [View the Patient Guide](./user-guide-patient.md) to understand the patient experience, including how patients request corrections
 - [Learn about Stellar](https://developers.stellar.org/learn) for technical details
 - [Review the API Documentation](../README.md#backend-api) for integration details

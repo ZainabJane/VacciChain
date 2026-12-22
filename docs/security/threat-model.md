@@ -1,6 +1,6 @@
 # VacciChain Threat Model
 
-**Version:** 1.0  
+**Version:** 1.3  
 **Date:** 2026-04-28  
 **Status:** Active — must be reviewed and updated before mainnet launch  
 **Scope:** Soroban smart contract, Node.js backend API, React frontend, Python analytics service
@@ -209,6 +209,27 @@ Every public argument and stored collection has a documented maximum, enforced *
 
 Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-limit inputs fail with a validation error **without mutating storage or emitting events**.
 
+### 4.8 Data Protection and Jurisdictional Compliance Review (issue #214)
+
+**Status: Not yet complete — no compliance or certification claims are supported until counsel sign-off is recorded below.**
+
+VacciChain stores vaccination (health) data and pseudonymous wallet identifiers, so health-data and privacy obligations may apply in every jurisdiction where patients, issuers, or verifiers operate. This section tracks the assessment required before any production compliance claim is made.
+
+**Required assessment (qualified counsel):**
+
+| Item | Status | Owner | Notes |
+|---|---|---|---|
+| Identify applicable jurisdictions (patient, issuer, verifier, operator locations) | Open | Security / Legal | Must cover all launch markets and any market where the service is reachable |
+| Classify data under each jurisdiction's health-data and privacy regime (e.g., GDPR/UK GDPR, HIPAA where applicable, state health-privacy laws) | Open | Security / Legal | On-chain immutability (§4.6) and pseudonymous wallet linkability must be assessed explicitly |
+| Determine controller / processor / joint-controller roles for the operator, issuers, verifiers, and infrastructure providers | Open | Security / Legal | Roles drive lawful basis, DPA requirements, and data-subject request handling |
+| Identify required controls (consent and notice, data-subject rights, retention and erasure limits given on-chain immutability, breach notification, cross-border transfer, DPIA where required) | Open | Security / Legal | Map each control to an engineering owner and a tracking issue |
+| Document findings and remediation owners | Open | Security / Legal | Findings recorded in this section with an owner and target date per item |
+| Remove or qualify unsupported compliance claims | Open | Security / Legal + Docs | Audit README, docs, UI copy, and marketing material; delete or qualify any claim not backed by counsel sign-off |
+
+**Claim policy:** until counsel sign-off is recorded in this section, no document, UI string, or public statement may assert that VacciChain is "compliant", "certified", or "approved" under any privacy or health-data regulation. Descriptive statements of implemented controls (e.g., "records are stored on-chain and are publicly verifiable") are permitted; regulatory conclusions are not.
+
+**Counsel sign-off:** _Pending._ Record counsel name/firm, date, jurisdictions covered, and the scope of the opinion here before making any production compliance claim.
+
 ---
 
 ## 5. Open Risks (Prioritized)
@@ -230,6 +251,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | No qualified-counsel assessment of applicable health-data and privacy obligations (jurisdictions, controller/processor roles, required controls) — see §4.8 | **Critical** | Security / Legal | Complete counsel assessment (issue #214); document findings and remediation owners; remove or qualify any unsupported compliance claims before mainnet |
+| OR-17 | Unsupported or unqualified compliance/certification claims may appear in docs, UI, or marketing copy (e.g., "HIPAA compliant", "GDPR compliant") | **High** | Security / Legal | Audit all repositories and public-facing copy; remove or qualify claims until counsel sign-off is recorded in §4.8 |
 
 ---
 
@@ -253,6 +276,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] All secret keys rotated from testnet values
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
 - [ ] Threat model reviewed and signed off by security reviewer
+- [ ] OR-16: Qualified counsel has identified applicable jurisdictions, controller/processor roles, and required controls; findings and remediation owners documented in §4.8
+- [ ] OR-17: All unsupported compliance/certification claims removed or qualified pending counsel sign-off
 
 ---
 
@@ -264,3 +289,4 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
+| 2026-04-28 | 1.3 | — | Added data protection and jurisdictional compliance review (§4.8, #214), compliance-claim audit risks OR-16/OR-17, and launch checklist items |

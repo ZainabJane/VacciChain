@@ -2,9 +2,11 @@
 
 [![CI](https://github.com/ZainabJanee/VacciChain/actions/workflows/ci.yml/badge.svg)](https://github.com/ZainabJanee/VacciChain/actions/workflows/ci.yml)
 
-> Blockchain-based vaccination records on Stellar — soulbound, verifiable, tamper-proof.
+> Blockchain-based vaccination records on Stellar — soulbound, verifiable, tamper-evident.
 
-VacciChain lets governments and healthcare providers issue vaccination records as non-transferable NFTs (soulbound tokens) on the Stellar network via Soroban smart contracts. Patients hold records in their Stellar wallets. Schools, employers, and border agencies verify status on-chain — no central database, no forgery.
+VacciChain is a reference implementation that lets organizations issue vaccination records as non-transferable NFTs (soulbound tokens) on the Stellar network via Soroban smart contracts. Patients hold records in their Stellar wallets. Third parties can verify status on-chain without a central database.
+
+> **Compliance status:** VacciChain is **not** certified or approved for production healthcare use, and makes no claim of compliance with HIPAA, GDPR, or any other health-data or privacy regulation. A jurisdictional and data-protection assessment is tracked in [docs/compliance-assessment.md](docs/compliance-assessment.md); see also the [Privacy Policy](docs/privacy-policy.md). Do not deploy to mainnet with real patient data until that assessment is complete and signed off by qualified counsel.
 
 ---
 
@@ -21,15 +23,21 @@ VacciChain lets governments and healthcare providers issue vaccination records a
 
 ## 🌐 Public Demo Environment
 
-You can explore VacciChain without setting up a local environment by visiting our live testnet demo.
+You can explore VacciChain without setting up a local environment by visiting our live demo.
 
-* **Network:** Stellar Testnet
-* **Reset Schedule:** Weekly (Every Sunday at 00:00 UTC)
+> **⚠️ DEMO ONLY — TESTNET — NOT REAL MEDICAL DATA**
+>
+> This environment runs exclusively on **Stellar Testnet**. It is a resettable demonstration sandbox and must never be used to store real patient, vaccination, or other medical records. All demo records are synthetic and are **deleted on a schedule** (weekly, every Sunday at 00:00 UTC). Demo setup uses isolated test credentials and cannot be pointed at mainnet by default.
+
+* **Network:** Stellar Testnet only (mainnet is not supported for the demo)
+* **Data:** Synthetic demo records only — **no real medical data**
+* **Reset Schedule:** Weekly (Every Sunday at 00:00 UTC) — all demo data is wiped
+* **Credentials:** Isolated demo-only keys; never reuse production keys here
 
 ### Testing as an Issuer
-To evaluate the issuer flow (minting and revoking records), you can connect your Freighter wallet using testnet credentials. **Ensure your wallet is set to Testnet.**
+To evaluate the issuer flow (minting and revoking records), you can connect your Freighter wallet using testnet credentials. **Ensure your wallet is set to Testnet.** Confirmation screens in the demo UI repeat that the network is Testnet and that data will be reset.
 
-> **⚠️ Security Warning:** The demo database and contract state are wiped periodically.
+> **⚠️ Security Warning:** The demo database and contract state are wiped periodically. Anything you create in the demo will be lost.
 
 ## 🚀 Staging Environment
 
@@ -126,7 +134,7 @@ See [CHANGELOG](CHANGELOG.md) for release history and versioned feature tracking
 | Analytics | Python · FastAPI |
 | Auth | SEP-10 · JWT |
 | Infrastructure | Docker · Docker Compose |
-| Network | Stellar Testnet → Mainnet |
+| Network | Stellar Testnet (mainnet not yet supported — see [compliance assessment](docs/compliance-assessment.md)) |
 
 ---
 
@@ -371,6 +379,7 @@ cd python-service && pytest
 - JWTs are short-lived (1 hour) and scoped by role (`patient` | `issuer`)
 - All contract events are emitted and indexable for audit trails
 - HTTP security headers (CSP, HSTS, X-Frame-Options, etc.) are documented in [docs/security-headers.md](docs/security-headers.md)
+- **Data protection & privacy** — applicable health-data and privacy obligations have **not** yet been assessed or certified. See [docs/compliance-assessment.md](docs/compliance-assessment.md) and the [Privacy Policy](docs/privacy-policy.md). No compliance claim should be made until qualified counsel signs off.
 
 ---
 
@@ -386,6 +395,6 @@ MIT © VacciChain Contributors
 |-----------|--------|-------|
 | v0.1 — Testnet MVP | 2026-06-30 | Core contract, backend, frontend, CI |
 | v0.2 — Security Hardening | 2026-09-30 | Auth hardening, audit, onboarding |
-| v1.0 — Mainnet Launch | 2026-12-31 | Production deployment, compliance |
+| v1.0 — Mainnet Launch | 2026-12-31 | Production deployment (gated on completed compliance assessment — see [docs/compliance-assessment.md](docs/compliance-assessment.md)) |
 
 See [docs/roadmap.md](docs/roadmap.md) for full milestone details, success criteria, and issue triage.

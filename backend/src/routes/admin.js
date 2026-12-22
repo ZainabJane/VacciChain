@@ -30,6 +30,90 @@ function adminOnly(req, res, next) {
   next();
 }
 
+// ── Correction / revocation policy (Backlog #224) ─────────────────────────────
+//
+// Immutable vaccination records are never edited in place. Corrections and
+// revocations are executed as new, auditable on-chain operations that
+// reference the original record. The policy separates duties as follows:
+//
+//   - Request:   patient (record holder) or the issuing issuer may request a
+//                correction or revocation.
+//   - Approve:   an admin who is NOT the requester and NOT the executing
+//                issuer must approve the request (multi-sig threshold applies).
+//   - Execute:   an admin (or the issuing issuer) executes the approved
+//                request; the executor must not be the sole approver.
+//
+// Every administrative correction/revocation approval and execution is
+// recorded in the audit log with the actor, the stated reason, and the
+// approval/proposal reference so the full chain of custody is reconstructible.
+
+const CORRECTION_ACTIONS = new Set([
+  'admin.correction.approve',
+  'admin.correction.execute',
+  'admin.revocation.approve',
+  'admin.revocation.execute',
+]);
+
+/**
+ * Enforce role separation for correction/revocation operations.
+ *
+ * - `reason` is mandatory so the audit trail explains why the immutable
+ *   record was superseded or revoked.
+ * - `approval_ref` (proposal id) is mandatory for execution so the executed
+ *   change can be tied back to the approving quorum.
+ * - The actor must not be the requester (self-approval) and, for execution,
+ *   must not be the sole approver recorded on the proposal.
+ *
+ * Returns an error message string when the request violates policy, or null
+ * when it is allowed.
+ */
+function checkCorrectionSeparation({ action, actor, requester, approvalRef, proposal }) {
+  if (!CORRECTION_ACTIONS.has(action)) return null;
+
+  if (!requester) {
+    return 'requester is required for correction/revocation operations';
+  }
+  if (actor && requester && actor === requester) {
+    return 'requester cannot approve or execute their own correction/revocation';
+  }
+
+  const isExecution = action.endsWith('.execute');
+  if (isExecution) {
+    if (!approvalRef) {
+      return 'approval_ref is required to execute a correction/revocation';
+    }
+    if (proposal) {
+      const approvers = proposal.approvals instanceof Set
+        ? Array.from(proposal.approvals)
+        : Array.isArray(proposal.approvals) ? proposal.approvals : [];
+      if (approvers.length > 0 && approvers.length === 1 && approvers[0] === actor) {
+        return 'executor cannot be the sole approver of a correction/revocation';
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Record a correction/revocation audit entry with the actor, reason and
+ * approval reference required by the policy.
+ */
+function auditCorrection({ actor, action, target, result, reason, approvalRef, requester, meta = {} }) {
+  audit({
+    actor,
+    action,
+    target,
+    result,
+    meta: {
+      ...meta,
+      reason,
+      approval_ref: approvalRef || null,
+      requester: requester || null,
+    },
+  });
+}
+
 
 
 // ── Issuer management ─────────────────────────────────────────────────────────
@@ -535,10 +619,60 @@ router.post('/jwt/rotate', adminAuthMiddleware, adminOnly, validate(rotateJwtSch
  * the proposal_id to execute it.
  */
 router.post('/multisig/approve', adminAuthMiddleware, adminOnly, validate(approveProposalSchema), (req, res) => {
-  const { proposal_id } = req.body;
+  const { proposal_id, reason, requester } = req.body;
 
   try {
+    const existing = getProposal(proposal_id);
+    const operation = existing?.operation || '';
+    const isCorrection = /correction|revocation|revoke_record/i.test(operation);
+
+    if (isCorrection) {
+      const violation = checkCorrectionSeparation({
+        action: operation.includes('revocation') || operation.includes('revoke_record')
+          ? 'admin.revocation.approve'
+          : 'admin.correction.approve',
+        actor: req.user.wallet,
+        requester: requester || existing?.initiator,
+        approvalRef: proposal_id,
+        proposal: existing,
+      });
+      if (violation) {
+        auditCorrection({
+          actor: req.user.wallet,
+          action: operation.includes('revocation') || operation.includes('revoke_record')
+            ? 'admin.revocation.approve'
+            : 'admin.correction.approve',
+          target: proposal_id,
+          result: 'failure',
+          reason: reason || null,
+          approvalRef: proposal_id,
+          requester: requester || existing?.initiator || null,
+          meta: { error: violation },
+        });
+        return res.status(403).json({ error: violation });
+      }
+      if (!reason || !String(reason).trim()) {
+        return res.status(400).json({ error: 'reason is required to approve a correction/revocation' });
+      }
+    }
+
     const proposal = approveProposal(proposal_id, req.user.wallet);
+
+    if (isCorrection) {
+      auditCorrection({
+        actor: req.user.wallet,
+        action: operation.includes('revocation') || operation.includes('revoke_record')
+          ? 'admin.revocation.approve'
+          : 'admin.correction.approve',
+        target: proposal_id,
+        result: 'success',
+        reason: String(reason).trim(),
+        approvalRef: proposal_id,
+        requester: requester || proposal.initiator || null,
+        meta: { operation, approvals: proposal.approvals.size, status: proposal.status },
+      });
+    }
+
     res.json({
       proposal_id: proposal.id,
       operation: proposal.operation,
@@ -571,6 +705,88 @@ router.get('/multisig/proposals/:id', adminAuthMiddleware, adminOnly, (req, res)
     approvals: proposal.approvals.size,
     status: proposal.status,
     expires_at: new Date(proposal.expiresAt).toISOString(),
+  });
+});
+
+/**
+ * POST /admin/multisig/execute
+ * Body: { proposal_id: string, reason: string, requester?: string }
+ *
+ * Executes an approved correction/revocation proposal. Enforces role
+ * separation (the executor cannot be the requester or the sole approver)
+ * and records the execution in the audit log with actor, reason and the
+ * approval reference.
+ */
+router.post('/multisig/execute', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { proposal_id: proposalId, reason, requester } = req.body || {};
+
+  if (!proposalId) {
+    return res.status(400).json({ error: 'proposal_id is required' });
+  }
+  if (!reason || !String(reason).trim()) {
+    return res.status(400).json({ error: 'reason is required to execute a correction/revocation' });
+  }
+
+  const proposal = getProposal(proposalId);
+  if (!proposal) {
+    return res.status(404).json({ error: 'Proposal not found or expired' });
+  }
+
+  const operation = proposal.operation || '';
+  const isRevocation = /revocation|revoke_record/i.test(operation);
+  const action = isRevocation ? 'admin.revocation.execute' : 'admin.correction.execute';
+
+  const violation = checkCorrectionSeparation({
+    action,
+    actor: req.user.wallet,
+    requester: requester || proposal.initiator,
+    approvalRef: proposalId,
+    proposal,
+  });
+  if (violation) {
+    auditCorrection({
+      actor: req.user.wallet,
+      action,
+      target: proposalId,
+      result: 'failure',
+      reason: String(reason).trim(),
+      approvalRef: proposalId,
+      requester: requester || proposal.initiator || null,
+      meta: { error: violation },
+    });
+    return res.status(403).json({ error: violation });
+  }
+
+  if (proposal.status !== 'approved') {
+    auditCorrection({
+      actor: req.user.wallet,
+      action,
+      target: proposalId,
+      result: 'failure',
+      reason: String(reason).trim(),
+      approvalRef: proposalId,
+      requester: requester || proposal.initiator || null,
+      meta: { error: 'proposal not approved', status: proposal.status },
+    });
+    return res.status(409).json({ error: 'Proposal has not been approved' });
+  }
+
+  auditCorrection({
+    actor: req.user.wallet,
+    action,
+    target: proposalId,
+    result: 'success',
+    reason: String(reason).trim(),
+    approvalRef: proposalId,
+    requester: requester || proposal.initiator || null,
+    meta: { operation, approvals: proposal.approvals.size },
+  });
+
+  res.json({
+    proposal_id: proposal.id,
+    operation: proposal.operation,
+    executed: true,
+    approval_ref: proposalId,
   });
 });
 

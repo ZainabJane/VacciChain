@@ -140,6 +140,37 @@ const schema = z.object({
 
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // Demo environment safety labeling (#242)
+  // When true, the backend runs in resettable demonstration mode: all records
+  // are testnet-only, clearly labeled as demo data, and may be wiped at any time.
+  DEMO_MODE: z
+    .string()
+    .default('false')
+    .transform(v => {
+      const trimmed = String(v).trim().toLowerCase();
+      return trimmed === 'true' || trimmed === '1' || trimmed === 'yes';
+    }),
+  // Explicit opt-in required to run demo mode against mainnet. Demo mode must
+  // never point to mainnet by default; this flag exists only for controlled
+  // staging scenarios and is rejected unless DEMO_ALLOW_MAINNET=true.
+  DEMO_ALLOW_MAINNET: z
+    .string()
+    .default('false')
+    .transform(v => {
+      const trimmed = String(v).trim().toLowerCase();
+      return trimmed === 'true' || trimmed === '1' || trimmed === 'yes';
+    }),
+  // Human-readable label shown on demo banners and confirmation screens.
+  DEMO_LABEL: z.string().min(1).default('DEMO — TESTNET DATA (RESETTABLE)'),
+  // Whether demo data may be reset/wiped by operators.
+  DEMO_RESETTABLE: z
+    .string()
+    .default('true')
+    .transform(v => {
+      const trimmed = String(v).trim().toLowerCase();
+      return trimmed !== 'false' && trimmed !== '0' && trimmed !== 'no';
+    }),
 }).superRefine((val, ctx) => {
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
@@ -253,6 +284,74 @@ function validateConfig(cfg) {
   }
   if (cfg.JWT_SECRET === cfg.ADMIN_SECRET_KEY || cfg.JWT_SECRET === cfg.SEP10_SERVER_KEY) {
     errors.push('JWT_SECRET must not reuse ADMIN_SECRET_KEY or SEP10_SERVER_KEY.');
+  }
+
+  // --- Demo mode safety (#242) ---
+  if (cfg.DEMO_MODE) {
+    // Demo mode must never target mainnet by default.
+    if (network === 'mainnet' && !cfg.DEMO_ALLOW_MAINNET) {
+      errors.push(
+        'DEMO_MODE cannot target STELLAR_NETWORK="mainnet" by default. ' +
+          'Demo environments must use testnet. Set DEMO_ALLOW_MAINNET=true only for ' +
+          'controlled staging scenarios.'
+      );
+    }
+
+    // Demo mode must use isolated demo credentials, never production keys.
+    const demoCredentialKeys = ['ADMIN_SECRET_KEY', 'SEP10_SERVER_KEY', 'JWT_SECRET'];
+    for (const key of demoCredentialKeys) {
+      const value = String(cfg[key] || '');
+      if (!/demo/i.test(value)) {
+        errors.push(
+          `${key} must be an isolated demo credential when DEMO_MODE=true ` +
+            '(value must contain "demo" to prevent reuse of production credentials).'
+        );
+      }
+    }
+
+    // Demo mode must not share the production database path by default.
+    if (cfg.DATABASE_PATH && !/demo/i.test(cfg.DATABASE_PATH)) {
+      errors.push(
+        `DATABASE_PATH="${cfg.DATABASE_PATH}" must point to an isolated demo database ` +
+          '(path must contain "demo") when DEMO_MODE=true.'
+      );
+    }
+
+    // Demo mode must not use the production audit log path.
+    if (cfg.AUDIT_LOG_PATH && !/demo/i.test(cfg.AUDIT_LOG_PATH)) {
+      errors.push(
+        `AUDIT_LOG_PATH="${cfg.AUDIT_LOG_PATH}" must point to an isolated demo audit log ` +
+          '(path must contain "demo") when DEMO_MODE=true.'
+      );
+    }
+
+    // Demo mode must not use the production backup path.
+    if (cfg.DB_BACKUP_PATH && !/demo/i.test(cfg.DB_BACKUP_PATH)) {
+      errors.push(
+        `DB_BACKUP_PATH="${cfg.DB_BACKUP_PATH}" must point to an isolated demo backup directory ` +
+          '(path must contain "demo") when DEMO_MODE=true.'
+      );
+    }
+
+    // Demo mode must not use the production home/web auth domains.
+    for (const key of ['HOME_DOMAIN', 'WEB_AUTH_DOMAIN']) {
+      const value = String(cfg[key] || '');
+      if (!/demo/i.test(value) && !/localhost/i.test(value)) {
+        errors.push(
+          `${key}="${value}" must be a demo or localhost domain when DEMO_MODE=true.`
+        );
+      }
+    }
+
+    // Demo mode must not use the production Redis nonce store.
+    if (cfg.NONCE_STORE_BACKEND === 'redis' && cfg.NONCE_STORE_REDIS_URL) {
+      if (!/demo/i.test(cfg.NONCE_STORE_REDIS_URL)) {
+        errors.push(
+          `NONCE_STORE_REDIS_URL must point to an isolated demo Redis instance ` +
+            '(URL must contain "demo") when DEMO_MODE=true.'
+        );
+      }
+    }
   }
 
   // --- Numeric limit ranges ---

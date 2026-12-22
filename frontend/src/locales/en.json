@@ -203,5 +203,41 @@
     "copied": "Link copied to clipboard.",
     "copyFailed": "Could not copy the link. Select the URL above and copy it manually.",
     "clipboardDenied": "Clipboard access was denied. Select the URL above and copy it manually."
+  },
+  "demo": {
+    "banner": {
+      "label": "Demo environment",
+      "title": "Testnet demonstration — not production healthcare data",
+      "body": "This environment runs on the Stellar Test Network. All records shown here are resettable demonstration data and are not real vaccination or medical records.",
+      "network": "Network: {{network}} (test network)",
+      "resetNotice": "Demonstration data may be reset at any time without notice.",
+      "ariaLabel": "Demo environment warning: test network with resettable data"
+    },
+    "noRealData": "Do not enter real patient information, real vaccination records, or any other personal health data in this demo environment.",
+    "reset": {
+      "title": "Demo data reset",
+      "body": "Resetting the demo environment permanently deletes all demonstration records and restores the default sample data. This cannot be undone.",
+      "warning": "Only demonstration data is affected. No production healthcare records are touched.",
+      "confirmLabel": "I understand this is a test network and that demonstration data will be reset.",
+      "confirm": "Reset demo data",
+      "cancel": "Cancel",
+      "inProgress": "Resetting demo data…",
+      "success": "Demo data has been reset to the default sample records.",
+      "error": "Could not reset demo data. Please try again."
+    },
+    "confirmation": {
+      "title": "Confirm demo action",
+      "body": "You are about to act on a resettable demonstration record on the test network. This is not a production healthcare record.",
+      "acknowledgment": "I understand this is demonstration data on a test network and may be reset.",
+      "confirm": "Continue",
+      "cancel": "Cancel"
+    },
+    "setup": {
+      "title": "Demo environment setup",
+      "description": "Demo setup uses isolated test credentials and is locked to the Stellar Test Network. It cannot be pointed at mainnet by default.",
+      "networkLocked": "Network is locked to {{network}} for demo safety.",
+      "mainnetBlocked": "Mainnet is disabled in demo mode. Switch to a non-demo configuration to use mainnet.",
+      "credentialsNotice": "Only isolated test credentials are used. Never reuse production keys or secrets in the demo environment."
+    }
   }
 }
