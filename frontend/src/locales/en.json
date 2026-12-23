@@ -63,7 +63,25 @@
     "nextPage": "Next ›",
     "pageOf": "Page {{page}} of {{total}}"
   },
+  "recordState": {
+    "active": "Active",
+    "revoked": "Revoked — do not use",
+    "superseded": "Superseded — use the replacement",
+    "unknown": "Record status unavailable — verify with the issuer",
+    "successor": "Replaced by #{{id}}",
+    "prior": "Replaces #{{id}}",
+    "help": "For corrections, contact the original issuer privately. Keep the previous record for reference."
+  },
   "issuer": {
+    "confirmTitle": "Confirm Vaccination Mint",
+    "cancel": "Cancel",
+    "confirmMint": "Confirm & Mint",
+    "review": "Review record",
+    "canonical": "Review these canonical values. Minting is irreversible.",
+    "dose": "Dose (defaults to 1)",
+    "series": "Series size (optional)",
+    "correction": "Correcting a record? Request administrator review before issuing a replacement. Minting alone does not revoke the original.",
+    "support": "Correction and support guide",
     "connectPrompt": "Connect your issuer wallet.",
     "connectWallet": "Connect Wallet",
     "accessDenied": "Access denied: issuer role required.",
@@ -77,6 +95,8 @@
     "error": "Error: {{message}}",
     "success": "✅ Vaccination NFT minted! Token ID: {{tokenId}}",
     "validation": {
+      "nameFormat": "Use a vaccine name with letters, up to 256 characters. Avoid markup and control characters.",
+      "dateFormat": "Use a real calendar date in YYYY-MM-DD format.",
       "invalidAddress": "Must be a valid Stellar public key (G…, 56 chars)",
       "vaccineRequired": "Vaccine name is required",
       "dosePositive": "Must be a positive whole number",

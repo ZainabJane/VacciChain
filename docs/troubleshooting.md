@@ -184,3 +184,8 @@ This guide documents common VacciChain setup and runtime errors, with exact symp
 - Never delete or reinitialize an index database to clear an integrity error; restore from backup or run migrations instead.
 - When rate limits behave unexpectedly, check trusted proxy configuration before adjusting limit values.
 - During a blockchain outage, `cached`/`stale` badges and `503 RPC_DEGRADED`/`TX_UNCONFIRMED` responses are expected degraded-mode behavior; check `/health/ready` and never assume an unconfirmed write succeeded.
+
+## Support and escalation
+
+See [support channels and record corrections](support.md) for the right owner,
+first-response targets and what to exclude from a ticket.
