@@ -181,7 +181,25 @@
     "nextPage": "Suiv. ›",
     "pageOf": "Page {{page}} sur {{total}}"
   },
+  "recordState": {
+    "active": "Active",
+    "revoked": "Révoquée — ne pas utiliser",
+    "superseded": "Remplacée — utiliser la nouvelle fiche",
+    "unknown": "Statut indisponible — contacter l’émetteur",
+    "successor": "Remplacée par la fiche nº {{id}}",
+    "prior": "Remplace la fiche nº {{id}}",
+    "help": "Pour toute correction, contactez en privé l’émetteur initial. Conservez l’ancienne fiche comme référence."
+  },
   "issuer": {
+    "confirmTitle": "Confirmer la vaccination",
+    "cancel": "Annuler",
+    "confirmMint": "Confirmer et émettre",
+    "review": "Vérifier la fiche",
+    "canonical": "Vérifiez ces valeurs normalisées. L’émission est irréversible.",
+    "dose": "Dose (1 par défaut)",
+    "series": "Nombre de doses (facultatif)",
+    "correction": "Correction ? Demandez un examen administratif avant tout remplacement. L’émission seule ne révoque pas la fiche précédente.",
+    "support": "Guide de correction et d’assistance",
     "connectPrompt": "Connectez votre portefeuille émetteur.",
     "connectWallet": "Connecter le portefeuille",
     "accessDenied": "Accès refusé : rôle émetteur requis.",
@@ -197,6 +215,8 @@
     "retrying": "Nouvelle tentative…",
     "success": "✅ NFT de vaccination émis ! ID du jeton : {{tokenId}}",
     "validation": {
+      "nameFormat": "Utilisez un nom de vaccin avec des lettres, de 256 caractères maximum, sans balises ni caractères de contrôle.",
+      "dateFormat": "Utilisez une date valide au format AAAA-MM-JJ.",
       "invalidAddress": "Doit être une clé publique Stellar valide (G…, 56 caractères)",
       "vaccineRequired": "Le nom du vaccin est requis",
       "dosePositive": "Doit être un nombre entier positif",

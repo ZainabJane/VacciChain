@@ -5,7 +5,7 @@ import VerificationBadge from '../components/VerificationBadge';
 import NFTCard from '../components/NFTCard';
 import CopyButton from '../components/CopyButton';
 import { useToast } from '../hooks/useToast';
-import { API_BASE_URL } from '../config';
+import { recordState } from '../utils/issuerRecord';
 import { pageContainerNarrow } from '../layout.js';
 
 const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
@@ -28,8 +28,10 @@ function sanitizeMessage(message) {
 
 function deriveStatus(result) {
   if (!result) return 'not-found';
-  if (result.revoked) return 'revoked';
-  if (result.vaccinated) return 'verified';
+  if (result.status === 'superseded') return 'revoked';
+  if (result.status === 'revoked' || result.revoked) return 'revoked';
+  if (Array.isArray(result.records) && result.records.length && result.records.every(r => ['revoked', 'superseded'].includes(recordState(r)))) return 'revoked';
+  if (result.status === 'valid' || result.verified || result.vaccinated) return 'verified';
   return 'not-found';
 }
 
@@ -63,6 +65,8 @@ const DATA_SOURCE_COPY = {
 };
 
 function normalizeDataSource(data) {
+  if (data?.freshness?.degraded) return 'stale';
+  if (data?.freshness?.dataSource) return data.freshness.dataSource.toLowerCase();
   const source = data && typeof data.data_source === 'string' ? data.data_source.toLowerCase() : '';
   if (source === 'live' || source === 'cached' || source === 'stale') return source;
   // Fall back to the explicit freshness flag when data_source is absent.
@@ -98,7 +102,10 @@ export default function VerifyPage() {
   const [unavailable, setUnavailable] = useState(false);
   const [lastAddress, setLastAddress] = useState('');
 
+  const requestIdRef = useRef(0);
+  const [validationError, setValidationError] = useState(null);
   const verify = async (address) => {
+    const requestId = ++requestIdRef.current;
     const trimmed = address.trim();
     setLastAddress(trimmed);
     setLoading(true);
@@ -115,11 +122,11 @@ export default function VerifyPage() {
         setUnavailable(true);
         const message = 'Verification is temporarily unavailable because the Stellar network cannot be reached. Please try again shortly.';
         toast(message, 'error');
-        announce(message, 'error');
         return;
       }
       if (!res.ok) throw new Error(data.error);
       if (requestId !== requestIdRef.current) return;
+      if (data.records != null && !Array.isArray(data.records)) throw new Error(GENERIC_ERROR);
       setResult(data);
       setResultWallet(address);
     } catch (e) {
@@ -127,7 +134,6 @@ export default function VerifyPage() {
       const message = sanitizeMessage(e.message);
       setError(message);
       toast(message, 'error');
-      announce(`Verification failed: ${message}`, 'error');
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
@@ -202,6 +208,8 @@ export default function VerifyPage() {
     }
   };
 
+  const token = searchParams.get('token');
+  const selected = result?.records?.find(r => r.token_id != null && String(r.token_id) === token);
   const showResult = result && resultWallet && resultWallet === urlWallet;
   const dataSource = result ? normalizeDataSource(result) : null;
   const isDegraded = dataSource === 'cached' || dataSource === 'stale';
@@ -272,7 +280,7 @@ export default function VerifyPage() {
         )}
       </div>
 
-      {!loading && !error && !unavailable && result && (
+      {!loading && !error && !unavailable && showResult && (
         <div style={{ marginTop: '1.5rem' }} aria-live="polite">
           {isDegraded && (
             <div style={{ ...bannerStyles.base, ...bannerStyles.degraded }} role="status">
@@ -289,19 +297,23 @@ export default function VerifyPage() {
               <p style={{ margin: 0 }}>{DATA_SOURCE_COPY.live}</p>
             </div>
           )}
-          <VerificationBadge
-            status={deriveStatus(result)}
-            vaccinated={result.vaccinated}
-            recordCount={result.record_count}
-            dataSource={dataSource}
-            lastVerifiedAt={lastVerifiedAt}
-          />
+          {token !== null ? (
+            <p role="status">{t('recordState.' + (selected ? recordState(selected) : 'unknown'))}</p>
+          ) : result.status === 'superseded' ? (
+            <p role="status">{t('recordState.superseded')}</p>
+          ) : (
+            <VerificationBadge
+              status={deriveStatus(result)}
+              recordCount={result.record_count ?? result.records?.length}
+              freshness={result.freshness}
+            />
+          )}
           <p style={{ color: '#64748b', fontSize: '0.85rem', marginTop: '1rem', wordBreak: 'break-all', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.25rem' }}>
             Wallet: {resultWallet}
             <CopyButton text={resultWallet} label="wallet address" />
           </p>
           <div style={{ marginTop: '1rem' }}>
-            {result.records?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={result.wallet} />)}
+            {(token === null ? result.records : selected ? [selected] : [])?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={result.wallet} />)}
           </div>
         </div>
       )}
