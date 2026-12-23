@@ -140,6 +140,18 @@ const schema = z.object({
 
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // Issuer anomaly review workflow (#245)
+  // Minimum number of mint events in the observation window before an issuer
+  // is considered for anomaly review. Alerts never auto-penalize an issuer;
+  // they open a human review item instead.
+  ANOMALY_THRESHOLD: z.coerce.number().int().positive().default(1000),
+  // Observation window (milliseconds) used when counting issuer activity.
+  ANOMALY_WINDOW_MS: z.coerce.number().int().positive().default(3600000),
+  // Maximum number of evidence items included in an alert summary.
+  ANOMALY_REVIEW_EVIDENCE_MAX_ITEMS: z.coerce.number().int().positive().default(20),
+  // Maximum serialized size (bytes) of the privacy-safe evidence summary.
+  ANOMALY_REVIEW_EVIDENCE_MAX_BYTES: z.coerce.number().int().positive().default(4096),
 }).superRefine((val, ctx) => {
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
@@ -192,6 +204,10 @@ const NUMERIC_RANGES = {
   SOROBAN_TIP: [0, 10000000],
   HEALTH_POLL_INTERVAL_MS: [1000, 3600000],
   EVENT_POLL_INTERVAL_MS: [1000, 3600000],
+  ANOMALY_THRESHOLD: [1, 100000000],
+  ANOMALY_WINDOW_MS: [1000, 86400000],
+  ANOMALY_REVIEW_EVIDENCE_MAX_ITEMS: [1, 1000],
+  ANOMALY_REVIEW_EVIDENCE_MAX_BYTES: [256, 1048576],
 };
 
 function hostMatchesNetwork(url, network) {

@@ -20,6 +20,12 @@ const { getIndexerStatus, pauseIndexer, resumeIndexer, reconcileRange } = requir
 const validate = require('../middleware/validate');
 const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSchema, purgeRetentionSchema } = require('./schemas/admin.schemas');
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
+const {
+  listAnomalyAlerts,
+  getAnomalyAlert,
+  reviewAnomalyAlert,
+  REVIEW_STATUSES,
+} = require('../analytics/issuerAnomalyAlerts');
 
 const router = express.Router();
 
@@ -622,6 +628,121 @@ router.post('/retention/purge', adminAuthMiddleware, adminOnly, validate(purgeRe
       meta: { error: err.message },
     });
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Issuer anomaly review workflow ────────────────────────────────────────────
+
+/**
+ * GET /admin/issuer-anomalies
+ * Query: { status?: 'open'|'dismissed'|'escalated', issuer?: string, limit?: number, offset?: number }
+ *
+ * Lists issuer anomaly alerts with their bounded, privacy-safe evidence
+ * summary and human review status. Alerts never penalize an issuer
+ * automatically; a human reviewer must dismiss or escalate each alert.
+ */
+router.get('/issuer-anomalies', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { status, issuer } = req.query;
+  if (status !== undefined && !REVIEW_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${REVIEW_STATUSES.join(', ')}` });
+  }
+  if (issuer !== undefined && !isValidStellarPublicKey(issuer)) {
+    return res.status(400).json({ error: 'Invalid Stellar public key' });
+  }
+
+  const limit = Math.min(Math.max(parseInt(req.query.limit || '100', 10) || 100, 1), 500);
+  const offset = Math.max(parseInt(req.query.offset || '0', 10) || 0, 0);
+
+  const alerts = listAnomalyAlerts({ status, issuer });
+  res.json({
+    total: alerts.length,
+    offset,
+    limit,
+    alerts: alerts.slice(offset, offset + limit),
+  });
+});
+
+/**
+ * GET /admin/issuer-anomalies/:id
+ * Returns a single anomaly alert including its evidence summary and review status.
+ */
+router.get('/issuer-anomalies/:id', adminAuthMiddleware, adminOnly, (req, res) => {
+  const alert = getAnomalyAlert(req.params.id);
+  if (!alert) {
+    return res.status(404).json({ error: 'Anomaly alert not found' });
+  }
+  res.json(alert);
+});
+
+/**
+ * POST /admin/issuer-anomalies/:id/review
+ * Body: { action: 'dismiss'|'escalate', reason: string }
+ *
+ * Records a human review decision for an anomaly alert. Dismissal and
+ * escalation are audited with the actor, timestamp, reason and prior status.
+ * Neither action automatically penalizes the issuer.
+ */
+router.post('/issuer-anomalies/:id/review', adminAuthMiddleware, adminOnly, (req, res) => {
+  const id = req.params.id;
+  const { action, reason } = req.body || {};
+
+  if (action !== 'dismiss' && action !== 'escalate') {
+    return res.status(400).json({ error: 'action must be "dismiss" or "escalate"' });
+  }
+  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 500) {
+    return res.status(400).json({ error: 'reason must be a non-empty string of at most 500 characters' });
+  }
+
+  const existing = getAnomalyAlert(id);
+  if (!existing) {
+    audit({
+      actor: req.user.wallet,
+      action: 'admin.issuer_anomaly_review',
+      target: id,
+      result: 'failure',
+      meta: { action, error: 'not found' },
+    });
+    return res.status(404).json({ error: 'Anomaly alert not found' });
+  }
+
+  const priorStatus = existing.review_status;
+  const nextStatus = action === 'dismiss' ? 'dismissed' : 'escalated';
+  const reviewedAt = new Date().toISOString();
+
+  try {
+    const updated = reviewAnomalyAlert(id, {
+      status: nextStatus,
+      reason: reason.trim(),
+      reviewer: req.user.wallet,
+      reviewedAt,
+    });
+
+    audit({
+      actor: req.user.wallet,
+      action: 'admin.issuer_anomaly_review',
+      target: id,
+      result: 'success',
+      meta: {
+        decision: action,
+        reason: reason.trim(),
+        prior_status: priorStatus,
+        new_status: nextStatus,
+        reviewed_at: reviewedAt,
+        issuer: existing.issuer,
+        auto_penalty: false,
+      },
+    });
+
+    res.json(updated);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'admin.issuer_anomaly_review',
+      target: id,
+      result: 'failure',
+      meta: { decision: action, reason: reason.trim(), prior_status: priorStatus, error: err.message },
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
 

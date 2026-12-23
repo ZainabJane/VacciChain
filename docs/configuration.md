@@ -556,10 +556,56 @@ The Python analytics service runs a periodic job that flags issuers whose mint v
 - Default: `50`
 - Format: positive integer
 - Description: Number of mints above which an issuer is considered anomalous. The check compares each issuer's total lifetime mint count against this value. Lower values increase sensitivity (more alerts); higher values reduce noise. Start with the default and adjust based on your expected issuer volume.
+- Environment scope: this is the **default** threshold. It can be overridden per environment (see `ANOMALY_THRESHOLD_<ENVIRONMENT>` below) so testnet, staging, and production can each run with their own sensitivity without editing code or redeploying.
 - Tuning guidance:
   - Testnet / development: set low (e.g. `5`) to exercise the alert path without real data.
   - Production: baseline from 2–4 weeks of normal issuer activity, then set to ~2× the 99th-percentile daily volume per issuer.
 - Example: `ANOMALY_THRESHOLD=50`
+
+### `ANOMALY_ENVIRONMENT`
+- Required: no
+- Default: `development`
+- Allowed values: `development` | `staging` | `production` (any lowercase identifier is accepted)
+- Description: Name of the current environment. Used to select the environment-specific threshold override (`ANOMALY_THRESHOLD_<ENVIRONMENT>`) and recorded on every anomaly alert and review audit entry so reviewers can tell which environment an alert came from.
+- Example: `ANOMALY_ENVIRONMENT=production`
+
+### `ANOMALY_THRESHOLD_<ENVIRONMENT>`
+- Required: no
+- Default: unset (falls back to `ANOMALY_THRESHOLD`)
+- Format: positive integer
+- Description: Per-environment override of `ANOMALY_THRESHOLD`. The variable name is the uppercase form of `ANOMALY_ENVIRONMENT` with non-alphanumeric characters replaced by `_`, e.g. `ANOMALY_THRESHOLD_PRODUCTION`, `ANOMALY_THRESHOLD_STAGING`, `ANOMALY_THRESHOLD_DEVELOPMENT`. When set, it takes precedence over `ANOMALY_THRESHOLD` for that environment only.
+- Tuning guidance:
+  - Keep production thresholds conservative — a legitimate high-volume issuer should never be penalised automatically; alerts are routed to human review, not to automatic action.
+  - Use a low override in development/staging to exercise the review workflow end to end.
+- Example: `ANOMALY_THRESHOLD_PRODUCTION=250`
+
+### `ANOMALY_REVIEW_ENABLED`
+- Required: no
+- Default: `true`
+- Format: boolean (`true` | `false`)
+- Description: Enables the human review workflow for anomaly alerts. When enabled, each alert is created with a review status of `pending` and can be dismissed or escalated by a reviewer; both actions are written to the audit log. When disabled, alerts are dispatched as before with no review tracking.
+- Example: `ANOMALY_REVIEW_ENABLED=true`
+
+### `ANOMALY_EVIDENCE_MAX_RECORDS`
+- Required: no
+- Default: `10`
+- Format: positive integer (bounded, maximum `100`)
+- Description: Maximum number of supporting records included in an alert's evidence summary. Evidence is bounded so payloads stay small and never expose more than the minimum needed to triage. Values above `100` are clamped to `100`.
+- Example: `ANOMALY_EVIDENCE_MAX_RECORDS=10`
+
+### `ANOMALY_EVIDENCE_INCLUDE_WALLETS`
+- Required: no
+- Default: `false`
+- Format: boolean (`true` | `false`)
+- Description: Controls whether the evidence summary includes wallet addresses. When `false` (the default), evidence contains only aggregate counts, time buckets, and truncated issuer identifiers — no per-recipient data. Enable only where reviewers are authorised to see recipient identifiers.
+- Example: `ANOMALY_EVIDENCE_INCLUDE_WALLETS=false`
+
+### `ANOMALY_REVIEW_SLA_HOURS`
+- Required: no
+- Default: `24`
+- Format: positive integer (hours)
+- Description: Target time for a reviewer to dismiss or escalate a `pending` alert. Alerts that remain pending beyond this window are flagged as overdue in the review queue and in the next scheduled alert digest. Does not change the alert itself or apply any automatic penalty.
+- Example: `ANOMALY_REVIEW_SLA_HOURS=24`
 
 ### `ANOMALY_SCHEDULE_MINUTES`
 - Required: no
@@ -612,9 +658,23 @@ When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_U
 
 ```json
 {
-  "text": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00"
+  "text": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00",
+  "review": {
+    "status": "pending",
+    "environment": "production",
+    "threshold": 50,
+    "evidence": {
+      "record_count": 73,
+      "window_start": "2025-01-15T09:30:00+00:00",
+      "window_end": "2025-01-15T10:30:00+00:00",
+      "sample_records": 10,
+      "truncated": true
+    }
+  }
 }
 ```
+
+Every alert carries a bounded, privacy-safe `evidence` summary (aggregate counts and time bounds only; wallet addresses are omitted unless `ANOMALY_EVIDENCE_INCLUDE_WALLETS=true`) and a `review.status` of `pending`, `dismissed`, or `escalated`. Alerts never trigger an automatic penalty against the issuer — a human reviewer decides.
 
 **PagerDuty** (`ALERT_WEBHOOK_TYPE=pagerduty`)
 
@@ -660,6 +720,19 @@ When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_U
 5. **Local HTTP sink**: run a simple listener (e.g. `python3 -m http.server 9999` or [webhook.site](https://webhook.site)) and point `ALERT_WEBHOOK_URL` at it to inspect raw payloads without sending real notifications.
 
 6. **Trigger manually**: call `GET /analytics/anomalies` on the analytics service — the scheduler calls the same function, so the response confirms what would be flagged.
+
+7. **Exercise the review workflow** — set `ANOMALY_ENVIRONMENT=development` and `ANOMALY_THRESHOLD_DEVELOPMENT=1`, then dismiss or escalate the resulting alert. Confirm both the alert's `review.status` change and the corresponding audit log entry.
+
+---
+
+## Anomaly review workflow
+
+Anomaly alerts are advisory. A flagged issuer is **never** penalised automatically; the alert enters a human review queue with status `pending` and a reviewer either dismisses it (legitimate high-volume issuer) or escalates it (suspected abuse). Both decisions are appended to the audit log (`AUDIT_LOG_PATH`) with the actor, alert identifier, environment, threshold in effect, and the bounded evidence summary.
+
+- **Thresholds per environment** — `ANOMALY_THRESHOLD` sets the default; `ANOMALY_THRESHOLD_<ENVIRONMENT>` overrides it for the environment named by `ANOMALY_ENVIRONMENT`. This lets production run a conservative threshold while development/staging use a low one.
+- **Bounded evidence** — each alert includes at most `ANOMALY_EVIDENCE_MAX_RECORDS` supporting records (hard cap `100`) and aggregate counts. Wallet addresses are excluded unless `ANOMALY_EVIDENCE_INCLUDE_WALLETS=true`.
+- **Audited decisions** — dismissal and escalation are recorded as audit entries; the audit failure mode (`AUDIT_LOG_FAILURE_MODE`) applies, so with `fail-closed` a review decision that cannot be audited is rejected.
+- **Overdue tracking** — pending alerts older than `ANOMALY_REVIEW_SLA_HOURS` are surfaced as overdue; they are not auto-dismissed or auto-escalated.
 
 ---
 
@@ -731,6 +804,12 @@ The smoke test exits non-zero if the contract ID is not found on the expected ne
 | `BACKEND_URL` | no | runtime | valid URL, default set by Compose |
 | `LOG_LEVEL` | no | runtime | Python logging level, default `INFO` |
 | `ANOMALY_THRESHOLD` | no | runtime | positive integer, default 50 |
+| `ANOMALY_ENVIRONMENT` | no | runtime | lowercase identifier, default `development` |
+| `ANOMALY_THRESHOLD_<ENVIRONMENT>` | no | runtime | positive integer; overrides `ANOMALY_THRESHOLD` for that environment |
+| `ANOMALY_REVIEW_ENABLED` | no | runtime | boolean, default `true` |
+| `ANOMALY_EVIDENCE_MAX_RECORDS` | no | runtime | positive integer, clamped to 100, default 10 |
+| `ANOMALY_EVIDENCE_INCLUDE_WALLETS` | no | runtime | boolean, default `false` |
+| `ANOMALY_REVIEW_SLA_HOURS` | no | runtime | positive integer (hours), default 24 |
 | `ANOMALY_SCHEDULE_MINUTES` | no | runtime | positive integer, default 15 |
 | `ALERT_WEBHOOK_URL` | no | runtime | valid HTTPS URL; alerts disabled if unset |
 | `ALERT_WEBHOOK_TYPE` | no | runtime | enum: `slack` \| `pagerduty` \| `email`, default `slack` |

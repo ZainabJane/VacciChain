@@ -136,6 +136,200 @@ async def test_dispatch_alerts_http_error_continues(monkeypatch):
 
 
 # ============================================================================
+# anomaly review workflow: evidence summary, thresholds, review status, audit
+# ============================================================================
+
+def _reload_alerting(monkeypatch, **env):
+    """Reload alerting with a controlled environment."""
+    defaults = {
+        "ALERT_WEBHOOK_URL": "",
+        "ALERT_WEBHOOK_TYPE": "slack",
+        "ANOMALY_THRESHOLD": "",
+        "ANOMALY_WINDOW_HOURS": "",
+        "ANOMALY_EVIDENCE_MAX_ITEMS": "",
+        "ANOMALY_EVIDENCE_MAX_CHARS": "",
+    }
+    defaults.update(env)
+    for key, value in defaults.items():
+        monkeypatch.setenv(key, value)
+    import importlib, alerting
+    importlib.reload(alerting)
+    return alerting
+
+
+def test_evidence_summary_is_bounded_and_privacy_safe(monkeypatch):
+    """Evidence summary is bounded in size and omits raw sensitive fields."""
+    alerting = _reload_alerting(
+        monkeypatch,
+        ANOMALY_EVIDENCE_MAX_ITEMS="3",
+        ANOMALY_EVIDENCE_MAX_CHARS="200",
+    )
+
+    flagged = {
+        "issuer": "GHIGHVOLUME",
+        "total_issued": 5000,
+        "email": "person@example.com",
+        "ip_address": "203.0.113.7",
+        "raw_payload": "x" * 5000,
+        "recent_records": [
+            {"id": f"rec-{i}", "email": f"user{i}@example.com", "amount": i}
+            for i in range(50)
+        ],
+    }
+
+    summary = alerting.build_evidence_summary(flagged)
+
+    assert isinstance(summary, str)
+    assert len(summary) <= 200
+    assert "person@example.com" not in summary
+    assert "203.0.113.7" not in summary
+    assert "user0@example.com" not in summary
+    assert "GHIGHVOLUME" in summary
+
+
+def test_evidence_summary_handles_missing_fields(monkeypatch):
+    """Evidence summary tolerates minimal alert payloads."""
+    alerting = _reload_alerting(monkeypatch)
+
+    summary = alerting.build_evidence_summary({"issuer": "GMINIMAL"})
+
+    assert isinstance(summary, str)
+    assert "GMINIMAL" in summary
+
+
+def test_thresholds_configurable_by_environment(monkeypatch):
+    """Anomaly thresholds are read from environment variables."""
+    alerting = _reload_alerting(
+        monkeypatch,
+        ANOMALY_THRESHOLD="250",
+        ANOMALY_WINDOW_HOURS="12",
+    )
+
+    assert alerting.get_anomaly_threshold() == 250
+    assert alerting.get_anomaly_window_hours() == 12
+
+
+def test_thresholds_default_when_unset(monkeypatch):
+    """Unset threshold env vars fall back to documented defaults."""
+    alerting = _reload_alerting(monkeypatch)
+
+    assert alerting.get_anomaly_threshold() == alerting.DEFAULT_ANOMALY_THRESHOLD
+    assert alerting.get_anomaly_window_hours() == alerting.DEFAULT_ANOMALY_WINDOW_HOURS
+
+
+def test_thresholds_invalid_env_falls_back(monkeypatch):
+    """Non-numeric threshold env vars fall back to defaults instead of raising."""
+    alerting = _reload_alerting(
+        monkeypatch,
+        ANOMALY_THRESHOLD="not-a-number",
+        ANOMALY_WINDOW_HOURS="-5",
+    )
+
+    assert alerting.get_anomaly_threshold() == alerting.DEFAULT_ANOMALY_THRESHOLD
+    assert alerting.get_anomaly_window_hours() == alerting.DEFAULT_ANOMALY_WINDOW_HOURS
+
+
+def test_alert_includes_review_status(monkeypatch):
+    """Alerts carry a human review status defaulting to pending review."""
+    alerting = _reload_alerting(monkeypatch)
+
+    alert = alerting.build_alert({"issuer": "GREVIEW", "total_issued": 120})
+
+    assert alert["review_status"] == "pending_review"
+    assert "evidence_summary" in alert
+    assert alert["issuer"] == "GREVIEW"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_alerts_includes_review_status_in_payload(monkeypatch):
+    """Dispatched Slack payload surfaces the human review status."""
+    alerting = _reload_alerting(
+        monkeypatch,
+        ALERT_WEBHOOK_URL="https://hooks.example.com/slack",
+        ALERT_WEBHOOK_TYPE="slack",
+    )
+
+    mock_response = MagicMock()
+    mock_response.raise_for_status = MagicMock()
+    mock_post = AsyncMock(return_value=mock_response)
+    mock_client = AsyncMock()
+    mock_client.post = mock_post
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("alerting.httpx.AsyncClient", return_value=mock_client):
+        await alerting.dispatch_alerts([{"issuer": "GREVIEW", "total_issued": 120}])
+
+    _, kwargs = mock_post.call_args
+    payload = kwargs["json"]
+    assert "pending_review" in payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_review_dismissal_is_audited(monkeypatch):
+    """Dismissing an alert records an audit entry."""
+    alerting = _reload_alerting(monkeypatch)
+    audit_mock = AsyncMock()
+
+    with patch("alerting.record_review_audit", new=audit_mock):
+        result = await alerting.record_review_action(
+            alert_id="alert-1",
+            issuer="GHIGHVOLUME",
+            action="dismiss",
+            reviewer="analyst@example.com",
+            reason="legitimate high-volume issuer",
+        )
+
+    audit_mock.assert_awaited_once()
+    _, kwargs = audit_mock.call_args
+    assert kwargs["action"] == "dismiss"
+    assert kwargs["issuer"] == "GHIGHVOLUME"
+    assert kwargs["reviewer"] == "analyst@example.com"
+    assert result["review_status"] == "dismissed"
+
+
+@pytest.mark.asyncio
+async def test_review_escalation_is_audited(monkeypatch):
+    """Escalating an alert records an audit entry and updates status."""
+    alerting = _reload_alerting(monkeypatch)
+    audit_mock = AsyncMock()
+
+    with patch("alerting.record_review_audit", new=audit_mock):
+        result = await alerting.record_review_action(
+            alert_id="alert-2",
+            issuer="GSUSPICIOUS",
+            action="escalate",
+            reviewer="analyst@example.com",
+            reason="confirmed abuse pattern",
+        )
+
+    audit_mock.assert_awaited_once()
+    _, kwargs = audit_mock.call_args
+    assert kwargs["action"] == "escalate"
+    assert kwargs["issuer"] == "GSUSPICIOUS"
+    assert result["review_status"] == "escalated"
+
+
+@pytest.mark.asyncio
+async def test_review_action_rejects_unknown_action(monkeypatch):
+    """Unknown review actions are rejected without writing an audit entry."""
+    alerting = _reload_alerting(monkeypatch)
+    audit_mock = AsyncMock()
+
+    with patch("alerting.record_review_audit", new=audit_mock):
+        with pytest.raises(ValueError):
+            await alerting.record_review_action(
+                alert_id="alert-3",
+                issuer="GUNKNOWN",
+                action="auto_penalize",
+                reviewer="analyst@example.com",
+                reason="not allowed",
+            )
+
+    audit_mock.assert_not_called()
+
+
+# ============================================================================
 # scheduler._run_anomaly_check
 # ============================================================================
 

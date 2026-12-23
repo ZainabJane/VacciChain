@@ -1,6 +1,9 @@
 import os
+import time
 from collections import defaultdict
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 import httpx
 from auth import require_analytics_auth
 
@@ -9,6 +12,120 @@ router = APIRouter(tags=["Analytics"], dependencies=[Depends(require_analytics_a
 BACKEND_URL = os.getenv("BACKEND_URL", "http://backend:4000")
 # Anomaly threshold: flag issuers with more than this many mints in the dataset
 ANOMALY_THRESHOLD = int(os.getenv("ANOMALY_THRESHOLD", "50"))
+# Environment-specific threshold overrides, e.g. ANOMALY_THRESHOLD_PRODUCTION=100
+ANOMALY_ENV = os.getenv("ANOMALY_ENV", os.getenv("ENVIRONMENT", "default")).strip().lower()
+# Maximum number of evidence entries included in an alert summary
+ANOMALY_EVIDENCE_LIMIT = int(os.getenv("ANOMALY_EVIDENCE_LIMIT", "5"))
+# Maximum number of characters of any evidence value included in an alert
+ANOMALY_EVIDENCE_MAX_CHARS = int(os.getenv("ANOMALY_EVIDENCE_MAX_CHARS", "64"))
+
+REVIEW_STATUS_PENDING = "pending_review"
+REVIEW_STATUS_DISMISSED = "dismissed"
+REVIEW_STATUS_ESCALATED = "escalated"
+VALID_REVIEW_STATUSES = {
+    REVIEW_STATUS_PENDING,
+    REVIEW_STATUS_DISMISSED,
+    REVIEW_STATUS_ESCALATED,
+}
+
+# In-memory alert store keyed by issuer address. Alerts are never used to
+# automatically penalize issuers; they only record human review state.
+_ALERTS: dict[str, dict] = {}
+# Append-only audit log of review actions (dismissals and escalations).
+_REVIEW_AUDIT_LOG: list[dict] = []
+
+
+def get_anomaly_threshold() -> int:
+    """
+    Resolve the anomaly threshold for the current environment.
+
+    Looks up ``ANOMALY_THRESHOLD_<ENV>`` first (e.g. ``ANOMALY_THRESHOLD_PRODUCTION``)
+    and falls back to the generic ``ANOMALY_THRESHOLD`` value.
+
+    Returns:
+        int: The configured anomaly threshold.
+    """
+    env_key = f"ANOMALY_THRESHOLD_{ANOMALY_ENV.upper()}" if ANOMALY_ENV else ""
+    raw = os.getenv(env_key) if env_key else None
+    if raw is None:
+        raw = os.getenv("ANOMALY_THRESHOLD", str(ANOMALY_THRESHOLD))
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return ANOMALY_THRESHOLD
+
+
+def _mask_issuer(issuer: str) -> str:
+    """Return a privacy-safe, truncated representation of an issuer address."""
+    if len(issuer) <= 8:
+        return "***"
+    return f"{issuer[:4]}...{issuer[-4:]}"
+
+
+def _bounded_value(value) -> str:
+    """Coerce an evidence value to a bounded, privacy-safe string."""
+    text = str(value)
+    if len(text) > ANOMALY_EVIDENCE_MAX_CHARS:
+        return text[:ANOMALY_EVIDENCE_MAX_CHARS] + "..."
+    return text
+
+
+def _build_evidence_summary(issuer: str, events: list) -> dict:
+    """
+    Build a bounded, privacy-safe evidence summary for an issuer alert.
+
+    Only aggregate counts and a small, bounded sample of ledger numbers are
+    included; no raw payloads or personal data are exposed.
+    """
+    ledgers = sorted(
+        (e.get("ledger", 0) for e in events if isinstance(e.get("ledger", 0), int)),
+        reverse=True,
+    )
+    sample_ledgers = [_bounded_value(ledger) for ledger in ledgers[:ANOMALY_EVIDENCE_LIMIT]]
+    return {
+        "issuer_masked": _mask_issuer(issuer),
+        "total_issued": len(events),
+        "sample_ledgers": sample_ledgers,
+        "sample_size": len(sample_ledgers),
+        "evidence_limit": ANOMALY_EVIDENCE_LIMIT,
+    }
+
+
+def _record_review_action(
+    alert: dict,
+    action: str,
+    actor: str,
+    reason: Optional[str],
+) -> dict:
+    """Record a review action in the audit log and update the alert status."""
+    prior_status = alert["review_status"]
+    timestamp = time.time()
+    entry = {
+        "issuer": alert["issuer"],
+        "action": action,
+        "actor": actor,
+        "reason": reason,
+        "prior_status": prior_status,
+        "new_status": action,
+        "timestamp": timestamp,
+    }
+    _REVIEW_AUDIT_LOG.append(entry)
+    alert["review_status"] = action
+    alert["review_history"].append(entry)
+    alert["updated_at"] = timestamp
+    return entry
+
+
+class ReviewActionRequest(BaseModel):
+    """Request body for dismissing or escalating an anomaly alert."""
+
+    actor: str = Field(..., min_length=1, description="Identifier of the reviewer")
+    reason: Optional[str] = Field(
+        default=None,
+        max_length=500,
+        description="Optional human-readable reason for the review action",
+    )
+=======
 
 
 async def _fetch_events(event_type: str, limit: int = 500) -> list:
@@ -149,30 +266,154 @@ async def issuer_activity():
 @router.get("/anomalies")
 async def anomaly_detection():
     """
-    Detect anomalous issuer activity.
+    Detect anomalous issuer activity and return reviewable alerts.
 
-    Flags issuers whose total mint count exceeds the ANOMALY_THRESHOLD.
-    This can help identify suspicious or unusual minting patterns.
+    Flags issuers whose total mint count exceeds the configured threshold for
+    the current environment. Each alert carries a bounded, privacy-safe
+    evidence summary and a human review status. Alerts never automatically
+    penalize an issuer; a human must dismiss or escalate them.
 
     Returns:
         dict: A dictionary containing:
             - flagged_issuers (list): List of issuers exceeding the threshold, each containing:
                 - issuer (str): Issuer address
                 - total_issued (int): Total number of mints by this issuer
+                - evidence (dict): Bounded, privacy-safe evidence summary
+                - review_status (str): Human review status
+            - alerts (list): The same alerts with review metadata
             - threshold (int): The anomaly threshold value
+            - environment (str): The environment used to resolve the threshold
 
     Raises:
         HTTPException: If the backend API is unreachable
     """
+    threshold = get_anomaly_threshold()
     events = await _fetch_events("VaccinationMinted")
-    counts: dict[str, int] = defaultdict(int)
+    events_by_issuer: dict[str, list] = defaultdict(list)
     for e in events:
         issuer = e.get("payload", {}).get("issuer") or e.get("payload", {}).get("2")
         if issuer:
-            counts[str(issuer)] += 1
-    flagged = [
-        {"issuer": issuer, "total_issued": count}
-        for issuer, count in counts.items()
-        if count > ANOMALY_THRESHOLD
-    ]
-    return {"flagged_issuers": flagged, "threshold": ANOMALY_THRESHOLD}
+            events_by_issuer[str(issuer)].append(e)
+
+    flagged = []
+    alerts = []
+    for issuer, issuer_events in events_by_issuer.items():
+        count = len(issuer_events)
+        if count <= threshold:
+            continue
+        evidence = _build_evidence_summary(issuer, issuer_events)
+        existing = _ALERTS.get(issuer)
+        if existing is None:
+            now = time.time()
+            alert = {
+                "issuer": issuer,
+                "total_issued": count,
+                "evidence": evidence,
+                "review_status": REVIEW_STATUS_PENDING,
+                "review_history": [],
+                "created_at": now,
+                "updated_at": now,
+            }
+            _ALERTS[issuer] = alert
+        else:
+            alert = existing
+            alert["total_issued"] = count
+            alert["evidence"] = evidence
+            alert["updated_at"] = time.time()
+        flagged.append(
+            {
+                "issuer": issuer,
+                "total_issued": count,
+                "evidence": evidence,
+                "review_status": alert["review_status"],
+            }
+        )
+        alerts.append(alert)
+
+    return {
+        "flagged_issuers": flagged,
+        "alerts": alerts,
+        "threshold": threshold,
+        "environment": ANOMALY_ENV,
+    }
+
+
+@router.get("/anomalies/alerts")
+async def list_anomaly_alerts(status: Optional[str] = None):
+    """
+    List anomaly alerts with their human review status.
+
+    Args:
+        status (str, optional): Filter alerts by review status.
+
+    Returns:
+        dict: A dictionary containing:
+            - alerts (list): Alerts with review metadata
+            - audit_log (list): Append-only audit log of review actions
+
+    Raises:
+        HTTPException: If an invalid status filter is provided
+    """
+    if status is not None and status not in VALID_REVIEW_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid review status: {status}",
+        )
+    alerts = list(_ALERTS.values())
+    if status is not None:
+        alerts = [a for a in alerts if a["review_status"] == status]
+    return {"alerts": alerts, "audit_log": list(_REVIEW_AUDIT_LOG)}
+
+
+@router.post("/anomalies/alerts/{issuer}/dismiss")
+async def dismiss_anomaly_alert(issuer: str, request: ReviewActionRequest):
+    """
+    Dismiss an anomaly alert after human review.
+
+    Dismissal records the actor, timestamp, reason, and prior status in the
+    audit log. It does not penalize the issuer in any way.
+
+    Args:
+        issuer (str): The issuer address the alert belongs to.
+        request (ReviewActionRequest): Reviewer identity and optional reason.
+
+    Returns:
+        dict: The updated alert and the recorded audit entry.
+
+    Raises:
+        HTTPException: If no alert exists for the issuer.
+    """
+    alert = _ALERTS.get(issuer)
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Anomaly alert not found")
+    entry = _record_review_action(
+        alert, REVIEW_STATUS_DISMISSED, request.actor, request.reason
+    )
+    return {"alert": alert, "audit_entry": entry}
+
+
+@router.post("/anomalies/alerts/{issuer}/escalate")
+async def escalate_anomaly_alert(issuer: str, request: ReviewActionRequest):
+    """
+    Escalate an anomaly alert for further human review.
+
+    Escalation records the actor, timestamp, reason, and prior status in the
+    audit log. It does not automatically penalize the issuer.
+
+    Args:
+        issuer (str): The issuer address the alert belongs to.
+        request (ReviewActionRequest): Reviewer identity and optional reason.
+
+    Returns:
+        dict: The updated alert and the recorded audit entry.
+
+    Raises:
+        HTTPException: If no alert exists for the issuer.
+    """
+    alert = _ALERTS.get(issuer)
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Anomaly alert not found")
+    entry = _record_review_action(
+        alert, REVIEW_STATUS_ESCALATED, request.actor, request.reason
+    )
+    return {"alert": alert, "audit_entry": entry}

@@ -159,6 +159,8 @@ const AUDIT_PROTECTED_ACTIONS = new Set(
  *   - 'indexer.pause'       - operator paused the background poller
  *   - 'indexer.resume'      - operator resumed the background poller
  *   - 'indexer.reconcile'   - a reconciliation run and/or repair was performed
+ *   - 'anomaly_alert.dismiss'  - a reviewer dismissed an issuer anomaly alert
+ *   - 'anomaly_alert.escalate' - a reviewer escalated an issuer anomaly alert
  *
  * Operational actions (indexer.*) are expected to populate:
  *   - actor:  privileged operator wallet (or 'system' for automated runs)
@@ -166,6 +168,13 @@ const AUDIT_PROTECTED_ACTIONS = new Set(
  *   - target: the poller/indexer identifier or reconciled ledger range
  *   - result: 'success' | 'failure'
  *   - meta:   extra context, e.g. { fromLedger, toLedger, repaired, differences }
+ *
+ * Anomaly review actions (anomaly_alert.*) are expected to populate:
+ *   - actor:     reviewer wallet (or 'system' for automated transitions)
+ *   - action:    'anomaly_alert.dismiss' | 'anomaly_alert.escalate'
+ *   - target:    the anomaly alert identifier
+ *   - result:    'success' | 'failure'
+ *   - meta:      { reason, priorStatus, newStatus, timestamp, ... }
  */
 const ACCEPTED_ACTIONS = Object.freeze([
   'vaccination.issue',
@@ -173,7 +182,15 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'indexer.pause',
   'indexer.resume',
   'indexer.reconcile',
+  'anomaly_alert.dismiss',
+  'anomaly_alert.escalate',
 ]);
+
+// Stable action names for the issuer anomaly review workflow.
+const ANOMALY_REVIEW_ACTIONS = Object.freeze({
+  DISMISS: 'anomaly_alert.dismiss',
+  ESCALATE: 'anomaly_alert.escalate',
+});
 
 /**
  * Append a single audit entry to the append-only NDJSON log file.
@@ -288,6 +305,68 @@ function auditVerifierKey({ keyId, action, target = null, result, scopes = [], r
     result,
     meta: { ...meta, scopes, reason },
   });
+}
+
+/**
+ * Record a human review decision on an issuer anomaly alert.
+ *
+ * Emits a structured audit entry with the reviewer (actor), the alert
+ * identifier (target), the decision action, and metadata capturing the
+ * reason, prior status and decision timestamp. Sensitive values in `meta`
+ * are redacted by the underlying `audit` helper and the entry is written
+ * through the same hash-chained append path as every other audit record.
+ *
+ * @param {object} opts
+ * @param {string} opts.alertId     - Identifier of the anomaly alert (target)
+ * @param {string} opts.decision    - 'dismiss' | 'escalate'
+ * @param {string} opts.actor       - Reviewer wallet performing the decision
+ * @param {string} [opts.reason]    - Human-readable justification
+ * @param {string} [opts.priorStatus] - Alert status before the decision
+ * @param {string} [opts.newStatus]   - Alert status after the decision
+ * @param {string} [opts.requestId] - Correlation ID for the originating request
+ * @param {string} [opts.result]    - 'success' | 'failure' (default 'success')
+ * @param {object} [opts.meta]      - Any extra context
+ * @returns {object} the audit entry that was written
+ */
+function auditAnomalyReview({
+  alertId,
+  decision,
+  actor,
+  reason = null,
+  priorStatus = null,
+  newStatus = null,
+  requestId = null,
+  result = 'success',
+  meta = {},
+}) {
+  const normalized = String(decision || '').toLowerCase();
+  let action;
+  if (normalized === 'dismiss' || normalized === 'dismissed') {
+    action = ANOMALY_REVIEW_ACTIONS.DISMISS;
+  } else if (normalized === 'escalate' || normalized === 'escalated') {
+    action = ANOMALY_REVIEW_ACTIONS.ESCALATE;
+  } else {
+    throw new Error(`audit: unknown anomaly review decision: ${decision}`);
+  }
+
+  const timestamp = new Date().toISOString();
+  const entry = {
+    timestamp,
+    actor,
+    requestId,
+    action,
+    target: alertId,
+    result,
+    meta: redactSensitive({
+      ...meta,
+      reason,
+      priorStatus,
+      newStatus,
+      timestamp,
+    }),
+  };
+  writeAuditEntry(entry);
+  return entry;
 }
 
 /**
@@ -457,10 +536,13 @@ function purgeAuditLog({ now = new Date(), retentionDays = AUDIT_RETENTION_DAYS,
 module.exports = {
   audit,
   auditTx,
+  auditAnomalyReview,
   writeAuditEntryTx,
   queryAuditLog,
   purgeAuditLog,
   isProtectedEntry,
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
+  ACCEPTED_ACTIONS,
+  ANOMALY_REVIEW_ACTIONS,
 };
