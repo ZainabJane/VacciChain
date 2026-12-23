@@ -325,6 +325,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Check required translations (i18n policy, #238)
+        working-directory: frontend
+        run: npm run i18n:check
+
       - name: Lint
         working-directory: frontend
         run: npm run lint

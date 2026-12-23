@@ -19,6 +19,7 @@ Thank you for your interest in contributing. This guide covers everything you ne
 - [Pull Request Process](#pull-request-process)
 - [Branch Protection Rules](#branch-protection-rules)
 - [Docker Base Image Pinning](#docker-base-image-pinning)
+- [Internationalization (i18n)](#internationalization-i18n)
 
 ---
 
@@ -402,6 +403,44 @@ docker inspect node:20-alpine --format '{{index .RepoDigests 0}}'
 ```
 
 [Renovate](renovate.json) runs daily and opens PRs for digest updates automatically. Digest-only updates are auto-merged; version bumps require manual review.
+
+---
+
+## Internationalization (i18n)
+
+VacciChain ships in a small, deliberately maintained set of locales. The full policy — including message key conventions, review workflow, and release process — lives in [docs/i18n.md](docs/i18n.md).
+
+### Supported locales
+
+| Locale | Status | Translation owner |
+|--------|--------|-------------------|
+| `en` | Source of truth | Core maintainers |
+| `fr` | Supported | Core maintainers (community reviewers welcome) |
+
+### Fallback rules
+
+- `en` is the source locale. Every user-visible string must exist in `en` first.
+- If a key is missing in a non-source locale at runtime, the UI falls back to the `en` string rather than showing a raw key or blank space.
+- Fallback is a safety net, not a shipping strategy — see the rule below.
+
+### Translation ownership
+
+- Each supported locale has a named owner (see the table above and [docs/i18n.md](docs/i18n.md) for the current list).
+- Owners review translation PRs for their locale and are responsible for keeping it in sync with `en`.
+- Adding a new supported locale requires a maintainer-approved issue that names an owner for it.
+
+### Required translations for new content
+
+**New user-visible content cannot ship with missing required translations.** Any PR that adds or changes a user-visible string must include the corresponding entries for **all** supported locales (`en` and `fr`). PRs with missing translations will not be merged.
+
+Before opening a PR, run the locale-parity check locally to confirm every supported locale has the same set of keys:
+
+```bash
+# From the repository root
+npm run i18n:check
+```
+
+The same check runs in CI and will fail the build if any supported locale is missing keys or contains untranslated placeholders.
 
 ---
 
