@@ -9,6 +9,9 @@
 #
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.e2e.yml up --build
+#
+# Teardown (leaves no persistent volumes or credentials behind):
+#   docker compose -f docker-compose.yml -f docker-compose.e2e.yml down -v --remove-orphans
 services:
   frontend:
     ports:
@@ -20,12 +23,49 @@ services:
       # E2E runs over plain HTTP; keep the documented non-secret defaults
       # for everything else by inheriting from docker-compose.yml.
       NODE_ENV: test
+    depends_on:
+      backend:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:80"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  backend:
+    # Ephemeral, test-only credentials. Nothing here is persisted: the
+    # database volume is removed by `down -v` during teardown.
+    environment:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://e2e_user:e2e_test_password@db:5432/e2e_test_db
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "wget -qO- http://localhost:3000/health || exit 1"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  db:
+    # Test-only credentials; the volume is discarded on teardown.
+    environment:
+      POSTGRES_USER: e2e_user
+      POSTGRES_PASSWORD: e2e_test_password
+      POSTGRES_DB: e2e_test_db
+    # Use an anonymous volume so no named, persistent volume is retained.
+    volumes:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U e2e_user -d e2e_test_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   # Certbot is not needed in CI
   certbot:

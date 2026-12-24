@@ -232,14 +232,90 @@ jobs:
       - name: Smoke test deployed contract
         env:
           ADMIN_SECRET_KEY: ${{ secrets.ADMIN_SECRET_KEY }}
+          EXPECTED_CONTRACT_ID: ${{ needs.decide.outputs.target_contract }}
+          EXPECTED_WASM_SHA256: ${{ steps.wasm_hash.outputs.sha256 }}
+          RPC_URL: ${{ vars.RPC_URL }}
+          NETWORK_PASSPHRASE: ${{ vars.NETWORK_PASSPHRASE }}
         run: |
           set -euo pipefail
           make smoke-test \
             NETWORK="$NETWORK" \
             CONTRACT_ID="${{ steps.deploy.outputs.contract_id }}" \
             EXPECTED_CONTRACT_ID="$EXPECTED_CONTRACT_ID" \
+            EXPECTED_WASM_SHA256="$EXPECTED_WASM_SHA256" \
             RPC_URL="$RPC_URL" \
             NETWORK_PASSPHRASE="$NETWORK_PASSPHRASE"
+
+      - name: Verify contract network identity (pre-promotion gate)
+        env:
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+          EXPECTED_CONTRACT_ID: ${{ needs.decide.outputs.target_contract }}
+          EXPECTED_WASM_SHA256: ${{ steps.wasm_hash.outputs.sha256 }}
+          RPC_URL: ${{ vars.RPC_URL }}
+          NETWORK_PASSPHRASE: ${{ vars.NETWORK_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          # 1. Network identity: the configured RPC endpoint and passphrase must
+          #    match the explicitly selected network.
+          case "$NETWORK" in
+            testnet)
+              EXPECTED_PASSPHRASE="Test SDF Network ; September 2015"
+              ;;
+            mainnet)
+              EXPECTED_PASSPHRASE="Public Global Stellar Network ; September 2015"
+              ;;
+            *)
+              echo "::error::Unsupported network '$NETWORK'."
+              exit 1
+              ;;
+          esac
+          if [ -z "${RPC_URL:-}" ] || [ -z "${NETWORK_PASSPHRASE:-}" ]; then
+            echo "::error::RPC_URL and NETWORK_PASSPHRASE must be configured for $NETWORK."
+            exit 1
+          fi
+          if [ "$NETWORK_PASSPHRASE" != "$EXPECTED_PASSPHRASE" ]; then
+            echo "::error::Network passphrase mismatch for $NETWORK: expected '$EXPECTED_PASSPHRASE', got '$NETWORK_PASSPHRASE'."
+            exit 1
+          fi
+          echo "Network identity verified: $NETWORK ($RPC_URL)"
+
+          # 2. Contract identity: the deployed contract must match the expected
+          #    contract ID recorded in the deployment manifest (if any).
+          if [ -z "$CONTRACT_ID" ]; then
+            echo "::error::No deployed contract ID was produced."
+            exit 1
+          fi
+          if [ -n "$EXPECTED_CONTRACT_ID" ] && [ "$CONTRACT_ID" != "$EXPECTED_CONTRACT_ID" ]; then
+            echo "::error::Contract ID mismatch: expected $EXPECTED_CONTRACT_ID, got $CONTRACT_ID."
+            exit 1
+          fi
+          echo "Contract identity verified: $CONTRACT_ID"
+
+          # 3. Artifact hash: the on-chain WASM hash must match the locally built
+          #    artifact hash.
+          ONCHAIN_HASH=$(stellar contract info hash \
+            --id "$CONTRACT_ID" \
+            --network "$NETWORK" \
+            --rpc-url "$RPC_URL" \
+            --network-passphrase "$NETWORK_PASSPHRASE" 2>/dev/null || true)
+          if [ -z "$ONCHAIN_HASH" ]; then
+            echo "::error::Could not read on-chain WASM hash for contract $CONTRACT_ID on $NETWORK."
+            exit 1
+          fi
+          if [ "$ONCHAIN_HASH" != "$EXPECTED_WASM_SHA256" ]; then
+            echo "::error::Artifact hash mismatch: expected $EXPECTED_WASM_SHA256, got $ONCHAIN_HASH."
+            exit 1
+          fi
+          echo "Artifact hash verified: $ONCHAIN_HASH"
+
+          # 4. Safe read-only method invocation to confirm the contract responds.
+          stellar contract invoke \
+            --id "$CONTRACT_ID" \
+            --network "$NETWORK" \
+            --rpc-url "$RPC_URL" \
+            --network-passphrase "$NETWORK_PASSPHRASE" \
+            -- get_admin > /dev/null
+          echo "Read-only smoke invocation succeeded."
 
       - name: Store contract ID as secret
         env:

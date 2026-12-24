@@ -25,8 +25,41 @@ export default defineConfig({
   },
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000',
+  testDir: './tests',
+  
+  // Run tests in files in parallel
+  fullyParallel: true,
+  
+  // Fail the build on CI if you accidentally left test.only in the source code
+  forbidOnly: !!process.env.CI,
+  
+  // Retry on CI only. Kept low (1) so persistent failures are surfaced
+  // instead of being masked by repeated attempts; flaky tests are tracked
+  // via the JSON/JUnit reports below.
+  retries: process.env.CI ? 1 : 0,
+
+  // Opt out of parallel tests on CI
+  workers: process.env.CI ? 1 : undefined,
+
+  // Reporter to use
+  reporter: [
+    ['html', { outputFolder: 'test-results/html-report', open: 'never' }],
+    ['list'],
+    ['json', { outputFile: 'test-results/results.json' }],
+    ['junit', { outputFile: 'test-results/junit.xml' }],
+  ],
+
+  use: {
+    // Base URL to use in actions like `await page.goto('/')`
+    baseURL: 'http://localhost:3000',
+
+    // Collect trace when retrying the failed test
     trace: 'on-first-retry',
+
+    // Screenshot on failure
     screenshot: 'only-on-failure',
+
+    // Video on failure
     video: 'retain-on-failure',
     // Fixed viewport, locale, timezone and reduced motion for reproducible runs
     viewport: { width: 1280, height: 720 },
@@ -34,8 +67,13 @@ export default defineConfig({
     timezoneId: 'UTC',
     reducedMotion: 'reduce',
     colorScheme: 'light',
+
+    // Explicit, bounded waits instead of fixed sleeps
+    actionTimeout: 15 * 1000,
+    navigationTimeout: 30 * 1000,
   },
 
+  // Configure projects for major browsers
   projects: [
     {
       name: 'chromium',

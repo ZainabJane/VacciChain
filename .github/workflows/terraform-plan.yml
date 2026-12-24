@@ -190,6 +190,28 @@ jobs:
           set -euo pipefail
           terraform plan -input=false -lock-timeout=5m -out=tfplan -no-color | tee plan.txt
 
+      - name: terraform show -json
+        working-directory: ${{ matrix.dir }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > plan.json
+
+      - name: Install conftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFTEST_VERSION=0.55.0
+          curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin conftest
+          conftest --version
+
+      - name: Policy check (plan)
+        working-directory: ${{ matrix.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          conftest test --policy "$GITHUB_WORKSPACE/infra/policy" --all-namespaces plan.json
+
       - name: Upload plan artifact
         uses: actions/upload-artifact@v4
         with:
@@ -197,6 +219,7 @@ jobs:
           path: |
             ${{ matrix.dir }}/tfplan
             ${{ matrix.dir }}/plan.txt
+            ${{ matrix.dir }}/plan.json
           retention-days: 14
           if-no-files-found: error
 
@@ -237,6 +260,13 @@ jobs:
       fail-fast: false
       matrix:
         dir: ${{ fromJSON(needs.discover.outputs.envs) }}
+  policy-tests:
+    name: Policy tests (positive and negative fixtures)
+    runs-on: ubuntu-latest
+    needs:
+      - fmt
+      - validate
+      - validate-modules
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -252,6 +282,11 @@ jobs:
         run: |
           set -euo pipefail
           CONFTEST_VERSION="0.56.0"
+      - name: Install conftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFTEST_VERSION=0.55.0
           curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
             | tar -xz -C /usr/local/bin conftest
           conftest --version
@@ -337,13 +372,46 @@ jobs:
             exit "$status"
           fi
           echo "All policy checks passed for ${{ matrix.dir }}."
+      - name: Run policy unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          conftest verify --policy infra/policy
+
+      - name: Assert positive fixtures pass
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in infra/policy/fixtures/positive/*.json; do
+            echo "Checking positive fixture: ${fixture}"
+            conftest test --policy infra/policy --all-namespaces "${fixture}"
+          done
+
+      - name: Assert negative fixtures fail
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          fixtures=(infra/policy/fixtures/negative/*.json)
+          if [ "${#fixtures[@]}" -eq 0 ]; then
+            echo "No negative fixtures found; expected at least one per rule." >&2
+            exit 1
+          fi
+          for fixture in "${fixtures[@]}"; do
+            echo "Checking negative fixture (must fail): ${fixture}"
+            if conftest test --policy infra/policy --all-namespaces "${fixture}" >/dev/null 2>&1; then
+              echo "ERROR: negative fixture ${fixture} unexpectedly passed policy checks." >&2
+              exit 1
+            fi
+          done
+          echo "All negative fixtures were correctly rejected."
 
   apply:
     name: Apply (${{ matrix.dir }})
     runs-on: ubuntu-latest
     needs:
       - plan
-      - policy
+      - policy-tests
       - discover
     if: github.event_name == 'workflow_dispatch'
     strategy:

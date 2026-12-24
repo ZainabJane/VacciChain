@@ -60,16 +60,26 @@ jobs:
           ISSUER_SECRET_KEY: SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA2
           JWT_SECRET: e2e-test-jwt-secret-not-for-production
 
-      - name: Wait for frontend to be ready
+      - name: Wait for services to be healthy
         run: |
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:3000; then
-              echo "Frontend ready"; exit 0
-            fi
-            echo "Waiting... ($i/30)"; sleep 3
-          done
-          docker compose -f docker-compose.yml -f docker-compose.e2e.yml logs
-          exit 1
+          # Explicit readiness waits: poll health endpoints with a bounded timeout
+          # instead of fixed sleeps so slow starts do not cause flakes.
+          wait_for() {
+            local name="$1" url="$2" attempts="$3"
+            for i in $(seq 1 "$attempts"); do
+              if curl -sf --max-time 5 "$url" >/dev/null; then
+                echo "$name ready (attempt $i/$attempts)"
+                return 0
+              fi
+              echo "Waiting for $name... ($i/$attempts)"
+              sleep 2
+            done
+            echo "::error::$name did not become ready at $url"
+            return 1
+          }
+          wait_for "frontend" "http://localhost:3000" 45
+          wait_for "backend health" "http://localhost:8000/health" 45
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml ps
 
       - name: Run E2E tests
         run: >-
@@ -79,13 +89,68 @@ jobs:
           e2e/verification.spec.js
           e2e/accessibility.spec.js
           --project=chromium
+      - name: Run E2E tests (flake measurement)
+        id: e2e
+        run: |
+          # Run the key suite repeatedly to measure flake rate. Retries are
+          # limited so persistent failures surface instead of being masked.
+          set -o pipefail
+          npx playwright test e2e/issue-vaccination.spec.js --project=chromium \
+            --retries=1 --repeat-each=3 --reporter=json,list \
+            > e2e-results.json || true
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("e2e-results.json", "utf8"));
+            let total = 0, passed = 0, flaky = 0, failed = 0;
+            const walk = (suites) => {
+              for (const s of suites || []) {
+                for (const spec of s.specs || []) {
+                  for (const t of spec.tests || []) {
+                    total++;
+                    const results = t.results || [];
+                    const last = results[results.length - 1];
+                    if (last && last.status === "passed") {
+                      if (results.length > 1) flaky++; else passed++;
+                    } else {
+                      failed++;
+                    }
+                  }
+                }
+                walk(s.suites);
+              }
+            };
+            walk(data.suites);
+            const flakeRate = total ? (flaky / total) * 100 : 0;
+            console.log(`total=${total} passed=${passed} flaky=${flaky} failed=${failed} flakeRate=${flakeRate.toFixed(2)}%`);
+            fs.writeFileSync("flake-summary.txt",
+              `total=${total}\npassed=${passed}\nflaky=${flaky}\nfailed=${failed}\nflakeRate=${flakeRate.toFixed(2)}%\n`);
+            if (failed > 0) {
+              console.error("::error::Persistent test failures detected (not masked by retries)");
+              process.exit(1);
+            }
+            if (flakeRate > 10) {
+              console.error(`::error::Flake rate ${flakeRate.toFixed(2)}% exceeds 10% threshold`);
+              process.exit(1);
+            }
+          '
         working-directory: frontend
         env:
           CI: true
 
+      - name: Upload flake summary
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: flake-summary
+          path: frontend/flake-summary.txt
+          retention-days: 14
+
       - name: Stop stack
         if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml down -v
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml down -v --remove-orphans
+          # Ensure no test credentials or volumes persist after teardown
+          docker volume prune -f >/dev/null 2>&1 || true
 
       - name: Upload Playwright report
         if: always()

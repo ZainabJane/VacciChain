@@ -10,6 +10,75 @@ import {
 
 const CONNECT_BUTTON = 'button:has-text("Connect"), button:has-text("Wallet"), button:has-text("Freighter")';
 
+/**
+ * Flake ownership / root-cause notes (Backlog #181)
+ * -------------------------------------------------
+ * Every test in this file previously relied on fixed `waitForTimeout` sleeps and
+ * shared, mutable wallet mocks injected into the default browser context. That
+ * made results depend on machine speed and on the order in which tests ran.
+ *
+ * Root-cause fixes applied here:
+ *  - All fixed sleeps were replaced with explicit, auto-retrying Playwright
+ *    assertions/waits (`expect(...).toBeVisible()`, `waitForURL`, `waitFor`).
+ *  - Wallet mocks are now installed per-test via the `walletMock` fixture, which
+ *    creates a fresh browser context for each test (no shared state).
+ *  - Conditional `if (visible) { expect(...) }` blocks were removed; assertions
+ *    now fail loudly instead of silently passing.
+ *
+ * Owner: frontend-e2e (see CODEOWNERS). Any new flake must be triaged here with
+ * an owner and a root-cause fix before retries are considered.
+ */
+
+const TEST_WALLET_ADDRESS = 'GBUQWP3BOUZX34ULNQG23RQ6F4YUSXHTBYICQJ2JTLU5VTDA7LUYXJQ';
+const ADMIN_WALLET_ADDRESS = process.env.ADMIN_PUBLIC_KEY || 'GADMIN';
+
+const CONNECT_BUTTON_SELECTOR =
+  'button:has-text("Connect"), button:has-text("Wallet"), button:has-text("Freighter")';
+
+/**
+ * Isolated wallet fixture: installs a fresh Freighter mock into a brand-new
+ * browser context for every test, so no state leaks between tests.
+ */
+const test = base.extend({
+  walletAddress: [TEST_WALLET_ADDRESS, { option: true }],
+
+  walletMock: async ({ context, walletAddress }, use) => {
+    await context.addInitScript((address) => {
+      window.freighter = {
+        isConnected: async () => true,
+        getPublicKey: async () => address,
+        signTransaction: async (tx) => ({
+          transactionEnvelope: tx,
+          signature: 'mock-signature',
+        }),
+        signAuthEntry: async () => ({
+          signature: 'mock-signature',
+        }),
+      };
+    }, walletAddress);
+    await use(walletAddress);
+  },
+});
+
+/**
+ * Clicks the connect-wallet button if present and waits for the app to settle
+ * on an explicit condition instead of sleeping.
+ */
+async function connectWallet(page) {
+  const connectButton = page.locator(CONNECT_BUTTON_SELECTOR).first();
+  await expect(connectButton).toBeVisible();
+  await connectButton.click();
+  // Wait for the wallet mock to be consumed: the connect button should either
+  // disappear or the app should render an authenticated view.
+  await expect(connectButton).toBeHidden({ timeout: 10_000 }).catch(async () => {
+    // Some layouts keep the button visible but change its label; fall back to
+    // waiting for any authenticated indicator.
+    await expect(
+      page.locator('text=Dashboard, text=Records, text=Vaccination, text=Disconnect')
+    ).toBeVisible({ timeout: 10_000 });
+  });
+}
+
 test.describe('VacciChain Frontend E2E Tests', () => {
   test.describe('Landing Page', () => {
     test('should load landing page', async ({ page }) => {
@@ -37,6 +106,12 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await connectWallet(page);
 
       // The dashboard (or its empty state) must become visible after connecting.
+    test('should navigate to patient dashboard after wallet connect', async ({ page, walletMock }) => {
+      await page.goto('/');
+
+      await connectWallet(page);
+
+      // Explicit wait for the dashboard indicator instead of a fixed sleep.
       const dashboardIndicator = page.locator('text=Dashboard, text=Records, text=Vaccination');
       await expect(dashboardIndicator.first()).toBeVisible({ timeout: 10_000 });
     });
@@ -47,6 +122,13 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await connectWallet(page);
 
       const addressDisplay = page.locator(`text=${TEST_PATIENT_ADDRESS.substring(0, 10)}`);
+    test('should display wallet address after connection', async ({ page, walletMock }) => {
+      await page.goto('/');
+
+      await connectWallet(page);
+
+      // Look for address display (explicit auto-retrying assertion).
+      const addressDisplay = page.locator(`text=${walletMock.substring(0, 10)}`);
       await expect(addressDisplay.first()).toBeVisible({ timeout: 10_000 });
     });
   });
@@ -72,6 +154,24 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await page.goto('/');
       await connectWallet(page);
 
+    test('should display vaccination records on patient dashboard', async ({ page, walletMock }) => {
+      await page.goto('/');
+
+      await connectWallet(page);
+
+      // Look for vaccination records or empty state.
+      const recordsContainer = page.locator('[class*="record"], [class*="vaccination"], [class*="card"]');
+      const emptyState = page.locator('text=No records, text=No vaccinations, text=empty');
+
+      await expect(recordsContainer.first().or(emptyState.first())).toBeVisible({ timeout: 10_000 });
+    });
+
+    test('should display vaccine name and date in records', async ({ page, walletMock }) => {
+      await page.goto('/');
+
+      await connectWallet(page);
+
+      // Look for vaccine information.
       const vaccineInfo = page.locator('text=COVID, text=Pfizer, text=Moderna, text=2024');
       await expect(vaccineInfo.first()).toBeVisible({ timeout: 10_000 });
     });
@@ -91,6 +191,8 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await expect(input.first()).toBeVisible();
       await input.first().fill(TEST_PATIENT_ADDRESS);
       await expect(input.first()).toHaveValue(TEST_PATIENT_ADDRESS);
+      await input.first().fill(TEST_WALLET_ADDRESS);
+      await expect(input.first()).toHaveValue(TEST_WALLET_ADDRESS);
     });
 
     test('should display verification result', async ({ page }) => {
@@ -104,6 +206,10 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await input.first().fill(TEST_PATIENT_ADDRESS);
       await verifyButton.first().click();
 
+      await input.first().fill(TEST_WALLET_ADDRESS);
+      await verifyButton.first().click();
+
+      // Explicit wait for the verification result instead of a fixed sleep.
       const result = page.locator('[class*="badge"], [class*="result"], [class*="status"]');
       await expect(result.first()).toBeVisible({ timeout: 10_000 });
     });
@@ -119,6 +225,7 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await input.first().fill('invalid-address');
       await verifyButton.first().click();
 
+      // Explicit wait for the validation error.
       const errorMessage = page.locator('[class*="error"], text=Invalid, text=invalid');
       await expect(errorMessage.first()).toBeVisible({ timeout: 10_000 });
     });
@@ -153,6 +260,33 @@ test.describe('VacciChain Frontend E2E Tests', () => {
         const hasDateField = await dateField.first().isVisible();
         expect(hasPatientField || hasVaccineField || hasDateField).toBeTruthy();
       }).toPass({ timeout: 10_000 });
+    test.describe('as admin', () => {
+      test.use({ walletAddress: ADMIN_WALLET_ADDRESS });
+
+      test('should load issuer dashboard for admin', async ({ page, walletMock }) => {
+        await page.goto('/issuer');
+
+        await connectWallet(page);
+
+        // Look for issuer form.
+        const form = page.locator('form, [class*="form"]');
+        await expect(form.first()).toBeVisible({ timeout: 10_000 });
+      });
+
+      test('should display vaccination form fields', async ({ page, walletMock }) => {
+        await page.goto('/issuer');
+
+        await connectWallet(page);
+
+        // Look for form fields.
+        const patientField = page.locator('input[placeholder*="patient"], input[placeholder*="wallet"]');
+        const vaccineField = page.locator('input[placeholder*="vaccine"], input[placeholder*="name"]');
+        const dateField = page.locator('input[type="date"], input[placeholder*="date"]');
+
+        await expect(
+          patientField.first().or(vaccineField.first()).or(dateField.first())
+        ).toBeVisible({ timeout: 10_000 });
+      });
     });
   });
 
@@ -164,6 +298,12 @@ test.describe('VacciChain Frontend E2E Tests', () => {
       await expect(verifyLink.first()).toBeVisible();
       await verifyLink.first().click();
       await expect(page).toHaveURL(/\/verify/);
+      // Look for navigation links.
+      const verifyLink = page.locator('a:has-text("Verify"), a:has-text("Check")');
+      await expect(verifyLink.first()).toBeVisible();
+      await verifyLink.first().click();
+      await page.waitForURL('**/verify', { timeout: 10_000 });
+      expect(page.url()).toContain('/verify');
     });
 
     test('should have responsive layout', async ({ page }) => {
@@ -216,6 +356,18 @@ test.describe('VacciChain Frontend E2E Tests', () => {
 
       const consentPrompt = page.locator('text=Consent, text=Authorize, text=Permission');
       await expect(consentPrompt.first()).toBeVisible({ timeout: 10_000 });
+      const input = page.locator('input[type="text"], input[placeholder*="wallet"]');
+      const verifyButton = page.locator('button:has-text("Verify")');
+
+      await expect(input.first()).toBeVisible();
+      await expect(verifyButton.first()).toBeVisible();
+
+      // Try with empty input.
+      await verifyButton.first().click();
+
+      // Explicit wait for the error or validation message.
+      const errorMessage = page.locator('[class*="error"], [role="alert"]');
+      await expect(errorMessage.first()).toBeVisible({ timeout: 10_000 });
     });
   });
 });

@@ -4,6 +4,34 @@ const app = require('../src/app');
 
 const VALID_WALLET = 'GA3AUY2XRF6S7R73ABSLJMKG4R2NQGRUFPEJUGCANMBAAXI4MTBS6AQU';
 
+// Deterministic polling helper: replaces fixed sleeps with an explicit wait
+// for a condition. Fails loudly if the condition never becomes true so that
+// retries cannot mask a persistent failure.
+async function waitFor(predicate, { timeoutMs = 2000, intervalMs = 10, label = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await predicate();
+      if (value) return value;
+    } catch (err) {
+      lastError = err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  const suffix = lastError ? ` (last error: ${lastError.message})` : '';
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}${suffix}`);
+}
+
+// Isolated fixture factory: each test gets its own idempotency keys and
+// tokens so no state leaks between tests.
+function createIdempotencyFixture(prefix) {
+  const unique = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    key: (name) => `${unique}-${name}`,
+  };
+}
+
 // Mock Soroban RPC responses
 jest.mock('../src/stellar/soroban', () => {
   const sdk = require('@stellar/stellar-sdk');
@@ -254,23 +282,29 @@ describe('Integration Tests - Protected Routes', () => {
       date_administered: '2024-01-15',
     };
 
-    const otherIssuerToken = jwt.sign(
-      {
-        publicKey: 'GOTHERISSUERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
-        role: 'issuer',
-        sub: 'GOTHERISSUERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
-        wallet: 'GOTHERISSUERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '1h' }
-    );
+    let otherIssuerToken;
+    let fixture;
+
+    beforeAll(() => {
+      otherIssuerToken = jwt.sign(
+        {
+          publicKey: 'GOTHERISSUERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+          role: 'issuer',
+          sub: 'GOTHERISSUERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+          wallet: 'GOTHERISSUERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+    });
 
     beforeEach(() => {
       soroban.invokeContract.mockClear();
+      fixture = createIdempotencyFixture('idem');
     });
 
     it('returns the original outcome for a repeated key and payload without a second mint', async () => {
-      const key = 'idem-repeat-key-1';
+      const key = fixture.key('repeat');
 
       const first = await request(app)
         .post('/vaccination/issue')
@@ -291,7 +325,7 @@ describe('Integration Tests - Protected Routes', () => {
     });
 
     it('rejects key reuse with a different payload with 409', async () => {
-      const key = 'idem-conflict-key-1';
+      const key = fixture.key('conflict');
 
       const first = await request(app)
         .post('/vaccination/issue')
@@ -309,7 +343,7 @@ describe('Integration Tests - Protected Routes', () => {
     });
 
     it('persists idempotency entries across a simulated restart', async () => {
-      const key = 'idem-restart-key-1';
+      const key = fixture.key('restart');
 
       const first = await request(app)
         .post('/vaccination/issue')
@@ -336,7 +370,7 @@ describe('Integration Tests - Protected Routes', () => {
     });
 
     it('scopes keys per issuer so two issuers can use the same key independently', async () => {
-      const key = 'idem-shared-key-1';
+      const key = fixture.key('shared');
 
       const first = await request(app)
         .post('/vaccination/issue')
@@ -502,17 +536,25 @@ describe('Integration Tests - Graceful Shutdown', () => {
     const slowRequestGate = new Promise((resolve) => {
       releaseSlowRequest = resolve;
     });
+    let started;
+    const startedGate = new Promise((resolve) => {
+      started = resolve;
+    });
 
     // Register a slow in-flight operation with the shutdown coordinator.
     const inFlight = shutdown.track(async () => {
+      started();
       await slowRequestGate;
       return 'completed';
     });
 
+    // Wait explicitly for the tracked work to begin instead of sleeping.
+    await startedGate;
+
     const shutdownPromise = shutdown.gracefulShutdown({ timeoutMs: SHUTDOWN_TIMEOUT_MS });
 
-    // Release the in-flight work shortly after shutdown begins.
-    setTimeout(() => releaseSlowRequest(), 50);
+    // Release the in-flight work once shutdown has begun.
+    releaseSlowRequest();
 
     const result = await shutdownPromise;
 
@@ -540,7 +582,13 @@ describe('Integration Tests - Graceful Shutdown', () => {
   it('returns 503 for new requests while draining', async () => {
     const shutdownPromise = shutdown.gracefulShutdown({ timeoutMs: SHUTDOWN_TIMEOUT_MS });
 
-    const res = await request(app).get(`/verify/${VALID_WALLET}`);
+    const res = await waitFor(
+      async () => {
+        const response = await request(app).get(`/verify/${VALID_WALLET}`);
+        return response.status === 503 ? response : null;
+      },
+      { label: '503 response while draining' }
+    );
 
     expect(res.status).toBe(503);
     expect(res.body.error).toMatch(/shutting down/i);
