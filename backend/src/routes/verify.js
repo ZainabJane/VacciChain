@@ -9,8 +9,116 @@ const authMiddleware = require('../middleware/auth');
 const { toApiRecords } = require('../schemas/vaccinationRecord');
 const { audit } = require('../middleware/auditLog');
 const { AppError } = require('../middleware/errors');
+const consentPolicy = require('../security/consentPolicy');
 
 const router = express.Router();
+
+// Fields a verifier API key may ever receive in a verification response.
+// Anything not listed here is stripped before the response leaves the server.
+const VERIFIER_ALLOWED_RECORD_FIELDS = Object.freeze([
+  'id',
+  'wallet',
+  'vaccine_name',
+  'date_administered',
+  'status',
+  'revoked',
+]);
+
+const VERIFIER_ALLOWED_RESPONSE_FIELDS = Object.freeze([
+  'wallet',
+  'status',
+  'verified',
+  'record_count',
+  'records',
+]);
+
+/**
+ * Resolve the response field allowlist for a verifier API key.
+ * Keys may narrow (never widen) the default allowlist via `response_fields`.
+ */
+function resolveVerifierResponseFields(verifier) {
+  const configured = verifier && Array.isArray(verifier.response_fields)
+    ? verifier.response_fields
+    : null;
+  if (!configured || configured.length === 0) {
+    return VERIFIER_ALLOWED_RESPONSE_FIELDS;
+  }
+  return VERIFIER_ALLOWED_RESPONSE_FIELDS.filter((field) => configured.includes(field));
+}
+
+/**
+ * Resolve the record field allowlist for a verifier API key.
+ * Keys may narrow (never widen) the default allowlist via `record_fields`.
+ */
+function resolveVerifierRecordFields(verifier) {
+  const configured = verifier && Array.isArray(verifier.record_fields)
+    ? verifier.record_fields
+    : null;
+  if (!configured || configured.length === 0) {
+    return VERIFIER_ALLOWED_RECORD_FIELDS;
+  }
+  return VERIFIER_ALLOWED_RECORD_FIELDS.filter((field) => configured.includes(field));
+}
+
+/**
+ * Minimize a verification response for verifier API-key callers.
+ * Only allowlisted top-level fields and allowlisted record fields are kept.
+ */
+function minimizeVerifierResponse(payload, verifier) {
+  const allowedResponse = resolveVerifierResponseFields(verifier);
+  const allowedRecord = resolveVerifierRecordFields(verifier);
+
+  const minimized = {};
+  for (const field of allowedResponse) {
+    if (!Object.prototype.hasOwnProperty.call(payload, field)) continue;
+    if (field === 'records' && Array.isArray(payload.records)) {
+      minimized.records = payload.records.map((record) => {
+        const out = {};
+        for (const recordField of allowedRecord) {
+          if (record && Object.prototype.hasOwnProperty.call(record, recordField)) {
+            out[recordField] = record[recordField];
+          }
+        }
+        return out;
+      });
+    } else {
+      minimized[field] = payload[field];
+    }
+  }
+  return minimized;
+}
+
+/**
+ * Enforce the patient consent policy for a protected verification read.
+ * Returns null when access is allowed, or an AppError when it must be blocked.
+ * Public chain visibility (/verify/public/:wallet) is intentionally not gated.
+ */
+async function enforceConsentForRead(req, wallet) {
+  const decision = await consentPolicy.evaluate({
+    operation: 'verify.read',
+    wallet,
+    actor: req.verifier
+      ? { type: 'verifier', id: req.verifier.id, scopes: req.verifier.scopes }
+      : { type: 'user', wallet: req.user?.wallet, role: req.user?.role },
+  });
+
+  if (decision && decision.allowed === false) {
+    audit({
+      actor: req.verifier ? `apikey:${req.verifier.id}` : (req.user?.wallet ?? 'unknown'),
+      action: 'verify.consent_denied',
+      target: wallet,
+      result: 'failure',
+      meta: { reason: decision.reason || 'consent_required' },
+    });
+    return new AppError(
+      'consent_required',
+      decision.reason || 'Patient consent is required for this operation',
+      403
+    );
+  }
+  return null;
+}
+=======
 
 const verifyCache = new Map();
 const CACHE_TTL = 60 * 1000; // 60 seconds
@@ -347,6 +455,7 @@ router.get(
   verifyLimiter,
   async (req, res) => {
     const { wallet } = req.params;
+    const pagination = parsePagination(req.query);
     // Trusted client identity resolved by the rate limiter (respects trust proxy config).
     const ip = req.rateLimitClientId || req.ip || req.socket?.remoteAddress || 'unknown';
 
@@ -373,6 +482,7 @@ router.get(
       const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
       const records = toApiRecords(rawRecords);
       const status = deriveStatus(vaccinated, records);
+      const activeRecords = filterActiveRecords(records);
 
       verifyCache.set(wallet, {
         status,
@@ -627,6 +737,29 @@ router.post(
       return res.status(400).json({ error: 'invalid wallet address in batch', invalid, requestId });
     }
 
+    // Consent is enforced per wallet before any data is read for that wallet.
+    const consentDenied = [];
+    for (let i = 0; i < wallets.length; i += 1) {
+      const denial = await enforceConsentForRead(req, wallets[i]);
+      if (denial) {
+        consentDenied.push({ index: i, wallet: wallets[i], error: denial.message });
+      }
+    }
+    if (consentDenied.length > 0) {
+      audit({
+        actor,
+        action: 'verify.batch',
+        target: `${wallets.length} wallets`,
+        result: 'failure',
+        meta: { requestId, reason: 'consent_required', denied: consentDenied.length },
+      });
+      return res.status(403).json({
+        error: 'Patient consent is required for one or more wallets in this batch',
+        denied: consentDenied,
+        requestId,
+      });
+    }
+
     const now = Date.now();
     const results = await mapWithConcurrency(wallets, BATCH_CONCURRENCY, async (wallet) => {
       const cached = verifyCache.get(wallet);
@@ -634,13 +767,17 @@ router.post(
         return { wallet, vaccinated: cached.vaccinated, verified: cached.vaccinated, records: cached.records };
       }
       const { vaccinated, records } = await verifyVaccination(wallet, { requestId });
-      verifyCache.set(wallet, { vaccinated, records, timestamp: now });
-      return { wallet, vaccinated, verified: vaccinated, records };
+      const activeRecords = filterActiveRecords(records);
+      verifyCache.set(wallet, { vaccinated, records: activeRecords, timestamp: now });
+      return { wallet, vaccinated, verified: vaccinated, records: activeRecords };
     });
 
     const items = results.map((result, index) => {
       if (result.ok) {
-        return { index, wallet: wallets[index], ok: true, ...result.value };
+        const value = req.verifier
+          ? minimizeVerifierResponse(result.value, req.verifier)
+          : result.value;
+        return { index, wallet: wallets[index], ok: true, ...value };
       }
       const errorMessage = resolveContractErrorMessage(result.error);
       return {
@@ -693,11 +830,19 @@ router.get(
       return next(new AppError('forbidden', 'Patients may only verify their own vaccination status', 403));
     }
 
+    // Consent boundary (#208): protected reads require active patient consent.
+    // Missing or revoked consent blocks data access; the public chain visibility
+    // endpoint (/verify/public/:wallet) is intentionally not gated.
+    const consentDenial = await enforceConsentForRead(req, wallet);
+    if (consentDenial) {
+      return next(consentDenial);
+    }
+
     const now = Date.now();
     const cached = verifyCache.get(wallet);
     if (cached && (now - cached.timestamp < CACHE_TTL)) {
       const { records, meta } = paginateRecords(cached.records, pagination);
-      return res.json({
+      const payload = {
         wallet,
         status: cached.status,
         vaccinated: cached.vaccinated,
@@ -711,12 +856,16 @@ router.get(
           degraded: false,
         }),
       });
+        meta
+      };
+      return res.json(req.verifier ? minimizeVerifierResponse(payload, req.verifier) : payload);
     }
 
     try {
       const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
       const records = toApiRecords(rawRecords);
       const status = deriveStatus(vaccinated, records);
+      const activeRecords = filterActiveRecords(records);
 
       verifyCache.set(wallet, {
         status,
@@ -733,8 +882,8 @@ router.get(
         meta: req.verifier ? { verifier_label: req.verifier.label, status } : { status },
       });
 
-      const { records: page, meta } = paginateRecords(records, pagination);
-      res.json({
+      const { records: page, meta } = paginateRecords(activeRecords, pagination);
+      const payload = {
         wallet,
         status,
         vaccinated,
@@ -748,6 +897,9 @@ router.get(
           degraded: false,
         }),
       });
+        meta
+      };
+      res.json(req.verifier ? minimizeVerifierResponse(payload, req.verifier) : payload);
     } catch (err) {
       const errorMessage = resolveContractErrorMessage(err);
       audit({ actor, action: 'verify.lookup', target: wallet, result: 'failure', meta: { error: errorMessage } });
@@ -812,4 +964,7 @@ router.MAX_RECORDS_LIMIT = MAX_RECORDS_LIMIT;
 router.DEFAULT_RECORDS_LIMIT = DEFAULT_RECORDS_LIMIT;
 router.parsePagination = parsePagination;
 router.paginateRecords = paginateRecords;
+router.minimizeVerifierResponse = minimizeVerifierResponse;
+router.VERIFIER_ALLOWED_RECORD_FIELDS = VERIFIER_ALLOWED_RECORD_FIELDS;
+router.VERIFIER_ALLOWED_RESPONSE_FIELDS = VERIFIER_ALLOWED_RESPONSE_FIELDS;
 module.exports = router;

@@ -11,11 +11,11 @@ const { AppError } = require('../middleware/errors');
 const { getFreshness, getCachedVaccinationRecords, cacheVaccinationRecords } = require('../stellar/connectivity');
 const validate = require('../middleware/validate');
 const { validateQuery } = require('../middleware/validate');
-const { hasConsented } = require('../indexer/db');
 const { toApiRecords } = require('../schemas/vaccinationRecord');
 const { issueSchema, revokeSchema, vaccinationListQuerySchema } = require('./schemas/vaccination.schemas');
 const { createRateLimiter } = require('../middleware/rateLimit');
 const idempotency = require('../middleware/idempotency');
+const { requireConsent } = require('../middleware/consentPolicy');
 
 const MAX_PAGE_SIZE = Number(process.env.VACCINATION_MAX_PAGE_SIZE) || 100;
 const DEFAULT_PAGE_SIZE = Math.min(Number(process.env.VACCINATION_DEFAULT_PAGE_SIZE) || 20, MAX_PAGE_SIZE);
@@ -189,6 +189,13 @@ router.post(
   idempotency,
   validateStellarPublicKey('body', 'patient_address'),
   validate(issueSchema),
+  // Centralized consent policy: evaluated server-side before any contract
+  // invocation. Absent or revoked consent blocks issuance (403 CONSENT_REQUIRED).
+  requireConsent('vaccination.issue', {
+    patientField: 'patient_address',
+    action: 'vaccination.issue',
+    errorCode: ERROR_CODES.CONSENT_REQUIRED,
+  }),
   async (req, res) => {
   const { patient_address, vaccine_name, date_administered, dose_number, dose_series } = req.body;
 
@@ -206,23 +213,6 @@ router.post(
     return res.status(403).json({
       error: 'Patient is not allowlisted for issuance.',
       code: ERROR_CODES.PATIENT_NOT_ALLOWLISTED,
-    });
-  }
-
-  // Enforce patient consent unless jurisdiction config waives it.
-  // Consent states: absent -> rejected here; granted -> proceeds;
-  // revoked/changed -> hasConsented returns false and issuance is rejected.
-  if (process.env.REQUIRE_PATIENT_CONSENT !== 'false' && !hasConsented(patient_address)) {
-    audit({
-      actor: req.user.publicKey,
-      action: 'vaccination.issue',
-      target: patient_address,
-      result: 'failure',
-      meta: { error: 'consent_required' },
-    });
-    return res.status(403).json({
-      error: 'Patient has not provided consent. They must consent before a record can be issued.',
-      code: ERROR_CODES.CONSENT_REQUIRED,
     });
   }
 

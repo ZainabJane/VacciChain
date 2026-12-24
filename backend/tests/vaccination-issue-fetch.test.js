@@ -123,7 +123,35 @@ describe('POST /v1/vaccination/issue', () => {
       .send(VALID_BODY);
 
     expect(res.status).toBe(403);
+    expect(res.body).toHaveProperty('error');
     expect(mintVaccination).not.toHaveBeenCalled();
+    expect(simulateContract).not.toHaveBeenCalled();
+  });
+
+  it('rejects issuance when consent was granted and later revoked', async () => {
+    const { hasConsented } = require('../src/indexer/db');
+    hasConsented.mockReturnValueOnce(true).mockReturnValueOnce(false);
+
+    const granted = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Authorization', `Bearer ${issuerToken}`)
+      .send(VALID_BODY);
+
+    expect(granted.status).toBe(200);
+    expect(mintVaccination).toHaveBeenCalledTimes(1);
+
+    mintVaccination.mockClear();
+    simulateContract.mockClear();
+
+    const revoked = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Authorization', `Bearer ${issuerToken}`)
+      .send(VALID_BODY);
+
+    expect(revoked.status).toBe(403);
+    expect(revoked.body).toHaveProperty('error');
+    expect(mintVaccination).not.toHaveBeenCalled();
+    expect(simulateContract).not.toHaveBeenCalled();
   });
 
   it('rejects issuance when the patient is not allowlisted', async () => {
@@ -138,6 +166,22 @@ describe('POST /v1/vaccination/issue', () => {
     expect(res.status).toBe(403);
     expect(res.body).toHaveProperty('error');
     expect(mintVaccination).not.toHaveBeenCalled();
+    expect(simulateContract).not.toHaveBeenCalled();
+  });
+
+  it('issues only when consent is granted and the patient is allowlisted', async () => {
+    const { hasConsented } = require('../src/indexer/db');
+    hasConsented.mockReturnValueOnce(true);
+
+    const res = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Authorization', `Bearer ${issuerToken}`)
+      .send(VALID_BODY);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ success: true, tokenId: 'tok_1' });
+    expect(hasConsented).toHaveBeenCalledWith(PATIENT_WALLET);
+    expect(mintVaccination).toHaveBeenCalledTimes(1);
   });
 
   it('maps contract Unauthorized error (#3) to a stable 403 response', async () => {

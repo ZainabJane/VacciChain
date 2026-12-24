@@ -265,6 +265,176 @@ const TX_FEE = String(process.env.SOROBAN_FEE || 100);
 // Inclusion tip in stroops for priority during congestion (0 = no tip).
 const TX_TIP = process.env.SOROBAN_TIP ? String(process.env.SOROBAN_TIP) : undefined;
 
+// Maximum allowed transaction lifetime (seconds). Bounds replay windows.
+const MAX_TX_TIMEOUT_SECONDS = Number(process.env.SOROBAN_MAX_TX_TIMEOUT || 60);
+// Default transaction lifetime (seconds).
+const DEFAULT_TX_TIMEOUT_SECONDS = 30;
+// Maximum clock skew tolerated when validating expiration (seconds).
+const MAX_CLOCK_SKEW_SECONDS = Number(process.env.SOROBAN_MAX_CLOCK_SKEW || 5);
+
+// In-memory replay cache of consumed nonces/idempotency keys.
+// Entries expire once the associated transaction can no longer be valid.
+const consumedNonces = new Map();
+
+function getRequestId() {
+  return getCorrelationId();
+}
+
+/**
+ * Validate that the deployment configuration is coherent: a network passphrase
+ * and contract ID must be present. Prevents signing for an unknown network.
+ */
+function validateDeploymentConfig() {
+  if (!NETWORK_PASSPHRASE || typeof NETWORK_PASSPHRASE !== 'string') {
+    throw new SorobanPermanentError(
+      'STELLAR_NETWORK_PASSPHRASE is not configured; refusing to sign transactions'
+    );
+  }
+  if (!CONTRACT_ID || typeof CONTRACT_ID !== 'string') {
+    throw new SorobanPermanentError(
+      'VACCINATIONS_CONTRACT_ID is not configured; refusing to invoke contracts'
+    );
+  }
+}
+
+/**
+ * Compute the network-bound transaction hash for a transaction. The hash is
+ * derived from the network passphrase, so a signature valid on one network is
+ * never valid on another.
+ */
+function computeNetworkBoundHash(tx) {
+  return tx.hash().toString('hex');
+}
+
+/**
+ * Validate a built (and possibly signed) transaction at the trust boundary.
+ *
+ * Checks:
+ *  - network passphrase matches the configured network
+ *  - source account matches the expected signer
+ *  - sequence number matches the account's current sequence
+ *  - transaction is not expired and its lifetime is bounded
+ *  - nonce/idempotency key (if present) has not been consumed
+ *
+ * @param {StellarSdk.Transaction} tx
+ * @param {Object} expected
+ * @param {string} expected.sourceAccount - Expected source public key
+ * @param {string} [expected.sequence] - Expected sequence number (string)
+ * @param {string} [expected.nonce] - Optional nonce/idempotency key
+ * @param {number} [expected.now] - Current unix time in seconds (for tests)
+ */
+function validateTransactionBoundary(tx, expected = {}) {
+  if (!tx || typeof tx !== 'object') {
+    throw new SorobanPermanentError('Transaction payload is missing or malformed');
+  }
+
+  // 1. Network passphrase check. The transaction's networkPassphrase is set
+  //    by the builder; verify it matches the configured network exactly.
+  if (tx.networkPassphrase !== NETWORK_PASSPHRASE) {
+    throw new SorobanPermanentError(
+      'Transaction network passphrase does not match the configured network'
+    );
+  }
+
+  // 2. Source account check.
+  const source = tx.source;
+  if (!source) {
+    throw new SorobanPermanentError('Transaction source account is missing');
+  }
+  if (expected.sourceAccount && source !== expected.sourceAccount) {
+    throw new SorobanPermanentError(
+      'Transaction source account does not match the expected signer'
+    );
+  }
+
+  // 3. Sequence number check.
+  if (expected.sequence != null) {
+    const txSeq = String(tx.sequence);
+    if (txSeq !== String(expected.sequence)) {
+      throw new SorobanPermanentError(
+        'Transaction sequence number does not match the account sequence'
+      );
+    }
+  }
+
+  // 4. Expiration / time bounds check.
+  const now = expected.now != null ? expected.now : Math.floor(Date.now() / 1000);
+  const timeBounds = tx.timeBounds;
+  if (!timeBounds) {
+    throw new SorobanPermanentError('Transaction is missing time bounds');
+  }
+  const minTime = Number(timeBounds.minTime || 0);
+  const maxTime = Number(timeBounds.maxTime || 0);
+  if (maxTime <= 0) {
+    throw new SorobanPermanentError('Transaction has no expiration (maxTime)');
+  }
+  if (maxTime - minTime > MAX_TX_TIMEOUT_SECONDS) {
+    throw new SorobanPermanentError(
+      `Transaction lifetime exceeds maximum allowed (${MAX_TX_TIMEOUT_SECONDS}s)`
+    );
+  }
+  if (now > maxTime + MAX_CLOCK_SKEW_SECONDS) {
+    throw new SorobanPermanentError('Transaction has expired');
+  }
+  if (minTime > 0 && now + MAX_CLOCK_SKEW_SECONDS < minTime) {
+    throw new SorobanPermanentError('Transaction is not yet valid');
+  }
+
+  // 5. Nonce / idempotency key replay check.
+  if (expected.nonce != null) {
+    const nonceKey = String(expected.nonce);
+    if (consumedNonces.has(nonceKey)) {
+      throw new SorobanPermanentError('Transaction nonce has already been used (replay detected)');
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Record a nonce/idempotency key as consumed so it cannot be replayed.
+ * @param {string} nonce
+ * @param {number} [expiresAt] - Unix seconds after which the entry may be pruned
+ */
+function consumeNonce(nonce, expiresAt) {
+  if (nonce == null) return;
+  const key = String(nonce);
+  const expiry = expiresAt != null ? Number(expiresAt) : Math.floor(Date.now() / 1000) + MAX_TX_TIMEOUT_SECONDS;
+  consumedNonces.set(key, expiry);
+  pruneConsumedNonces();
+}
+
+/**
+ * Remove expired nonce entries from the replay cache.
+ */
+function pruneConsumedNonces() {
+  const now = Math.floor(Date.now() / 1000);
+  for (const [key, expiry] of consumedNonces.entries()) {
+    if (expiry < now) consumedNonces.delete(key);
+  }
+}
+
+/**
+ * Build a transaction with bounded time bounds and an optional memo nonce.
+ * @param {StellarSdk.Account} account
+ * @param {Function} addOperations - callback receiving the TransactionBuilder
+ * @param {Object} [options]
+ * @param {string} [options.nonce] - Optional nonce/idempotency key (memo text)
+ */
+function buildBoundedTransaction(account, addOperations, options = {}) {
+  const builder = new StellarSdk.TransactionBuilder(account, {
+    fee: TX_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  });
+  addOperations(builder);
+  builder.setTimeout(DEFAULT_TX_TIMEOUT_SECONDS);
+  if (options.nonce) {
+    // Encode the nonce as a memo so it is covered by the transaction signature.
+    builder.addMemo(StellarSdk.Memo.text(String(options.nonce).slice(0, 28)));
+  }
+  return builder.build();
+}
+
 /**
  * Build a Soroban RPC server whose underlying HTTP client forwards the
  * correlation ID as an X-Request-ID header on every downstream call.
@@ -313,6 +483,7 @@ async function callRead(fn, context) {
  * @param {string} [options.requestId] - Correlation ID for this workflow
  * @param {string} [options.role] - Signing role ('issuer' | 'admin') for KMS key selection
  * @param {string} [options.actor] - Actor recorded in the signing authorization audit event
+ * @param {string} [options.nonce] - Optional idempotency key / nonce
  */
 async function invokeContract(secretKey, method, args, options = {}) {
   // Guard against invoking against the wrong network or contract.
@@ -322,6 +493,9 @@ async function invokeContract(secretKey, method, args, options = {}) {
   const signer = resolveSigner(role, secretKey);
   const rpc = getRpcServer(requestId);
   const account = await callRead(() => rpc.getAccount(signer.publicKey), 'getAccount');
+  const rpc = getRpcServer(options.requestId);
+  const keypair = StellarSdk.Keypair.fromSecret(secretKey);
+  const account = await callRead(() => rpc.getAccount(keypair.publicKey()), 'getAccount');
 
   const contract = new StellarSdk.Contract(CONTRACT_ID);
 
@@ -333,8 +507,15 @@ async function invokeContract(secretKey, method, args, options = {}) {
 
   const tx = new StellarSdk.TransactionBuilder(account, txBuilderOpts)
     .addOperation(contract.call(method, ...args))
-    .setTimeout(30)
+    .setTimeout(DEFAULT_TX_TIMEOUT_SECONDS)
     .build();
+
+  // Trust-boundary validation before signing/submitting.
+  validateTransactionBoundary(tx, {
+    sourceAccount: keypair.publicKey(),
+    sequence: account.sequenceNumber(),
+    nonce: options.nonce,
+  });
 
   const prepared = await callRead(() => rpc.prepareTransaction(tx), 'prepareTransaction');
 
@@ -351,6 +532,19 @@ async function invokeContract(secretKey, method, args, options = {}) {
     transactionHash: txHash.toString('hex'),
     requestId,
   });
+  // Re-validate the prepared transaction: prepareTransaction may alter the
+  // payload (e.g. fee/soroban data), so re-check network and bounds.
+  validateTransactionBoundary(prepared, {
+    sourceAccount: keypair.publicKey(),
+    nonce: options.nonce,
+  });
+
+  prepared.sign(keypair);
+
+  // Consume the nonce only after the transaction is signed and about to be sent.
+  if (options.nonce != null) {
+    consumeNonce(options.nonce, prepared.timeBounds ? Number(prepared.timeBounds.maxTime) : undefined);
+  }
 
   // Submission is NOT idempotent: single attempt only, bounded by timeout.
   const response = await callOnce(() => rpc.sendTransaction(prepared), 'sendTransaction');
@@ -418,6 +612,7 @@ function toOptionalU32(value) {
  * @param {number|null} [options.doseNumber]
  * @param {number|null} [options.doseSeries]
  * @param {string} [options.requestId] - Correlation ID for this workflow
+ * @param {string} [options.nonce] - Optional idempotency key / nonce
  */
 async function mintVaccination(patient, vaccineName, dateAdministered, issuerSecret, options = {}) {
   const requestId = options.requestId || getRequestId();
@@ -443,6 +638,9 @@ async function mintVaccination(patient, vaccineName, dateAdministered, issuerSec
       requestId,
       role: 'issuer',
       actor: options.actor || 'issuer',
+    const result = await invokeContract(issuerSecret, 'mint_vaccination', args, {
+      requestId,
+      nonce: options.nonce,
     });
     const tokenId = StellarSdk.scValToNative(result.returnValue);
     return {
@@ -558,8 +756,11 @@ async function simulateContract(method, args) {
     networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(contract.call(method, ...args))
-    .setTimeout(30)
+    .setTimeout(DEFAULT_TX_TIMEOUT_SECONDS)
     .build();
+
+  // Validate the simulated transaction is bound to the configured network.
+  validateTransactionBoundary(tx, { sourceAccount: dummyKeypair.publicKey() });
 
   const sim = await callRead(() => rpc.simulateTransaction(tx), 'simulateTransaction');
   if (StellarSdk.SorobanRpc.Api.isSimulationError(sim)) {
@@ -660,6 +861,7 @@ async function proposeAdmin(newAdminWallet, options = {}) {
       actor: options.actor || 'admin',
       requestId: options.requestId,
     });
+    return await invokeContract(adminSecret, 'propose_admin', args, { nonce: options.nonce });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to propose admin rotation');
@@ -747,6 +949,12 @@ module.exports = {
   mapContractError,
   sendRpcTimeout,
   classifyError,
+  validateDeploymentConfig,
+  validateTransactionBoundary,
+  computeNetworkBoundHash,
+  consumeNonce,
+  pruneConsumedNonces,
+  buildBoundedTransaction,
   VerificationStatus,
   DataSource,
   getConnectivityState,
@@ -787,6 +995,7 @@ async function addIssuer(issuerWallet, options = {}) {
     role: 'admin',
     actor: options.actor || 'admin',
   });
+  return invokeContract(adminSecret, 'add_issuer', args, { requestId, nonce: options.nonce });
 }
 
 /**
@@ -809,4 +1018,6 @@ async function revokeIssuer(issuerWallet, options = {}) {
     role: 'admin',
     actor: options.actor || 'admin',
   });
+}
+  return invokeContract(adminSecret, 'revoke_issuer', args, { requestId, nonce: options.nonce });
 }

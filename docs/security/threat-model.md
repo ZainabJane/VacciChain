@@ -457,10 +457,72 @@ Covered in detail in §4.1 and the soulbound enforcement matrix in §4.5. Summar
 - A compromised backend task can still request signatures for operations its IAM role permits while the role is active. Mitigation: scope the role to the minimum key and operations, alert on anomalous signing volume, and require human approval (hardware wallet) for admin-only operations.
 - The KMS signing log and backend audit log are separate stores; correlation depends on timestamps and operation identifiers. Mitigation: include a request id in both records and ship both to the append-only log sink (OR-5).
 - Environments not yet migrated still hold exportable secrets. Mitigation: tracked under OR-4; migration must complete before mainnet sign-off.
+### 4.8 Patient Consent as a Security Boundary (issue #208)
+
+Consent is a **server-side authorization boundary**, not a frontend toggle. The frontend may render consent state for UX, but every backend read and issuance path re-evaluates consent from the authoritative consent store before returning or writing data. A client that omits, replays, or forges a consent flag gains nothing: the backend ignores client-supplied consent claims and derives them from stored, patient-signed consent grants.
+
+**Consent model.** A consent grant is scoped to `(patient wallet, issuer wallet, operation, expiry)`. Grants are created only by an authenticated patient (patient JWT bound to the wallet, or patient-signed transaction) and are revocable at any time by the patient. Absence of a grant is treated as denial (default-deny).
+
+**Access matrix per operation:**
+
+| Operation | Issuer access | Verifier access | Patient access | Public (no credential) |
+|---|---|---|---|---|
+| `POST /vaccination/issue` (mint) | Allowed only with an active consent grant for `(patient, issuer, issue)`; otherwise `403 consent_required` | Denied | Denied (issuers mint) | Denied |
+| `POST /vaccination/revoke` | Allowed for records the issuer originally minted; consent revocation does not block revocation of a previously issued record | Denied | Denied | Denied |
+| `GET /vaccination/patient/:wallet` (full history) | Allowed only with an active consent grant for `(patient, issuer, read)` | Denied — verifiers never receive full history | Allowed for own wallet | Denied |
+| `POST /verify/:wallet` (single verification) | Allowed with consent grant or for records the issuer minted | Allowed with a valid API key carrying the `verify:read` scope; response limited to §4.9 fields | Allowed for own wallet | Denied |
+| `POST /batch/verify` | Denied | Allowed with `verify:batch` scope, subject to quota (§4.9) | Denied | Denied |
+| `GET /verify/:wallet` (public chain read) | n/a | n/a | n/a | Allowed — reads contract state directly; see below |
+| Consent grant/revoke endpoints | Denied | Denied | Allowed for own wallet only | Denied |
+
+**Enforcement points.** Consent checks live in backend middleware applied to the route chain (after `authMiddleware` / `verifierApiKey`, before any DB or contract read), and in the issuance service before a mint transaction is built. The Python analytics service inherits the same rule because it only calls backend endpoints; it must not be given a credential that bypasses consent checks.
+
+**Revocation semantics.** Revoking consent immediately blocks all subsequent issuer reads and new issuances for that `(patient, issuer)` pair. It does **not** delete or alter already-minted on-chain records, and it does **not** change public chain visibility: `verify_vaccination` on the Soroban contract remains a permissionless read of on-chain state (C-I1), and the public `GET /verify/:wallet` path continues to report on-chain status. Consent governs *off-chain* access to aggregated/patient-scoped data and *new* issuance — it is not a mechanism for hiding on-chain facts, and documentation must not claim otherwise.
+
+**Test expectations (issue #208):**
+- Missing consent → issuer read and issuance return `403 consent_required` with no data in the body and no mint transaction submitted.
+- Revoked consent → same as missing, effective on the very next request (no caching window beyond a documented, bounded TTL).
+- Client-supplied consent flags in headers/body are ignored; a forged flag does not grant access.
+- Consent revocation does not change the result of public on-chain verification (`verify_vaccination`) or the public `GET /verify/:wallet` response for already-minted records.
+- Cross-patient attempts (patient A's JWT reading patient B's history) fail regardless of consent state.
+
+### 4.9 Third-Party Verifier Access Controls (issue #209)
+
+Verifier credentials are limited to the minimum data needed to answer "is this wallet's vaccination record valid?" Scopes, quotas, response fields, and credential lifecycle are enforced server-side in the `verifierApiKey` middleware and the verification handlers.
+
+**Scopes.** Each API key carries an explicit scope set; a request requiring a scope the key lacks is rejected with `403 insufficient_scope`.
+
+| Scope | Grants | Default for new keys |
+|---|---|---|
+| `verify:read` | Single-wallet verification (`POST /verify/:wallet`) | Yes |
+| `verify:batch` | Batch verification (`POST /batch/verify`), capped per §4.7 | No — must be requested and approved |
+| `issuer:read` | Issuer-scoped record reads, still gated by patient consent (§4.8) | No |
+
+No scope grants access to patient PII, free-text notes, audit logs, admin routes, or consent management.
+
+**Quotas.** Per-key quotas are enforced server-side and return `429` with `Retry-After` and `RateLimit-*` headers when exceeded: a documented requests-per-minute limit, a documented daily request cap, and a documented maximum batch size (100 wallets, §4.7). Quota counters are keyed on the API key identity, not on client-supplied headers. Over-quota requests must not reach the contract or indexer.
+
+**Allowed response fields.** Verification responses are built from an explicit allowlist, never by serializing a record object: `record_id`, `wallet` (the queried wallet only), `vaccine_name`, `date_administered` (day granularity), `issuer`, `revoked`, `revoked_at`, and `valid`. Fields outside this list — including any PII, clinical notes, other patients' records, or internal identifiers — must never appear, even if present in storage. Response-shape tests assert the exact key set.
+
+**Credential lifecycle.**
+- *Provisioning:* keys are generated server-side with sufficient entropy, stored only as a hash plus a lookup prefix, and returned once at creation. Each key records owner, scopes, creation time, and expiry.
+- *Rotation:* a new key can be issued alongside the old one; both remain valid until the old key is revoked, allowing zero-downtime rotation.
+- *Revocation:* revocation takes effect immediately on the next request; revoked keys return `401`/`403` and are retained in the DB as revoked (never reused or re-activated).
+- *Expiration:* every key has a maximum lifetime (documented, default 90 days); expired keys are rejected identically to revoked keys and must be re-provisioned.
+- *Audit:* provisioning, scope changes, rotation, revocation, and expiry are written to the audit log with key prefix (never the full key).
+
+**Abuse-test expectations (issue #209):**
+- Revoked key → protected operations fail with no data returned and no contract/indexer call.
+- Expired key → same as revoked.
+- Key lacking `verify:batch` → batch endpoint returns `403 insufficient_scope`.
+- Over-quota key → `429` with `Retry-After`; no upstream call is made.
+- Response-shape test → verification responses contain exactly the allowlisted fields and no PII.
+- Log/audit test → full API key values never appear in logs or audit records.
 
 ---
 
 ## 5. Open Risks (Prioritized)
+=======
 
 | ID | Risk | Severity | Owner | Action Required Before Mainnet |
 |---|---|---|---|---|
@@ -506,6 +568,8 @@ Every finding rated **Critical** or **High** in §4 and §5 must have a named ow
 | F-S2 — XSS could exfiltrate JWT if stored in `localStorage` | Browser wallet (TB-1) | High | Frontend lead | 2026-05-08 | #188 |
 
 Due dates are targets for remediation to be merged and verified; any finding not closed by its due date must be escalated at the next security review and recorded in §7.
+| OR-16 | Consent enforcement depends on every read/issuance route being wired to the consent middleware; a new route added without it silently bypasses the boundary | **High** | Backend | Route-level consent tests in CI; code review checklist item for any new patient-scoped route |
+| OR-17 | Verifier API keys are long-lived bearer credentials; a leaked key grants bulk verification until revoked or expired | **Medium** | Backend | Enforce max key lifetime, per-key quotas, and immediate revocation; monitor anomalous verification volume per key |
 
 ---
 
@@ -532,6 +596,8 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] Database integrity checks enabled at startup and readiness; operator alerting wired for corruption
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
 - [ ] OR-16: Bounded mutation-testing job (§4.8) green in CI; every surviving meaningful mutation in scope is either covered by a test or justified in `## Mutation Testing Survivors`
+- [ ] OR-16: Consent middleware applied to all patient-scoped read and issuance routes; missing/revoked consent tests green in CI (§4.8)
+- [ ] OR-17: Verifier key scopes, quotas, response allowlist, and lifecycle (provisioning, rotation, revocation, expiry) implemented and abuse-tested (§4.9)
 - [ ] All secret keys rotated from testnet values
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
 - [ ] OR-16: Production access roles are time-bounded, least-privilege, protected by strong authentication, and periodically reviewed with recorded evidence
@@ -635,3 +701,4 @@ Scheduled reviews with no changes still get a row noting "No changes — reviewe
 | 2026-04-28 | 1.3 | — | Added mutation-testing scope and survivor review process (§4.8), justified-survivors section, and risk OR-16 (issue #172) |
 | 2026-04-28 | 1.3 | — | System-wide threat-model review (issue #185): added boundary inventory (§3.1), extended boundary analysis for browser wallets, APIs, RPC providers, contract, analytics, database, CI, and AWS (§4.8), new open risks OR-16–OR-19, and high-risk findings register with owners, due dates, and remediation issues (§5.1) |
 | 2026-04-28 | 1.3 | — | Added managed signing decision, signing authorization auditability, and residual risks (§4.8); updated asset table and OR-4 (issue #198) |
+| 2026-04-28 | 1.3 | — | Added patient consent security boundary (§4.8, #208) and third-party verifier access controls (§4.9, #209); added OR-16, OR-17 |

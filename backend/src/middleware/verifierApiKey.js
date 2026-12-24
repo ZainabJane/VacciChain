@@ -5,17 +5,83 @@ const auditLog = require('../auditLog');
 /**
  * Middleware: validate X-API-Key header against the api_keys table.
  *
- * Lifecycle behavior:
+ * Least-privilege lifecycle behavior:
  *  - Provisioning: keys are stored as SHA-256 hashes; the raw key is never persisted.
  *  - Rotation: rotating a key creates a new hashed record; the old record is revoked.
  *  - Scopes: each key carries a list of scopes; the route may declare req.requiredScope.
+ *    A key without the required scope is rejected with 403.
+ *  - Response fields: each key may declare an allow-list of response fields
+ *    (record.allowedFields). Only those fields are exposed to the verifier; when
+ *    absent, the verifier receives no extra fields beyond the route's own output.
+ *  - Quotas: each key may declare a request quota (record.quota = { limit, windowMs }).
+ *    Defaults come from VERIFIER_DEFAULT_QUOTA_LIMIT / VERIFIER_DEFAULT_QUOTA_WINDOW_MS.
+ *    Requests over quota are rejected with 429 and never reach protected handlers.
  *  - Revocation: revoked or expired keys are rejected.
  *
- * On success, attaches req.verifier = { id, label, scopes } and calls next().
- * On failure, returns 401 (missing/invalid/revoked/expired) or 403 (insufficient scope).
+ * On success, attaches req.verifier = { id, label, scopes, allowedFields, quota }
+ * and calls next().
+ * On failure, returns 401 (missing/invalid/revoked/expired), 403 (insufficient scope)
+ * or 429 (quota exceeded).
  * Every accepted and rejected attempt emits an audit entry with action
  * 'verifier.api_key.auth'.
  */
+
+const DEFAULT_QUOTA_LIMIT = Number(process.env.VERIFIER_DEFAULT_QUOTA_LIMIT) > 0
+  ? Number(process.env.VERIFIER_DEFAULT_QUOTA_LIMIT)
+  : 1000;
+const DEFAULT_QUOTA_WINDOW_MS = Number(process.env.VERIFIER_DEFAULT_QUOTA_WINDOW_MS) > 0
+  ? Number(process.env.VERIFIER_DEFAULT_QUOTA_WINDOW_MS)
+  : 60 * 1000;
+
+// In-memory sliding-window counters keyed by API key id.
+// Each entry is { windowStart, count }.
+const quotaState = new Map();
+
+function resolveQuota(record) {
+  const configured = record && record.quota && typeof record.quota === 'object'
+    ? record.quota
+    : {};
+  const limit = Number(configured.limit) > 0 ? Number(configured.limit) : DEFAULT_QUOTA_LIMIT;
+  const windowMs = Number(configured.windowMs) > 0
+    ? Number(configured.windowMs)
+    : DEFAULT_QUOTA_WINDOW_MS;
+  return { limit, windowMs };
+}
+
+/**
+ * Consume one unit of quota for the given key id.
+ * Returns { allowed, remaining, resetAt, limit, windowMs }.
+ */
+function consumeQuota(keyId, quota, now = Date.now()) {
+  const { limit, windowMs } = quota;
+  let entry = quotaState.get(keyId);
+
+  if (!entry || now - entry.windowStart >= windowMs) {
+    entry = { windowStart: now, count: 0 };
+    quotaState.set(keyId, entry);
+  }
+
+  const resetAt = entry.windowStart + windowMs;
+
+  if (entry.count >= limit) {
+    return { allowed: false, remaining: 0, resetAt, limit, windowMs };
+  }
+
+  entry.count += 1;
+  return {
+    allowed: true,
+    remaining: Math.max(0, limit - entry.count),
+    resetAt,
+    limit,
+    windowMs,
+  };
+}
+
+/** Test helper: clear in-memory quota counters. */
+function resetQuotaState() {
+  quotaState.clear();
+}
+
 function verifierApiKey(req, res, next) {
   const raw = req.headers['x-api-key'];
 
@@ -69,15 +135,50 @@ function verifierApiKey(req, res, next) {
     return res.status(403).json({ error: 'Insufficient scope for this API key' });
   }
 
-  req.verifier = { id: record.id, label: record.label, scopes };
+  const quota = resolveQuota(record);
+  const quotaResult = consumeQuota(record.id, quota);
+
+  if (!quotaResult.allowed) {
+    emitAudit('rejected', {
+      reason: 'quota_exceeded',
+      keyId: record.id,
+      requiredScope: requiredScope || null,
+      limit: quotaResult.limit,
+      windowMs: quotaResult.windowMs,
+    });
+    res.set('Retry-After', String(Math.max(1, Math.ceil((quotaResult.resetAt - Date.now()) / 1000))));
+    return res.status(429).json({ error: 'API key quota exceeded' });
+  }
+
+  const allowedFields = Array.isArray(record.allowedFields)
+    ? record.allowedFields.slice()
+    : [];
+
+  req.verifier = {
+    id: record.id,
+    label: record.label,
+    scopes,
+    allowedFields,
+    quota: {
+      limit: quotaResult.limit,
+      windowMs: quotaResult.windowMs,
+      remaining: quotaResult.remaining,
+      resetAt: quotaResult.resetAt,
+    },
+  };
 
   emitAudit('accepted', {
     keyId: record.id,
     label: record.label,
     requiredScope: requiredScope || null,
+    quotaRemaining: quotaResult.remaining,
   });
 
   next();
 }
+
+verifierApiKey.resetQuotaState = resetQuotaState;
+verifierApiKey.consumeQuota = consumeQuota;
+verifierApiKey.resolveQuota = resolveQuota;
 
 module.exports = verifierApiKey;
