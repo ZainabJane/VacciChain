@@ -556,10 +556,56 @@ The Python analytics service runs a periodic job that flags issuers whose mint v
 - Default: `50`
 - Format: positive integer
 - Description: Number of mints above which an issuer is considered anomalous. The check compares each issuer's total lifetime mint count against this value. Lower values increase sensitivity (more alerts); higher values reduce noise. Start with the default and adjust based on your expected issuer volume.
+- Environment scope: this is the **default** threshold. It can be overridden per environment (see `ANOMALY_THRESHOLD_<ENVIRONMENT>` below) so testnet, staging, and production can each run with their own sensitivity without editing code or redeploying.
 - Tuning guidance:
   - Testnet / development: set low (e.g. `5`) to exercise the alert path without real data.
   - Production: baseline from 2–4 weeks of normal issuer activity, then set to ~2× the 99th-percentile daily volume per issuer.
 - Example: `ANOMALY_THRESHOLD=50`
+
+### `ANOMALY_ENVIRONMENT`
+- Required: no
+- Default: `development`
+- Allowed values: `development` | `staging` | `production` (any lowercase identifier is accepted)
+- Description: Name of the current environment. Used to select the environment-specific threshold override (`ANOMALY_THRESHOLD_<ENVIRONMENT>`) and recorded on every anomaly alert and review audit entry so reviewers can tell which environment an alert came from.
+- Example: `ANOMALY_ENVIRONMENT=production`
+
+### `ANOMALY_THRESHOLD_<ENVIRONMENT>`
+- Required: no
+- Default: unset (falls back to `ANOMALY_THRESHOLD`)
+- Format: positive integer
+- Description: Per-environment override of `ANOMALY_THRESHOLD`. The variable name is the uppercase form of `ANOMALY_ENVIRONMENT` with non-alphanumeric characters replaced by `_`, e.g. `ANOMALY_THRESHOLD_PRODUCTION`, `ANOMALY_THRESHOLD_STAGING`, `ANOMALY_THRESHOLD_DEVELOPMENT`. When set, it takes precedence over `ANOMALY_THRESHOLD` for that environment only.
+- Tuning guidance:
+  - Keep production thresholds conservative — a legitimate high-volume issuer should never be penalised automatically; alerts are routed to human review, not to automatic action.
+  - Use a low override in development/staging to exercise the review workflow end to end.
+- Example: `ANOMALY_THRESHOLD_PRODUCTION=250`
+
+### `ANOMALY_REVIEW_ENABLED`
+- Required: no
+- Default: `true`
+- Format: boolean (`true` | `false`)
+- Description: Enables the human review workflow for anomaly alerts. When enabled, each alert is created with a review status of `pending` and can be dismissed or escalated by a reviewer; both actions are written to the audit log. When disabled, alerts are dispatched as before with no review tracking.
+- Example: `ANOMALY_REVIEW_ENABLED=true`
+
+### `ANOMALY_EVIDENCE_MAX_RECORDS`
+- Required: no
+- Default: `10`
+- Format: positive integer (bounded, maximum `100`)
+- Description: Maximum number of supporting records included in an alert's evidence summary. Evidence is bounded so payloads stay small and never expose more than the minimum needed to triage. Values above `100` are clamped to `100`.
+- Example: `ANOMALY_EVIDENCE_MAX_RECORDS=10`
+
+### `ANOMALY_EVIDENCE_INCLUDE_WALLETS`
+- Required: no
+- Default: `false`
+- Format: boolean (`true` | `false`)
+- Description: Controls whether the evidence summary includes wallet addresses. When `false` (the default), evidence contains only aggregate counts, time buckets, and truncated issuer identifiers — no per-recipient data. Enable only where reviewers are authorised to see recipient identifiers.
+- Example: `ANOMALY_EVIDENCE_INCLUDE_WALLETS=false`
+
+### `ANOMALY_REVIEW_SLA_HOURS`
+- Required: no
+- Default: `24`
+- Format: positive integer (hours)
+- Description: Target time for a reviewer to dismiss or escalate a `pending` alert. Alerts that remain pending beyond this window are flagged as overdue in the review queue and in the next scheduled alert digest. Does not change the alert itself or apply any automatic penalty.
+- Example: `ANOMALY_REVIEW_SLA_HOURS=24`
 
 ### `ANOMALY_SCHEDULE_MINUTES`
 - Required: no
@@ -612,9 +658,23 @@ When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_U
 
 ```json
 {
-  "text": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00"
+  "text": "[VacciChain] Anomaly detected — issuer: GABC..., type: high_mint_volume, record_count: 73, timestamp: 2025-01-15T10:30:00+00:00",
+  "review": {
+    "status": "pending",
+    "environment": "production",
+    "threshold": 50,
+    "evidence": {
+      "record_count": 73,
+      "window_start": "2025-01-15T09:30:00+00:00",
+      "window_end": "2025-01-15T10:30:00+00:00",
+      "sample_records": 10,
+      "truncated": true
+    }
+  }
 }
 ```
+
+Every alert carries a bounded, privacy-safe `evidence` summary (aggregate counts and time bounds only; wallet addresses are omitted unless `ANOMALY_EVIDENCE_INCLUDE_WALLETS=true`) and a `review.status` of `pending`, `dismissed`, or `escalated`. Alerts never trigger an automatic penalty against the issuer — a human reviewer decides.
 
 **PagerDuty** (`ALERT_WEBHOOK_TYPE=pagerduty`)
 
@@ -661,6 +721,19 @@ When an anomaly is detected the service POSTs a JSON payload to `ALERT_WEBHOOK_U
 
 6. **Trigger manually**: call `GET /analytics/anomalies` on the analytics service — the scheduler calls the same function, so the response confirms what would be flagged.
 
+7. **Exercise the review workflow** — set `ANOMALY_ENVIRONMENT=development` and `ANOMALY_THRESHOLD_DEVELOPMENT=1`, then dismiss or escalate the resulting alert. Confirm both the alert's `review.status` change and the corresponding audit log entry.
+
+---
+
+## Anomaly review workflow
+
+Anomaly alerts are advisory. A flagged issuer is **never** penalised automatically; the alert enters a human review queue with status `pending` and a reviewer either dismisses it (legitimate high-volume issuer) or escalates it (suspected abuse). Both decisions are appended to the audit log (`AUDIT_LOG_PATH`) with the actor, alert identifier, environment, threshold in effect, and the bounded evidence summary.
+
+- **Thresholds per environment** — `ANOMALY_THRESHOLD` sets the default; `ANOMALY_THRESHOLD_<ENVIRONMENT>` overrides it for the environment named by `ANOMALY_ENVIRONMENT`. This lets production run a conservative threshold while development/staging use a low one.
+- **Bounded evidence** — each alert includes at most `ANOMALY_EVIDENCE_MAX_RECORDS` supporting records (hard cap `100`) and aggregate counts. Wallet addresses are excluded unless `ANOMALY_EVIDENCE_INCLUDE_WALLETS=true`.
+- **Audited decisions** — dismissal and escalation are recorded as audit entries; the audit failure mode (`AUDIT_LOG_FAILURE_MODE`) applies, so with `fail-closed` a review decision that cannot be audited is rejected.
+- **Overdue tracking** — pending alerts older than `ANOMALY_REVIEW_SLA_HOURS` are surfaced as overdue; they are not auto-dismissed or auto-escalated.
+
 ---
 
 ## Deployment and smoke-test requirements
@@ -679,6 +752,51 @@ make smoke-test NETWORK=testnet
 ```
 
 The smoke test exits non-zero if the contract ID is not found on the expected network or if the artifact hash does not match.
+
+---
+
+## Monitoring (Grafana and Prometheus)
+
+Grafana and Prometheus are exposed only through a controlled network path (private subnet, VPN, bastion, or an authenticating reverse proxy). They must never be bound to a public interface and must never run with default credentials.
+
+### `GRAFANA_ADMIN_USER`
+- Required: yes
+- Format: non-empty string; must not be a default value (`admin`, `root`, `grafana`)
+- Description: Administrator username for the Grafana console. Deployment validation rejects the default `admin` username.
+- Example: `GRAFANA_ADMIN_USER=vaccichain-ops`
+
+### `GRAFANA_PASSWORD`
+- Required: yes
+- Format: non-empty string; minimum 16 characters; must not be a default value (`admin`, `password`, `changeme`, `grafana`)
+- Description: Administrator password for the Grafana console. Deployment validation rejects default or short passwords and refuses to start when the value is unset.
+- Example: `GRAFANA_PASSWORD=<long-random-secret>`
+
+### `PROMETHEUS_USER`
+- Required: yes
+- Format: non-empty string; must not be a default value (`admin`, `prometheus`)
+- Description: Username for the basic-auth / reverse-proxy authentication protecting the Prometheus UI and API.
+- Example: `PROMETHEUS_USER=vaccichain-ops`
+
+### `PROMETHEUS_PASSWORD`
+- Required: yes
+- Format: non-empty string; minimum 16 characters; must not be a default value (`admin`, `password`, `changeme`, `prometheus`)
+- Description: Password for the Prometheus UI and API. Deployment validation rejects default or short passwords.
+- Example: `PROMETHEUS_PASSWORD=<long-random-secret>`
+
+### `MONITORING_BIND_ADDRESS`
+- Required: yes in production
+- Format: IPv4/IPv6 address or CIDR-scoped interface address
+- Description: Address the Grafana and Prometheus listeners bind to. In production this must be a private address (RFC 1918 / ULA) or loopback reachable only through the controlled network path. Deployment validation rejects `0.0.0.0`, `::`, and any public address in production.
+- Example (private subnet): `MONITORING_BIND_ADDRESS=10.0.0.12`
+- Example (loopback behind reverse proxy): `MONITORING_BIND_ADDRESS=127.0.0.1`
+
+### Monitoring security constraints
+
+Deployment validation enforces the following and aborts the deployment when any check fails:
+
+1. **No default credentials** — `GRAFANA_ADMIN_USER`, `GRAFANA_PASSWORD`, `PROMETHEUS_USER`, and `PROMETHEUS_PASSWORD` must be set and must not match known default values. Empty or default values are rejected.
+2. **No public listener exposure** — `MONITORING_BIND_ADDRESS` must not be a wildcard (`0.0.0.0`, `::`) or a public address in production. Grafana and Prometheus ports must not be published on public interfaces.
+3. **Controlled network path only** — access is permitted only from the private network, VPN, bastion, or an authenticating reverse proxy. Direct internet access to Grafana or Prometheus is rejected.
 
 ---
 
@@ -731,6 +849,12 @@ The smoke test exits non-zero if the contract ID is not found on the expected ne
 | `BACKEND_URL` | no | runtime | valid URL, default set by Compose |
 | `LOG_LEVEL` | no | runtime | Python logging level, default `INFO` |
 | `ANOMALY_THRESHOLD` | no | runtime | positive integer, default 50 |
+| `ANOMALY_ENVIRONMENT` | no | runtime | lowercase identifier, default `development` |
+| `ANOMALY_THRESHOLD_<ENVIRONMENT>` | no | runtime | positive integer; overrides `ANOMALY_THRESHOLD` for that environment |
+| `ANOMALY_REVIEW_ENABLED` | no | runtime | boolean, default `true` |
+| `ANOMALY_EVIDENCE_MAX_RECORDS` | no | runtime | positive integer, clamped to 100, default 10 |
+| `ANOMALY_EVIDENCE_INCLUDE_WALLETS` | no | runtime | boolean, default `false` |
+| `ANOMALY_REVIEW_SLA_HOURS` | no | runtime | positive integer (hours), default 24 |
 | `ANOMALY_SCHEDULE_MINUTES` | no | runtime | positive integer, default 15 |
 | `ALERT_WEBHOOK_URL` | no | runtime | valid HTTPS URL; alerts disabled if unset |
 | `ALERT_WEBHOOK_TYPE` | no | runtime | enum: `slack` \| `pagerduty` \| `email`, default `slack` |
@@ -746,3 +870,8 @@ The smoke test exits non-zero if the contract ID is not found on the expected ne
 | `AUTOSCALING_SCALE_OUT_COOLDOWN_SECONDS` | no | runtime | positive integer, default 60 |
 | `AUTOSCALING_SCALE_IN_COOLDOWN_SECONDS` | no | runtime | positive integer, default 300 |
 | `SINGLE_WRITER_MODE` | no | runtime | boolean, default `true` |
+| `GRAFANA_ADMIN_USER` | yes | deploy validation | non-empty string; default usernames rejected |
+| `GRAFANA_PASSWORD` | yes | deploy validation | non-empty string, min 16 chars; default passwords rejected |
+| `PROMETHEUS_USER` | yes | deploy validation | non-empty string; default usernames rejected |
+| `PROMETHEUS_PASSWORD` | yes | deploy validation | non-empty string, min 16 chars; default passwords rejected |
+| `MONITORING_BIND_ADDRESS` | yes (production) | deploy validation | private or loopback address; wildcard/public bindings rejected |

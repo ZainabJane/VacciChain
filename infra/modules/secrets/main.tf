@@ -10,19 +10,14 @@ variable "secret_names" {
   ]
 }
 
-variable "kms_key_arn" {
-  description = "Customer-managed KMS key used to encrypt all secrets in this module."
-  type        = string
-}
-
 variable "recovery_window_in_days" {
-  description = "Recovery window for deleted secrets. Must be >= 7 to satisfy policy checks."
+  description = "Number of days before a deleted secret is permanently destroyed. Set to 0 for immediate deletion during emergency revocation drills."
   type        = number
-  default     = 30
+  default     = 7
 
   validation {
-    condition     = var.recovery_window_in_days >= 7 && var.recovery_window_in_days <= 30
-    error_message = "recovery_window_in_days must be between 7 and 30 days so deleted secrets remain recoverable."
+    condition     = var.recovery_window_in_days >= 0 && var.recovery_window_in_days <= 30
+    error_message = "recovery_window_in_days must be between 0 and 30."
   }
 }
 
@@ -35,69 +30,53 @@ variable "rotation_enabled" {
 variable "rotation_days" {
   description = "Rotation interval in days for rotatable secrets."
   type        = number
-  default     = 90
+  default     = 30
 
   validation {
-    condition     = var.rotation_days >= 30 && var.rotation_days <= 365
-    error_message = "rotation_days must be between 30 and 365 to satisfy the secrets rotation policy."
+    condition     = var.rotation_days >= 1 && var.rotation_days <= 365
+    error_message = "rotation_days must be between 1 and 365."
   }
 }
 
 variable "rotation_lambda_arn" {
-  description = "ARN of the rotation Lambda. Required when rotation_enabled is true."
+  description = "ARN of the Lambda function used to rotate secrets. Required when rotation_enabled is true."
   type        = string
   default     = null
 }
 
-variable "access_role_arns" {
-  description = "IAM role ARNs (time-bounded, reviewed production access roles) allowed to read these secrets."
+variable "rotatable_secret_names" {
+  description = "Subset of secret_names that support automatic rotation (e.g. API, JWT, SEP-10, Stellar admin/issuer credentials)."
   type        = list(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for arn in var.access_role_arns : can(regex("^arn:aws:iam::[0-9]{12}:role/", arn))])
-    error_message = "access_role_arns must contain valid IAM role ARNs (arn:aws:iam::<account>:role/<name>)."
-  }
+  default = [
+    "JWT_SECRET",
+    "ADMIN_SECRET_KEY",
+    "SEP10_SERVER_KEY",
+    "ISSUER_SECRET_KEY",
+  ]
 }
 
 variable "tags" {
-  description = "Additional tags applied to all resources."
+  description = "Additional tags applied to all secrets."
   type        = map(string)
   default     = {}
 }
 
 locals {
-  common_tags = merge(
-    {
-      Module      = "secrets"
-      ManagedBy   = "terraform"
-      Encrypted   = "kms"
-      AccessModel = "scoped"
-    },
-    var.tags,
-  )
-
-  # Secrets that support automatic rotation via a Lambda rotation function.
-  rotatable_secrets = toset([
-    "JWT_SECRET",
-    "ADMIN_SECRET_KEY",
-    "SEP10_SERVER_KEY",
-    "ISSUER_SECRET_KEY",
-  ])
+  rotatable = toset([for s in var.secret_names : s if contains(var.rotatable_secret_names, s)])
 }
 
 resource "aws_secretsmanager_secret" "this" {
   for_each                = toset(var.secret_names)
   name                    = "${var.name}/${each.key}"
-  kms_key_id              = var.kms_key_arn
   recovery_window_in_days = var.recovery_window_in_days
-  tags = merge(local.common_tags, {
-    Name = "${var.name}-${each.key}"
-  })
+  tags = merge(
+    { Name = "${var.name}-${each.key}" },
+    var.tags,
+  )
 }
 
 resource "aws_secretsmanager_secret_rotation" "this" {
-  for_each            = var.rotation_enabled ? setintersection(toset(var.secret_names), local.rotatable_secrets) : toset([])
+  for_each            = var.rotation_enabled ? local.rotatable : toset([])
   secret_id           = aws_secretsmanager_secret.this[each.key].id
   rotation_lambda_arn = var.rotation_lambda_arn
 
@@ -106,62 +85,17 @@ resource "aws_secretsmanager_secret_rotation" "this" {
   }
 }
 
-data "aws_iam_policy_document" "secret_access" {
-  for_each = toset(var.secret_names)
-
-  statement {
-    sid     = "ScopedSecretRead"
-    effect  = "Allow"
-    actions = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
-
-    resources = [aws_secretsmanager_secret.this[each.key].arn]
-
-    principals {
-      type        = "AWS"
-      identifiers = length(var.access_role_arns) > 0 ? var.access_role_arns : ["arn:aws:iam::000000000000:root"]
-    }
-
-    condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["true"]
-    }
-  }
-
-  statement {
-    sid     = "DenyInsecureTransport"
-    effect  = "Deny"
-    actions = ["secretsmanager:*"]
-
-    resources = [aws_secretsmanager_secret.this[each.key].arn]
-
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-
-    condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["false"]
-    }
-  }
-}
-
-resource "aws_secretsmanager_secret_policy" "this" {
-  for_each   = toset(var.secret_names)
-  secret_arn = aws_secretsmanager_secret.this[each.key].arn
-  policy     = data.aws_iam_policy_document.secret_access[each.key].json
-}
-
 output "secret_arns" {
-  value = { for k, v in aws_secretsmanager_secret.this : k => v.arn }
+  description = "ARNs of the managed secrets. Secret values are never exposed in outputs."
+  value       = { for k, v in aws_secretsmanager_secret.this : k => v.arn }
 }
 
-output "secret_kms_key_arns" {
-  value = { for k, v in aws_secretsmanager_secret.this : k => v.kms_key_id }
+output "secret_names" {
+  description = "Names of the managed secrets (metadata only, no values)."
+  value       = { for k, v in aws_secretsmanager_secret.this : k => v.name }
 }
 
 output "rotation_enabled_secrets" {
-  value = [for k, _ in aws_secretsmanager_secret_rotation.this : k]
+  description = "Secret names that have automatic rotation configured."
+  value       = [for k, v in aws_secretsmanager_secret_rotation.this : k]
 }

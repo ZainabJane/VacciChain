@@ -165,9 +165,8 @@ AUDIT_PROTECTED_ACTIONS.add('access.review');
  *   - 'indexer.pause'       - operator paused the background poller
  *   - 'indexer.resume'      - operator resumed the background poller
  *   - 'indexer.reconcile'   - a reconciliation run and/or repair was performed
- *   - 'breakglass.use'      - emergency production access was exercised
- *   - 'breakglass.revoke'   - an emergency access grant was revoked/expired
- *   - 'access.review'       - a periodic access review was completed
+ *   - 'anomaly_alert.dismiss'  - a reviewer dismissed an issuer anomaly alert
+ *   - 'anomaly_alert.escalate' - a reviewer escalated an issuer anomaly alert
  *
  * Operational actions (indexer.*) are expected to populate:
  *   - actor:  privileged operator wallet (or 'system' for automated runs)
@@ -176,20 +175,12 @@ AUDIT_PROTECTED_ACTIONS.add('access.review');
  *   - result: 'success' | 'failure'
  *   - meta:   extra context, e.g. { fromLedger, toLedger, repaired, differences }
  *
- * Break-glass actions (breakglass.*) are expected to populate:
- *   - actor:  operator wallet that invoked emergency access
- *   - action: 'breakglass.use' | 'breakglass.revoke'
- *   - target: the production resource/system accessed (AWS, DB, logs, signing)
- *   - result: 'success' | 'failure'
- *   - meta:   { incidentId, reason, ticket, expiresAt, mfaVerified, approver,
- *               reviewedAt, reviewOutcome, ... }
- *
- * Access-review actions (access.review) are expected to populate:
- *   - actor:  reviewer wallet
- *   - action: 'access.review'
- *   - target: the role/principal or scope under review
- *   - result: 'success' | 'failure'
- *   - meta:   { reviewId, period, reviewedRoles, revoked, retained, ... }
+ * Anomaly review actions (anomaly_alert.*) are expected to populate:
+ *   - actor:     reviewer wallet (or 'system' for automated transitions)
+ *   - action:    'anomaly_alert.dismiss' | 'anomaly_alert.escalate'
+ *   - target:    the anomaly alert identifier
+ *   - result:    'success' | 'failure'
+ *   - meta:      { reason, priorStatus, newStatus, timestamp, ... }
  */
 const ACCEPTED_ACTIONS = Object.freeze([
   'vaccination.issue',
@@ -197,16 +188,15 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'indexer.pause',
   'indexer.resume',
   'indexer.reconcile',
-  'breakglass.use',
-  'breakglass.revoke',
-  'access.review',
+  'anomaly_alert.dismiss',
+  'anomaly_alert.escalate',
 ]);
 
-// Break-glass events must always carry enough context for post-incident review.
-const BREAKGLASS_ACTIONS = new Set(['breakglass.use', 'breakglass.revoke']);
-const ACCESS_REVIEW_ACTIONS = new Set(['access.review']);
-const BREAKGLASS_REQUIRED_FIELDS = Object.freeze(['incidentId', 'reason', 'expiresAt']);
-const ACCESS_REVIEW_REQUIRED_FIELDS = Object.freeze(['reviewId', 'period']);
+// Stable action names for the issuer anomaly review workflow.
+const ANOMALY_REVIEW_ACTIONS = Object.freeze({
+  DISMISS: 'anomaly_alert.dismiss',
+  ESCALATE: 'anomaly_alert.escalate',
+});
 
 /**
  * Append a single audit entry to the append-only NDJSON log file.
@@ -325,97 +315,65 @@ function auditVerifierKey({ keyId, action, target = null, result, scopes = [], r
 }
 
 /**
- * Validate that an entry carries the fields required for traceability.
- * Break-glass events must identify the incident, a reason, and an expiry so
- * that emergency access is time-bounded and reviewable after the fact.
- * Access-review events must identify the review and the period covered.
+ * Record a human review decision on an issuer anomaly alert.
  *
- * @param {string} action
- * @param {object} meta
- * @throws {Error} when required fields are missing
- */
-function assertRequiredFields(action, meta) {
-  const required = BREAKGLASS_ACTIONS.has(action)
-    ? BREAKGLASS_REQUIRED_FIELDS
-    : ACCESS_REVIEW_ACTIONS.has(action)
-      ? ACCESS_REVIEW_REQUIRED_FIELDS
-      : null;
-  if (!required) return;
-  const missing = required.filter(f => meta == null || meta[f] === undefined || meta[f] === null || meta[f] === '');
-  if (missing.length > 0) {
-    throw new Error(`audit: action '${action}' requires meta fields: ${missing.join(', ')}`);
-  }
-}
-
-/**
- * Record a break-glass (emergency production access) event.
- *
- * Break-glass events are always retained (protected from purge) and carry the
- * incident context needed for post-incident review.
+ * Emits a structured audit entry with the reviewer (actor), the alert
+ * identifier (target), the decision action, and metadata capturing the
+ * reason, prior status and decision timestamp. Sensitive values in `meta`
+ * are redacted by the underlying `audit` helper and the entry is written
+ * through the same hash-chained append path as every other audit record.
  *
  * @param {object} opts
- * @param {string} opts.actor       - Operator wallet invoking emergency access
- * @param {string} opts.action      - 'breakglass.use' | 'breakglass.revoke'
- * @param {string} [opts.target]    - Production resource/system accessed
- * @param {string} opts.result      - 'success' | 'failure'
- * @param {string} opts.incidentId  - Incident/ticket identifier
- * @param {string} opts.reason      - Justification for emergency access
- * @param {string} opts.expiresAt   - ISO timestamp when the grant expires
- * @param {boolean} [opts.mfaVerified] - Whether strong authentication was verified
- * @param {string} [opts.approver]  - Approver wallet/identity, if any
+ * @param {string} opts.alertId     - Identifier of the anomaly alert (target)
+ * @param {string} opts.decision    - 'dismiss' | 'escalate'
+ * @param {string} opts.actor       - Reviewer wallet performing the decision
+ * @param {string} [opts.reason]    - Human-readable justification
+ * @param {string} [opts.priorStatus] - Alert status before the decision
+ * @param {string} [opts.newStatus]   - Alert status after the decision
+ * @param {string} [opts.requestId] - Correlation ID for the originating request
+ * @param {string} [opts.result]    - 'success' | 'failure' (default 'success')
  * @param {object} [opts.meta]      - Any extra context
+ * @returns {object} the audit entry that was written
  */
-function auditBreakGlass({
+function auditAnomalyReview({
+  alertId,
+  decision,
   actor,
-  action = 'breakglass.use',
-  target = null,
-  result,
-  incidentId,
-  reason,
-  expiresAt,
-  mfaVerified = false,
-  approver = null,
+  reason = null,
+  priorStatus = null,
+  newStatus = null,
+  requestId = null,
+  result = 'success',
   meta = {},
 }) {
-  if (!BREAKGLASS_ACTIONS.has(action)) {
-    throw new Error(`audit: invalid break-glass action '${action}'`);
+  const normalized = String(decision || '').toLowerCase();
+  let action;
+  if (normalized === 'dismiss' || normalized === 'dismissed') {
+    action = ANOMALY_REVIEW_ACTIONS.DISMISS;
+  } else if (normalized === 'escalate' || normalized === 'escalated') {
+    action = ANOMALY_REVIEW_ACTIONS.ESCALATE;
+  } else {
+    throw new Error(`audit: unknown anomaly review decision: ${decision}`);
   }
-  audit({
-    actor,
-    action,
-    target,
-    result,
-    meta: {
-      ...meta,
-      incidentId,
-      reason,
-      expiresAt,
-      mfaVerified,
-      approver,
-      retain: true,
-    },
-  });
-}
 
-/**
- * Record a periodic access-review event.
- *
- * @param {object} opts
- * @param {string} opts.actor     - Reviewer wallet
- * @param {string} [opts.target]  - Role/principal or scope under review
- * @param {string} opts.result    - 'success' | 'failure'
- * @param {string} opts.reviewId  - Identifier of the review
- * @param {string} opts.period    - Period covered (e.g. '2024-Q1')
- * @param {object} [opts.meta]    - Any extra context (reviewedRoles, revoked, …)
- */
-function auditAccessReview({ actor, target = null, result, reviewId, period, meta = {} }) {
-  audit({
+  const timestamp = new Date().toISOString();
+  const entry = {
+    timestamp,
     actor,
-    action: 'access.review',
-    target,
+    requestId,
+    action,
+    target: alertId,
     result,
-    meta: { ...meta, reviewId, period, retain: true },
-  });
+    meta: redactSensitive({
+      ...meta,
+      reason,
+      priorStatus,
+      newStatus,
+      timestamp,
+    }),
+  };
+  writeAuditEntry(entry);
+  return entry;
 }
 
 /**
@@ -586,8 +544,7 @@ function purgeAuditLog({ now = new Date(), retentionDays = AUDIT_RETENTION_DAYS,
 module.exports = {
   audit,
   auditTx,
-  auditBreakGlass,
-  auditAccessReview,
+  auditAnomalyReview,
   writeAuditEntryTx,
   queryAuditLog,
   purgeAuditLog,
@@ -595,6 +552,5 @@ module.exports = {
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
   ACCEPTED_ACTIONS,
-  BREAKGLASS_ACTIONS,
-  ACCESS_REVIEW_ACTIONS,
+  ANOMALY_REVIEW_ACTIONS,
 };

@@ -6,25 +6,37 @@ import fr from './locales/fr.json';
 const SUPPORTED_LOCALES = ['en', 'fr'];
 const DEFAULT_LOCALE = 'en';
 
+const TRANSLATIONS = { en, fr };
+
+function normalizeLocale(locale) {
+  if (typeof locale !== 'string' || locale.length === 0) {
+    return null;
+  }
+  const base = locale.toLowerCase().split(/[-_]/)[0];
+  return SUPPORTED_LOCALES.includes(base) ? base : null;
+}
+
 function safeGetStoredLanguage() {
   try {
     if (typeof localStorage === 'undefined' || localStorage === null) {
       return null;
     }
-    return localStorage.getItem('lang');
+    return normalizeLocale(localStorage.getItem('lang'));
   } catch (e) {
     return null;
   }
 }
 
 function resolveLocale(locale) {
-  if (typeof locale === 'string' && locale.length > 0) {
-    return locale;
+  const normalized = normalizeLocale(locale);
+  if (normalized) {
+    return normalized;
   }
   try {
     const active = i18n && i18n.language;
-    if (typeof active === 'string' && active.length > 0) {
-      return active;
+    const normalizedActive = normalizeLocale(active);
+    if (normalizedActive) {
+      return normalizedActive;
     }
   } catch (e) {
     // ignore
@@ -135,12 +147,20 @@ export function formatCount(count, locale, key, t) {
   }
 }
 
-export { SUPPORTED_LOCALES, DEFAULT_LOCALE };
+export { SUPPORTED_LOCALES, DEFAULT_LOCALE, normalizeLocale };
+
+const resources = SUPPORTED_LOCALES.reduce((acc, locale) => {
+  acc[locale] = { translation: TRANSLATIONS[locale] || {} };
+  return acc;
+}, {});
 
 i18n.use(initReactI18next).init({
-  resources: { en: { translation: en }, fr: { translation: fr } },
+  resources,
   lng: safeGetStoredLanguage() || DEFAULT_LOCALE,
   fallbackLng: DEFAULT_LOCALE,
+  supportedLngs: SUPPORTED_LOCALES,
+  nonExplicitSupportedLngs: true,
+  load: 'languageOnly',
   interpolation: { escapeValue: false },
 });
 

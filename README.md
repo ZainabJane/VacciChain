@@ -42,6 +42,8 @@ A production-equivalent staging environment is automatically deployed on every m
 
 See [docs/staging-environment.md](docs/staging-environment.md) for testing and monitoring procedures.
 
+For database schema upgrades, backup schedules, retention, restore verification, and recovery objectives, see [docs/database-migration-backup.md](docs/database-migration-backup.md).
+
 ---
 
 ##  Architecture
@@ -109,7 +111,7 @@ See the visual architecture diagram in [docs/architecture.mmd](docs/architecture
 
 For an expanded developer setup walkthrough see [docs/setup-guide.md](docs/setup-guide.md).
 
-API integrators should consult the full API reference at [docs/api-reference.md](docs/api-reference.md).
+API integrators should consult the full API reference at [docs/api-reference.md](docs/api-reference.md) and the [authentication and role matrix](docs/api-authorization-matrix.md). Before relying on a verification result, read [what public verification proves and does not prove](docs/public-verification-privacy.md). Contract release, upgrade and rollback steps are in the [deployment runbook](docs/contract-deployment-runbook.md).
 See [Troubleshooting Guide](docs/troubleshooting.md) for common contract deployment, backend startup, frontend build, and Docker issues.
 
 See [CHANGELOG](CHANGELOG.md) for release history and versioned feature tracking.

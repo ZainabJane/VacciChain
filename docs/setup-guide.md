@@ -97,6 +97,19 @@ cd python-service && uvicorn main:app --port 8001 --reload
 - Use the issuer flow to mint a test record
 - Call `GET /verify/:wallet` to confirm on-chain verification
 
+## Internationalization
+
+The frontend ships with two supported locales: `en` (default) and `fr`. Any missing translation key falls back to `en`, so English strings must always be present.
+
+When you add or change user-visible strings, add the corresponding entries to every locale file and run the locale-parity check before opening a PR:
+
+```bash
+cd frontend
+npm run i18n:check
+```
+
+The check fails if any supported locale is missing a required key.
+
 ## Troubleshooting
 
 - "Cannot connect to Horizon": verify `HORIZON_URL` and network settings

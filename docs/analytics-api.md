@@ -266,12 +266,12 @@ curl -X GET "http://analytics:8000/analytics/issuers" \
 
 ### GET /analytics/anomalies
 
-**Summary:** Detect anomalous issuer activity
+**Summary:** Detect anomalous issuer activity and return reviewable alerts
 
 **Authentication:** Required (API key or JWT)
 
 **Description:**
-Flags issuers whose total mint count exceeds the `ANOMALY_THRESHOLD` (default: 50). This helps identify suspicious or unusual minting patterns that may warrant investigation.
+Flags issuers whose total mint count exceeds the configured threshold and returns one **anomaly alert** per flagged issuer. Each alert carries a bounded, privacy-safe evidence summary and a human review status. Alerts are **never** used to automatically penalize, block, or deactivate an issuer — they only feed the manual review workflow described in [Anomaly Review Workflow](#anomaly-review-workflow).
 
 **Request:**
 ```bash
@@ -307,6 +307,7 @@ curl -X GET "http://analytics:8000/analytics/anomalies" \
 **Configuration:**
 - Threshold controlled by `ANOMALY_THRESHOLD` environment variable (default: 50)
 - Adjust to be more or less sensitive to unusual activity
+- Thresholds are read per environment (`development`, `staging`, `production`) so staging can be tuned more aggressively than production
 
 **Error Responses:**
 
@@ -320,6 +321,240 @@ curl -X GET "http://analytics:8000/analytics/anomalies" \
 - Fetches up to 500 events from backend
 - Response time: 1-3 seconds
 - No caching (fresh data on each request)
+
+**Note:** This endpoint is the detection view. For the reviewable alert objects (with evidence summary and review status), use `GET /analytics/anomalies/alerts` below.
+
+---
+
+## Anomaly Review Workflow
+
+Anomaly alerts are turned into a documented, human-in-the-loop review process so that legitimate high-volume issuers (e.g. a national campaign minting thousands of records) are not penalized automatically.
+
+### Lifecycle
+
+```
+detected ──► open ──► dismissed (audited, reason required)
+                  └──► escalated (audited, reason required) ──► open (re-opened on new evidence)
+```
+
+1. **Detected** — the detector flags an issuer whose mint count exceeds the configured threshold. An alert is created with status `open` and a bounded evidence summary.
+2. **Open** — the alert is visible to reviewers via `GET /analytics/anomalies/alerts`. No automatic action is taken against the issuer.
+3. **Dismissed** — a reviewer determines the activity is legitimate. The dismissal, reviewer identity, timestamp, and reason are written to the audit log.
+4. **Escalated** — a reviewer determines the activity needs deeper investigation. The escalation, reviewer identity, timestamp, and reason are written to the audit log.
+5. **Re-opened** — if a dismissed or escalated alert's issuer later exceeds the threshold again with new evidence, a new alert is created (the previous alert's status and audit trail are preserved).
+
+### Review Status Values
+
+| Status | Meaning |
+|--------|---------|
+| `open` | Newly detected or re-opened; awaiting human review |
+| `dismissed` | Reviewed and judged legitimate; no action taken |
+| `escalated` | Reviewed and referred for further investigation |
+
+Statuses are terminal for a given alert: a dismissed or escalated alert is never mutated back to `open`; a new alert is created instead.
+
+### Evidence Summary (bounded, privacy-safe)
+
+Every alert includes an `evidence` object. It is deliberately **bounded** (fixed maximum size, no unbounded lists) and **privacy-safe** (no wallet addresses, no holder identities, no raw event payloads):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `total_issued` | integer | Mint count observed for the issuer in the detection window |
+| `threshold` | integer | Threshold that was exceeded |
+| `window_start_ledger` | integer | First ledger in the detection window |
+| `window_end_ledger` | integer | Last ledger in the detection window |
+| `distinct_vaccines` | integer | Number of distinct vaccine types minted (count only, no names) |
+| `max_mints_per_ledger` | integer | Highest single-ledger mint count in the window |
+| `sample_ledgers` | array of integer | Up to 5 ledger numbers with the highest activity (bounded) |
+
+The evidence summary never contains Stellar wallet addresses, holder identifiers, or free-form event data. The issuer public key appears only on the alert's top-level `issuer` field, which is already required for review.
+
+### GET /analytics/anomalies/alerts
+
+**Summary:** List anomaly alerts with review status and evidence summary
+
+**Authentication:** Required (API key or JWT)
+
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `status` | string | (all) | Filter by review status: `open`, `dismissed`, or `escalated` |
+| `issuer` | string | (all) | Filter to a single issuer public key |
+| `limit` | integer | `50` | Maximum alerts returned (1-200) |
+
+**Request:**
+```bash
+curl -X GET "http://analytics:8000/analytics/anomalies/alerts?status=open" \
+  -H "X-API-Key: your-api-key"
+```
+
+**Response (200 OK):**
+```json
+{
+  "alerts": [
+    {
+      "alert_id": "anm_01HQ8Z3K4M5N6P7Q8R9S0T1U2V",
+      "issuer": "GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJJBBX7UYXNMWX5UXVJ5BNLHF",
+      "status": "open",
+      "detected_at": "2024-01-15T10:30:00Z",
+      "evidence": {
+        "total_issued": 1240,
+        "threshold": 50,
+        "window_start_ledger": 45678000,
+        "window_end_ledger": 45678901,
+        "distinct_vaccines": 3,
+        "max_mints_per_ledger": 42,
+        "sample_ledgers": [45678901, 45678850, 45678799]
+      },
+      "review": null
+    }
+  ],
+  "total": 1
+}
+```
+
+**Response Fields:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `alerts` | array | Matching anomaly alerts |
+| `alerts[].alert_id` | string | Stable identifier for the alert |
+| `alerts[].issuer` | string | Stellar public key of the flagged issuer |
+| `alerts[].status` | string | `open`, `dismissed`, or `escalated` |
+| `alerts[].detected_at` | string | ISO-8601 timestamp of detection |
+| `alerts[].evidence` | object | Bounded, privacy-safe evidence summary (see above) |
+| `alerts[].review` | object \| null | `null` while `open`; otherwise `{ "reviewer", "reviewed_at", "reason" }` |
+| `total` | integer | Number of alerts returned |
+
+**Error Responses:**
+
+| Status | Condition |
+|--------|-----------|
+| 400 | Invalid `status` value or `limit` out of range |
+| 401 | Missing or invalid authentication |
+| 403 | JWT token missing required `issuer` role |
+| 500 | Backend API unreachable or timeout |
+
+---
+
+### POST /analytics/anomalies/alerts/{alert_id}/dismiss
+
+**Summary:** Dismiss an anomaly alert as legitimate activity
+
+**Authentication:** Required (API key or JWT)
+
+**Description:**
+Marks an `open` alert as `dismissed`. A non-empty `reason` is required. The action is recorded in the audit log with the reviewer identity (from the API key label or JWT `sub`), timestamp, alert ID, issuer, and reason. Dismissing an alert does **not** modify the issuer's records or reputation.
+
+**Request:**
+```bash
+curl -X POST "http://analytics:8000/analytics/anomalies/alerts/anm_01HQ8Z3K4M5N6P7Q8R9S0T1U2V/dismiss" \
+  -H "X-API-Key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "National immunization campaign — verified with ministry of health"}'
+```
+
+**Request Fields:**
+| Field | Type | Constraints | Description |
+|-------|------|-------------|-------------|
+| `reason` | string | 1-500 characters | Justification recorded in the audit log |
+
+**Response (200 OK):**
+```json
+{
+  "alert_id": "anm_01HQ8Z3K4M5N6P7Q8R9S0T1U2V",
+  "status": "dismissed",
+  "review": {
+    "reviewer": "api-key:ops-reviewer",
+    "reviewed_at": "2024-01-15T11:02:00Z",
+    "reason": "National immunization campaign — verified with ministry of health"
+  }
+}
+```
+
+**Error Responses:**
+
+| Status | Condition |
+|--------|-----------|
+| 400 | Missing or empty `reason` |
+| 401 | Missing or invalid authentication |
+| 403 | JWT token missing required `issuer` role |
+| 404 | Unknown `alert_id` |
+| 409 | Alert is not `open` (already dismissed or escalated) |
+| 500 | Backend API unreachable or timeout |
+
+---
+
+### POST /analytics/anomalies/alerts/{alert_id}/escalate
+
+**Summary:** Escalate an anomaly alert for further investigation
+
+**Authentication:** Required (API key or JWT)
+
+**Description:**
+Marks an `open` alert as `escalated`. A non-empty `reason` is required. The action is recorded in the audit log with the reviewer identity, timestamp, alert ID, issuer, and reason. Escalation is a review signal only — it does not automatically penalize the issuer.
+
+**Request:**
+```bash
+curl -X POST "http://analytics:8000/analytics/anomalies/alerts/anm_01HQ8Z3K4M5N6P7Q8R9S0T1U2V/escalate" \
+  -H "X-API-Key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "Mint pattern inconsistent with reported campaign size"}'
+```
+
+**Request Fields:**
+| Field | Type | Constraints | Description |
+|-------|------|-------------|-------------|
+| `reason` | string | 1-500 characters | Justification recorded in the audit log |
+
+**Response (200 OK):**
+```json
+{
+  "alert_id": "anm_01HQ8Z3K4M5N6P7Q8R9S0T1U2V",
+  "status": "escalated",
+  "review": {
+    "reviewer": "api-key:ops-reviewer",
+    "reviewed_at": "2024-01-15T11:05:00Z",
+    "reason": "Mint pattern inconsistent with reported campaign size"
+  }
+}
+```
+
+**Error Responses:**
+
+| Status | Condition |
+|--------|-----------|
+| 400 | Missing or empty `reason` |
+| 401 | Missing or invalid authentication |
+| 403 | JWT token missing required `issuer` role |
+| 404 | Unknown `alert_id` |
+| 409 | Alert is not `open` (already dismissed or escalated) |
+| 500 | Backend API unreachable or timeout |
+
+---
+
+### Audit Behavior
+
+Every dismissal and escalation writes a structured audit record. Audit records are append-only and are emitted to the service's structured log stream (and to the audit sink when `ANOMALY_AUDIT_LOG_ENABLED=true`):
+
+```json
+{
+  "level": "INFO",
+  "event": "anomaly_alert_reviewed",
+  "request_id": "3f2b8c1e-9a4d-4e7b-8c2f-1d5e6a7b8c9d",
+  "alert_id": "anm_01HQ8Z3K4M5N6P7Q8R9S0T1U2V",
+  "issuer": "GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJJBBX7UYXNMWX5UXVJ5BNLHF",
+  "action": "dismissed",
+  "reviewer": "api-key:ops-reviewer",
+  "reason": "National immunization campaign — verified with ministry of health",
+  "reviewed_at": "2024-01-15T11:02:00Z"
+}
+```
+
+- `action` is one of `dismissed` or `escalated`.
+- `reviewer` is derived from the authenticated principal (JWT `sub` or the API key label); raw credentials are never logged.
+- Audit records are correlated with the request via `X-Request-ID`.
+- Audit records are never deleted or rewritten; a re-opened alert produces a new `alert_id` and its own audit trail.
 
 ---
 
@@ -702,12 +937,19 @@ asyncio.run(main())
 | `JWT_SECRET` | (required) | Secret for JWT token validation |
 | `BACKEND_URL` | `http://backend:4000` | Backend API URL for event queries |
 | `ANOMALY_THRESHOLD` | `50` | Issuer mint count threshold for anomaly detection |
+| `ANOMALY_ENV` | `development` | Environment name used to select per-environment anomaly thresholds (`development`, `staging`, `production`) |
 
 ### Optional Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `ANOMALY_THRESHOLD_DEVELOPMENT` | `50` | Threshold override for the `development` environment |
+| `ANOMALY_THRESHOLD_STAGING` | `50` | Threshold override for the `staging` environment |
+| `ANOMALY_THRESHOLD_PRODUCTION` | `50` | Threshold override for the `production` environment |
+| `ANOMALY_AUDIT_LOG_ENABLED` | `true` | Emit anomaly review audit records to the audit sink |
 | `LOG_LEVEL` | `INFO` | Logging level (DEBUG, INFO, WARNING, ERROR) |
+
+**Threshold resolution order:** `ANOMALY_THRESHOLD_<ENV>` (where `<ENV>` is `ANOMALY_ENV` uppercased) → `ANOMALY_THRESHOLD` → default `50`.
 
 ---
 
@@ -745,3 +987,9 @@ asyncio.run(main())
 - Propagation to downstream backend and Stellar calls
 - Presence in structured logs and response headers
 - Examples for analytics and batch endpoints
+
+✅ **Anomaly review workflow is documented**
+- Alerts include a bounded, privacy-safe evidence summary and a human review status (`open`, `dismissed`, `escalated`)
+- Thresholds are configurable per environment (`ANOMALY_THRESHOLD_<ENV>`)
+- Alert dismissal and escalation are audited (append-only, reviewer identity, reason, timestamp)
+- No automatic penalty is applied to flagged issuers

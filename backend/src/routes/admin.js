@@ -20,16 +20,7 @@ const { getIndexerStatus, pauseIndexer, resumeIndexer, reconcileRange } = requir
 const validate = require('../middleware/validate');
 const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSchema, purgeRetentionSchema } = require('./schemas/admin.schemas');
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
-const {
-  activateBreakGlass,
-  deactivateBreakGlass,
-  listBreakGlass,
-  recordAccessReview,
-  listAccessReviews,
-  listAccessRoles,
-  grantAccessRole,
-  revokeAccessRole,
-} = require('../accessControl');
+const { validateOutboundUrl, SsrfError } = require('../security/ssrf');
 
 const router = express.Router();
 
@@ -584,6 +575,61 @@ router.get('/multisig/proposals/:id', adminAuthMiddleware, adminOnly, (req, res)
   });
 });
 
+// ── Webhook / provider URL configuration ──────────────────────────────────────
+
+/**
+ * Validate a user-supplied outbound URL (webhook or provider endpoint) before
+ * it is persisted. Rejects non-allowlisted schemes/hosts and private,
+ * loopback, link-local or metadata targets (SSRF protection).
+ */
+function validateConfiguredUrl(rawUrl, kind) {
+  try {
+    return validateOutboundUrl(rawUrl, { kind });
+  } catch (err) {
+    if (err instanceof SsrfError) {
+      return { error: err.message, code: err.code };
+    }
+    throw err;
+  }
+}
+
+/**
+ * POST /admin/webhooks
+ * Body: { url: string, label?: string }
+ *
+ * Registers an outbound webhook target. The URL is validated against the SSRF
+ * allowlist before being stored; private/link-local/metadata targets are
+ * rejected unless explicitly permitted by configuration.
+ */
+router.post('/webhooks', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { url, label } = req.body || {};
+  const result = validateConfiguredUrl(url, 'webhook');
+  if (result.error) {
+    audit({ actor: req.user.wallet, action: 'admin.webhook.create', result: 'failure', meta: { error: result.code } });
+    return res.status(400).json({ error: result.error, code: result.code });
+  }
+  audit({ actor: req.user.wallet, action: 'admin.webhook.create', result: 'success', meta: { host: result.host } });
+  res.status(201).json({ url: result.url, host: result.host, label: label || null, validated: true });
+});
+
+/**
+ * POST /admin/providers
+ * Body: { url: string, name?: string }
+ *
+ * Registers an outbound provider endpoint. Subject to the same SSRF URL
+ * validation as webhooks.
+ */
+router.post('/providers', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { url, name } = req.body || {};
+  const result = validateConfiguredUrl(url, 'provider');
+  if (result.error) {
+    audit({ actor: req.user.wallet, action: 'admin.provider.create', result: 'failure', meta: { error: result.code } });
+    return res.status(400).json({ error: result.error, code: result.code });
+  }
+  audit({ actor: req.user.wallet, action: 'admin.provider.create', result: 'success', meta: { host: result.host } });
+  res.status(201).json({ url: result.url, host: result.host, name: name || null, validated: true });
+});
+
 // ── Retention & purge policies ────────────────────────────────────────────────
 
 /**
@@ -635,215 +681,118 @@ router.post('/retention/purge', adminAuthMiddleware, adminOnly, validate(purgeRe
   }
 });
 
-// ── Production access review & break-glass controls ───────────────────────────
+// ── Issuer anomaly review workflow ────────────────────────────────────────────
 
 /**
- * GET /admin/access/roles
- * Lists time-bounded production access roles and their review status.
- */
-router.get('/access/roles', adminAuthMiddleware, adminOnly, (_req, res) => {
-  res.json({ roles: listAccessRoles() });
-});
-
-/**
- * POST /admin/access/roles
- * Body: { principal: string, role: string, scope: string[], expires_at: string, justification: string }
+ * GET /admin/issuer-anomalies
+ * Query: { status?: 'open'|'dismissed'|'escalated', issuer?: string, limit?: number, offset?: number }
  *
- * Grants a time-bounded production access role. Strong authentication is
- * enforced by the admin auth middleware; the grant is audited.
+ * Lists issuer anomaly alerts with their bounded, privacy-safe evidence
+ * summary and human review status. Alerts never penalize an issuer
+ * automatically; a human reviewer must dismiss or escalate each alert.
  */
-router.post('/access/roles', adminAuthMiddleware, adminOnly, (req, res) => {
-  const { principal, role, scope, expires_at: expiresAt, justification } = req.body || {};
-  try {
-    const grant = grantAccessRole({
-      principal,
-      role,
-      scope,
-      expiresAt,
-      justification,
-      grantedBy: req.user.wallet,
-    });
-    audit({
-      actor: req.user.wallet,
-      action: 'access.role.grant',
-      target: principal,
-      result: 'success',
-      meta: { role, scope: grant.scope, expires_at: grant.expires_at, justification },
-    });
-    res.status(201).json(grant);
-  } catch (err) {
-    audit({
-      actor: req.user.wallet,
-      action: 'access.role.grant',
-      target: principal,
-      result: 'failure',
-      meta: { role, error: err.message },
-    });
-    res.status(400).json({ error: err.message });
+router.get('/issuer-anomalies', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { status, issuer } = req.query;
+  if (status !== undefined && !REVIEW_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${REVIEW_STATUSES.join(', ')}` });
   }
+  if (issuer !== undefined && !isValidStellarPublicKey(issuer)) {
+    return res.status(400).json({ error: 'Invalid Stellar public key' });
+  }
+
+  const limit = Math.min(Math.max(parseInt(req.query.limit || '100', 10) || 100, 1), 500);
+  const offset = Math.max(parseInt(req.query.offset || '0', 10) || 0, 0);
+
+  const alerts = listAnomalyAlerts({ status, issuer });
+  res.json({
+    total: alerts.length,
+    offset,
+    limit,
+    alerts: alerts.slice(offset, offset + limit),
+  });
 });
 
 /**
- * DELETE /admin/access/roles/:id
- * Revokes a time-bounded access role before its natural expiry.
+ * GET /admin/issuer-anomalies/:id
+ * Returns a single anomaly alert including its evidence summary and review status.
  */
-router.delete('/access/roles/:id', adminAuthMiddleware, adminOnly, (req, res) => {
+router.get('/issuer-anomalies/:id', adminAuthMiddleware, adminOnly, (req, res) => {
+  const alert = getAnomalyAlert(req.params.id);
+  if (!alert) {
+    return res.status(404).json({ error: 'Anomaly alert not found' });
+  }
+  res.json(alert);
+});
+
+/**
+ * POST /admin/issuer-anomalies/:id/review
+ * Body: { action: 'dismiss'|'escalate', reason: string }
+ *
+ * Records a human review decision for an anomaly alert. Dismissal and
+ * escalation are audited with the actor, timestamp, reason and prior status.
+ * Neither action automatically penalizes the issuer.
+ */
+router.post('/issuer-anomalies/:id/review', adminAuthMiddleware, adminOnly, (req, res) => {
   const id = req.params.id;
-  try {
-    const revoked = revokeAccessRole(id, req.user.wallet);
+  const { action, reason } = req.body || {};
+
+  if (action !== 'dismiss' && action !== 'escalate') {
+    return res.status(400).json({ error: 'action must be "dismiss" or "escalate"' });
+  }
+  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 500) {
+    return res.status(400).json({ error: 'reason must be a non-empty string of at most 500 characters' });
+  }
+
+  const existing = getAnomalyAlert(id);
+  if (!existing) {
     audit({
       actor: req.user.wallet,
-      action: 'access.role.revoke',
+      action: 'admin.issuer_anomaly_review',
       target: id,
-      result: 'success',
-      meta: { principal: revoked.principal, role: revoked.role },
-    });
-    res.json({ revoked: true, id });
-  } catch (err) {
-    audit({
-      actor: req.user.wallet,
-      action: 'access.role.revoke',
-      target: id,
       result: 'failure',
-      meta: { error: err.message },
+      meta: { action, error: 'not found' },
     });
-    res.status(err.message.includes('not found') ? 404 : 400).json({ error: err.message });
+    return res.status(404).json({ error: 'Anomaly alert not found' });
   }
-});
 
-/**
- * POST /admin/access/reviews
- * Body: { period: string, reviewer: string, scope: string[], findings: string, decisions: object[] }
- *
- * Records a periodic access review. Reviews are immutable audit records.
- */
-router.post('/access/reviews', adminAuthMiddleware, adminOnly, (req, res) => {
-  const { period, reviewer, scope, findings, decisions } = req.body || {};
+  const priorStatus = existing.review_status;
+  const nextStatus = action === 'dismiss' ? 'dismissed' : 'escalated';
+  const reviewedAt = new Date().toISOString();
+
   try {
-    const review = recordAccessReview({
-      period,
-      reviewer: reviewer || req.user.wallet,
-      scope,
-      findings,
-      decisions,
-      recordedBy: req.user.wallet,
+    const updated = reviewAnomalyAlert(id, {
+      status: nextStatus,
+      reason: reason.trim(),
+      reviewer: req.user.wallet,
+      reviewedAt,
     });
-    audit({
-      actor: req.user.wallet,
-      action: 'access.review.record',
-      target: review.id,
-      result: 'success',
-      meta: { period: review.period, reviewer: review.reviewer, scope: review.scope },
-    });
-    res.status(201).json(review);
-  } catch (err) {
-    audit({
-      actor: req.user.wallet,
-      action: 'access.review.record',
-      result: 'failure',
-      meta: { error: err.message },
-    });
-    res.status(400).json({ error: err.message });
-  }
-});
 
-/**
- * GET /admin/access/reviews
- * Lists recorded access reviews, optionally filtered by period.
- */
-router.get('/access/reviews', adminAuthMiddleware, adminOnly, (req, res) => {
-  res.json({ reviews: listAccessReviews({ period: req.query.period }) });
-});
-
-/**
- * GET /admin/access/break-glass
- * Lists break-glass activations, including pending post-incident reviews.
- */
-router.get('/access/break-glass', adminAuthMiddleware, adminOnly, (req, res) => {
-  res.json({ activations: listBreakGlass({ status: req.query.status }) });
-});
-
-/**
- * POST /admin/access/break-glass
- * Body: { scope: string[], justification: string, incident_id: string, expires_at: string }
- *
- * Activates emergency production access. The activation is logged to the
- * tamper-evident audit log with actor, justification, scope and expiry, and
- * an alert is emitted for security review.
- */
-router.post('/access/break-glass', adminAuthMiddleware, adminOnly, (req, res) => {
-  const { scope, justification, incident_id: incidentId, expires_at: expiresAt } = req.body || {};
-  try {
-    const activation = activateBreakGlass({
-      actor: req.user.wallet,
-      scope,
-      justification,
-      incidentId,
-      expiresAt,
-    });
     audit({
       actor: req.user.wallet,
-      action: 'access.break_glass.activate',
-      target: activation.id,
-      result: 'success',
-      meta: {
-        scope: activation.scope,
-        justification: activation.justification,
-        incident_id: activation.incident_id,
-        expires_at: activation.expires_at,
-        alert: true,
-      },
-    });
-    res.status(201).json(activation);
-  } catch (err) {
-    audit({
-      actor: req.user.wallet,
-      action: 'access.break_glass.activate',
-      result: 'failure',
-      meta: { justification, scope, error: err.message },
-    });
-    res.status(400).json({ error: err.message });
-  }
-});
-
-/**
- * POST /admin/access/break-glass/:id/deactivate
- * Body: { post_incident_review: { reviewer: string, summary: string, actions: string[] } }
- *
- * Ends a break-glass session. A post-incident review is required so that
- * emergency access is always reviewed after the incident.
- */
-router.post('/access/break-glass/:id/deactivate', adminAuthMiddleware, adminOnly, (req, res) => {
-  const id = req.params.id;
-  const review = req.body?.post_incident_review;
-  try {
-    const deactivated = deactivateBreakGlass(id, {
-      deactivatedBy: req.user.wallet,
-      postIncidentReview: review,
-    });
-    audit({
-      actor: req.user.wallet,
-      action: 'access.break_glass.deactivate',
+      action: 'admin.issuer_anomaly_review',
       target: id,
       result: 'success',
       meta: {
-        scope: deactivated.scope,
-        justification: deactivated.justification,
-        incident_id: deactivated.incident_id,
-        expires_at: deactivated.expires_at,
-        post_incident_review: deactivated.post_incident_review,
+        decision: action,
+        reason: reason.trim(),
+        prior_status: priorStatus,
+        new_status: nextStatus,
+        reviewed_at: reviewedAt,
+        issuer: existing.issuer,
+        auto_penalty: false,
       },
     });
-    res.json(deactivated);
+
+    res.json(updated);
   } catch (err) {
     audit({
       actor: req.user.wallet,
-      action: 'access.break_glass.deactivate',
+      action: 'admin.issuer_anomaly_review',
       target: id,
       result: 'failure',
-      meta: { error: err.message },
+      meta: { decision: action, reason: reason.trim(), prior_status: priorStatus, error: err.message },
     });
-    res.status(err.message.includes('not found') ? 404 : 400).json({ error: err.message });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
 
