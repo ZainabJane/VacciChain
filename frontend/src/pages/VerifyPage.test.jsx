@@ -59,6 +59,14 @@ function mockFetchEmpty() {
   });
 }
 
+function mockFetchWithIssuer(issuer) {
+  return vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({ records: [{ id: '1', issuer }] }),
+  });
+}
+
 function getInput() {
   return screen.getByRole('textbox');
 }
@@ -204,5 +212,73 @@ describe('VerifyPage', () => {
         expect(screen.queryByText(/valid-result/)).not.toBeInTheDocument();
       }
     });
+  });
+
+  it('renders verified issuer organization and location metadata with an accessible verified label', async () => {
+    const fetchMock = mockFetchWithIssuer({
+      name: 'St. Mary General Hospital',
+      location: 'Boston, MA',
+      verified: true,
+      source: 'registry',
+    });
+    global.fetch = fetchMock;
+
+    renderAt(`/verify?wallet=${VALID_WALLET}`);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByText(/St\. Mary General Hospital/)).toBeInTheDocument();
+    expect(screen.getByText(/Boston, MA/)).toBeInTheDocument();
+
+    const verifiedBadge = screen.getByText(/verified/i);
+    expect(verifiedBadge).toBeInTheDocument();
+    expect(verifiedBadge).toHaveAccessibleName(/verified/i);
+  });
+
+  it('clearly distinguishes unverified issuer display text from verified organization data', async () => {
+    const fetchMock = mockFetchWithIssuer({
+      name: 'Community Clinic (self-reported)',
+      location: 'Springfield, IL',
+      verified: false,
+      source: 'self-reported',
+    });
+    global.fetch = fetchMock;
+
+    renderAt(`/verify?wallet=${VALID_WALLET}`);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByText(/Community Clinic/)).toBeInTheDocument();
+    expect(screen.getByText(/Springfield, IL/)).toBeInTheDocument();
+
+    const unverifiedBadge = screen.getByText(/unverified/i);
+    expect(unverifiedBadge).toBeInTheDocument();
+    expect(unverifiedBadge).toHaveAccessibleName(/unverified/i);
+    expect(screen.queryByText(/^verified$/i)).not.toBeInTheDocument();
+  });
+
+  it('exposes accessible labels for issuer organization and location fields', async () => {
+    const fetchMock = mockFetchWithIssuer({
+      name: 'St. Mary General Hospital',
+      location: 'Boston, MA',
+      verified: true,
+      source: 'registry',
+    });
+    global.fetch = fetchMock;
+
+    renderAt(`/verify?wallet=${VALID_WALLET}`);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByLabelText(/organization/i)).toHaveTextContent(
+      /St\. Mary General Hospital/
+    );
+    expect(screen.getByLabelText(/location/i)).toHaveTextContent(/Boston, MA/);
   });
 });

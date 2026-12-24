@@ -8,6 +8,12 @@ const issuerMiddleware = require('../src/middleware/issuer');
 const { simulateContract } = require('../src/stellar/soroban');
 const config = require('../src/config');
 const StellarSdk = require('@stellar/stellar-sdk');
+const {
+  buildIssuerMetadata,
+  getIssuerMetadata,
+  updateIssuerMetadata,
+  METADATA_FIELDS
+} = require('../src/services/issuerMetadata');
 
 jest.mock('../src/stellar/soroban');
 
@@ -435,6 +441,120 @@ describe('Issuer Verification & Caching', () => {
           expect(outcome.reason).toBeInstanceOf(Error);
         }
       }
+  describe('issuer organization and location metadata governance', () => {
+    const verifiedRecord = {
+      organizationName: 'Verified Health Authority',
+      location: { country: 'US', city: 'Boston' },
+      displayText: 'Boston Community Clinic',
+      verified: true,
+      source: 'on-chain-registry',
+      updatedBy: 'admin-1',
+      updatedAt: '2024-01-01T00:00:00.000Z'
+    };
+
+    it('exposes verification status for organization and location metadata', () => {
+      const metadata = buildIssuerMetadata(verifiedRecord);
+
+      expect(metadata.verificationStatus).toBe('verified');
+      expect(metadata.organization).toEqual({
+        name: 'Verified Health Authority',
+        verified: true,
+        source: 'on-chain-registry'
+      });
+      expect(metadata.location).toEqual({
+        country: 'US',
+        city: 'Boston',
+        verified: true,
+        source: 'on-chain-registry'
+      });
+    });
+
+    it('distinguishes verified organization data from unverified display text', () => {
+      const metadata = buildIssuerMetadata({
+        ...verifiedRecord,
+        displayText: 'Unverified Clinic Name'
+      });
+
+      expect(metadata.organization.verified).toBe(true);
+      expect(metadata.location.verified).toBe(true);
+      expect(metadata.displayText).toEqual({
+        text: 'Unverified Clinic Name',
+        verified: false
+      });
+      expect(metadata.verificationStatus).toBe('verified');
+    });
+
+    it('marks metadata as unverified when no trusted source is present', () => {
+      const metadata = buildIssuerMetadata({
+        organizationName: 'Unknown Org',
+        location: { country: 'US' },
+        displayText: 'Unknown Org',
+        verified: false
+      });
+
+      expect(metadata.verificationStatus).toBe('unverified');
+      expect(metadata.organization.verified).toBe(false);
+      expect(metadata.location.verified).toBe(false);
+      expect(metadata.displayText.verified).toBe(false);
+    });
+
+    it('documents a trusted source, update permission, and audit policy for every field', () => {
+      expect(Array.isArray(METADATA_FIELDS)).toBe(true);
+      expect(METADATA_FIELDS.length).toBeGreaterThan(0);
+
+      for (const field of METADATA_FIELDS) {
+        expect(field).toEqual(
+          expect.objectContaining({
+            name: expect.any(String),
+            trustedSource: expect.any(String),
+            updatePermission: expect.any(String),
+            auditPolicy: expect.any(String)
+          })
+        );
+      }
+    });
+
+    it('rejects metadata updates from callers without update permission', async () => {
+      const result = await updateIssuerMetadata(gAddress, verifiedRecord, {
+        role: 'patient',
+        wallet: gAddress
+      });
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          ok: false,
+          error: expect.stringMatching(/permission/i)
+        })
+      );
+    });
+
+    it('records an audit entry when metadata is updated by an authorized caller', async () => {
+      const result = await updateIssuerMetadata(gAddress, verifiedRecord, {
+        role: 'admin',
+        wallet: gAddress
+      });
+
+      expect(result.ok).toBe(true);
+      expect(result.audit).toEqual(
+        expect.objectContaining({
+          actor: gAddress,
+          action: 'update',
+          fields: expect.any(Array)
+        })
+      );
+    });
+
+    it('returns metadata with verification status from getIssuerMetadata', async () => {
+      const metadata = await getIssuerMetadata(gAddress);
+
+      expect(metadata).toEqual(
+        expect.objectContaining({
+          verificationStatus: expect.stringMatching(/^(verified|unverified)$/),
+          organization: expect.objectContaining({ verified: expect.any(Boolean) }),
+          location: expect.objectContaining({ verified: expect.any(Boolean) }),
+          displayText: expect.objectContaining({ verified: false })
+        })
+      );
     });
   });
 });

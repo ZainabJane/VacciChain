@@ -274,6 +274,86 @@
     "dose_other": "{{count}} doses",
     "doseLabel": "Dose : {{dose}}"
   },
+  "issuerMetadata": {
+    "organization": "Organisation",
+    "organizationVerified": "Organisation vérifiée",
+    "organizationUnverified": "Organisation non vérifiée",
+    "location": "Lieu",
+    "locationVerified": "Lieu vérifié",
+    "locationUnverified": "Lieu non vérifié",
+    "verifiedBadge": "Vérifié",
+    "unverifiedBadge": "Non vérifié",
+    "verifiedDescription": "Ces informations proviennent d'une source de confiance et ont été vérifiées.",
+    "unverifiedDescription": "Ce texte est fourni à titre indicatif par l'émetteur et n'a pas été vérifié.",
+    "sourceLabel": "Source",
+    "source": {
+      "registry": "Registre des émetteurs",
+      "issuerProvided": "Fourni par l'émetteur",
+      "unknown": "Source inconnue"
+    },
+    "lastUpdated": "Dernière mise à jour : {{date}}",
+    "notProvided": "Non renseigné",
+    "ariaLabel": {
+      "verified": "{{field}} : {{value}}. Vérifié.",
+      "unverified": "{{field}} : {{value}}. Non vérifié."
+    }
+  },
+  "recordStatus": {
+    "active": "Actif",
+    "activeDescription": "Ce dossier est actif et peut être présenté comme preuve de vaccination.",
+    "corrected": "Corrigé",
+    "correctedDescription": "Ce dossier a été corrigé. Consultez la version la plus récente.",
+    "revoked": "Révoqué",
+    "revokedDescription": "Ce dossier a été révoqué et ne doit pas être présenté comme actif.",
+    "missing": "Manquant",
+    "missingDescription": "Ce dossier est manquant ou introuvable et ne doit pas être présenté comme actif.",
+    "superseded": "Remplacé",
+    "supersededDescription": "Ce dossier a été remplacé par une version plus récente.",
+    "unknown": "Statut inconnu",
+    "unknownDescription": "Le statut de ce dossier n'a pas pu être déterminé."
+  },
+  "timeline": {
+    "title": "Historique du dossier",
+    "ariaLabel": "Historique chronologique des événements du dossier de vaccination",
+    "empty": "Aucun événement à afficher pour le moment.",
+    "loading": "Chargement de l'historique…",
+    "error": "Impossible de charger l'historique : {{message}}",
+    "retry": "Réessayer",
+    "eventCount_one": "{{count}} événement",
+    "eventCount_other": "{{count}} événements",
+    "event": {
+      "issued": "Vaccination enregistrée",
+      "corrected": "Dossier corrigé",
+      "revoked": "Dossier révoqué",
+      "restored": "Dossier rétabli",
+      "missing": "Dossier manquant",
+      "unknown": "Événement"
+    },
+    "eventDescription": {
+      "issued": "Un dossier de vaccination a été émis.",
+      "corrected": "Les informations de ce dossier ont été corrigées.",
+      "revoked": "Ce dossier a été révoqué et n'est plus actif.",
+      "restored": "Ce dossier a été rétabli et est de nouveau actif.",
+      "missing": "Ce dossier est introuvable et ne doit pas être présenté comme actif.",
+      "unknown": "Un événement a été enregistré pour ce dossier."
+    },
+    "issuer": "Émetteur : {{issuer}}",
+    "issuerUnknown": "Émetteur inconnu",
+    "date": "Date : {{date}}",
+    "dateUnknown": "Date non disponible",
+    "status": "Statut actuel : {{status}}",
+    "provenance": "Provenance : {{source}}",
+    "provenanceOnChain": "Registre on-chain",
+    "provenanceOffChain": "Source hors chaîne",
+    "provenanceUnknown": "Provenance inconnue",
+    "txHash": "Transaction : {{hash}}",
+    "viewExplorer": "Voir la transaction sur l'explorateur Stellar (nouvel onglet)",
+    "current": "Événement le plus récent",
+    "notActiveNotice": "Ce dossier n'est pas actif. Ne le présentez pas comme preuve de vaccination.",
+    "ariaLabel": {
+      "event": "{{event}}, {{date}}, émetteur {{issuer}}, statut {{status}}"
+    }
+  },
   "badge": {
     "statusLabel": "Statut",
     "verified": "Vérifié : {{count}} dossier",

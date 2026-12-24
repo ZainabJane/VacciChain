@@ -837,6 +837,16 @@ describe('Admin Issuer Endpoints', () => {
       ownerToken = makeOwnerToken('GOWNER');
       otherOwnerToken = makeOwnerToken('GOTHER');
     });
+  // ── Issuer metadata governance (#229) ─────────────────────────────────────
+
+  describe('issuer metadata governance', () => {
+    const auditLogger = require('../src/audit/auditLogger');
+    const TRUSTED_SOURCE = 'admin-registry';
+    const metadataPayload = {
+      organizationName: 'Example Health Organization',
+      location: { country: 'US', city: 'Springfield' },
+      trustedSource: TRUSTED_SOURCE,
+    };
 
     beforeEach(() => {
       jest.clearAllMocks();
@@ -1333,6 +1343,118 @@ describe('Admin Issuer Endpoints', () => {
         expect(record).toHaveProperty('timestamp');
         expect(JSON.stringify(record)).not.toContain(ownerToken);
       });
+    });
+
+    it('allows an admin to update issuer metadata', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(metadataPayload);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        address: VALID_ISSUER_ADDRESS,
+        organizationName: metadataPayload.organizationName,
+        location: metadataPayload.location,
+      });
+    });
+
+    it('records the trusted source for metadata updates', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(metadataPayload);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('trustedSource', TRUSTED_SOURCE);
+      expect(res.body).toHaveProperty('verified', true);
+    });
+
+    it('writes an audit record for metadata updates', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('X-Request-Id', 'req-metadata-1')
+        .send(metadataPayload);
+
+      expect(res.status).toBe(200);
+      expect(auditLogger.writeAuditRecord).toHaveBeenCalled();
+      const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+      expect(record).toHaveProperty('actor', 'GADMIN');
+      expect(record).toHaveProperty('requestId', 'req-metadata-1');
+      expect(record).toHaveProperty('action', 'issuer.metadata.update');
+      expect(record).toHaveProperty('outcome', 'success');
+      expect(record).toHaveProperty('timestamp');
+    });
+
+    it('rejects metadata updates from an issuer role', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .set('Authorization', `Bearer ${issuerToken}`)
+        .send(metadataPayload);
+
+      expect(res.status).toBe(403);
+    });
+
+    it('rejects metadata updates from a patient role', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .set('Authorization', `Bearer ${patientToken}`)
+        .send(metadataPayload);
+
+      expect(res.status).toBe(403);
+    });
+
+    it('rejects unauthenticated metadata updates', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .send(metadataPayload);
+
+      expect(res.status).toBe(401);
+    });
+
+    it('rejects metadata updates with an invalid Stellar address', async () => {
+      const res = await request(app)
+        .put('/v1/admin/issuers/bad-address/metadata')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(metadataPayload);
+
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects metadata updates missing a trusted source', async () => {
+      const res = await request(app)
+        .put(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}/metadata`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ organizationName: 'Example Health Organization' });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('records failed metadata updates with a failure outcome', async () => {
+      const res = await request(app)
+        .put('/v1/admin/issuers/bad-address/metadata')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('X-Request-Id', 'req-metadata-fail-1')
+        .send(metadataPayload);
+
+      expect(res.status).toBe(400);
+      expect(auditLogger.writeAuditRecord).toHaveBeenCalled();
+      const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+      expect(record).toHaveProperty('action', 'issuer.metadata.update');
+      expect(record).toHaveProperty('outcome', 'failure');
+      expect(record).toHaveProperty('requestId', 'req-metadata-fail-1');
+    });
+
+    it('distinguishes verified organization data from unverified display text', async () => {
+      const res = await request(app)
+        .get(`/v1/admin/issuers/${VALID_ISSUER_ADDRESS}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('verifiedOrganization');
+      expect(res.body).toHaveProperty('displayText');
+      expect(res.body.displayText).toHaveProperty('verified', false);
     });
   });
 });

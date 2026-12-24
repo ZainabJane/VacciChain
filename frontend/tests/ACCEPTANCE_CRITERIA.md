@@ -1,4 +1,79 @@
-# XSS Security Tests - Acceptance Criteria Verification
+# Acceptance Criteria Verification
+
+This document verifies that all acceptance criteria have been met for the XSS security testing requirements and defines the end-to-end user stories for the core VacciChain journeys (Backlog #222).
+
+---
+
+## Core Journey User Stories (Backlog #222)
+
+Each story below defines **actors**, **preconditions**, **success path**, **failure path**, and **privacy expectations**, and maps to the browser or API integration test that exercises it. Story IDs are referenced in test names (e.g. `US-1`) so coverage can be traced from requirement to test.
+
+### US-1: Issuer Onboarding
+
+**Story**: As a new issuer, I want to connect my wallet and register my issuing authority so that I can issue vaccination records.
+
+| Field | Detail |
+|-------|--------|
+| **Actors** | Issuer (wallet holder), VacciChain frontend, backend API |
+| **Preconditions** | Issuer has a funded Stellar wallet; backend is reachable; issuer is not yet registered |
+| **Success path** | 1. Issuer opens the issuer page. 2. Connects wallet (public key only). 3. Submits registration. 4. Backend records the issuer and returns success. 5. UI shows the issuer as active. |
+| **Failure path** | Wallet connection rejected → clear error, no registration attempted. Backend rejects (duplicate/invalid key) → error surfaced, issuer remains unregistered. |
+| **Privacy expectations** | Only the public wallet address is transmitted; no private keys or seed phrases are ever requested, logged, or stored. No PII is collected during onboarding. |
+| **Mapped tests** | `tests/issuer-onboarding.spec.js` (browser: wallet connect + registration flow), `tests/api/issuers.spec.js` (API: registration success/duplicate rejection) |
+
+### US-2: Vaccination Record Issuance
+
+**Story**: As a registered issuer, I want to issue a vaccination record to a patient's wallet so that the patient holds a verifiable credential.
+
+| Field | Detail |
+|-------|--------|
+| **Actors** | Registered issuer, patient (wallet recipient), VacciChain frontend, backend API |
+| **Preconditions** | Issuer is registered (US-1); patient wallet address is known; issuer is authenticated |
+| **Success path** | 1. Issuer fills the issuance form (vaccine name, patient wallet, date). 2. Submits. 3. Backend mints/records the credential. 4. UI confirms issuance and shows the new record. |
+| **Failure path** | Missing/invalid fields → inline validation, no request sent. Backend rejects (unregistered issuer, invalid patient address) → error shown, no record created. |
+| **Privacy expectations** | Only the minimum fields required for the credential are sent. Vaccine name and wallet address are rendered as plain text (no HTML interpretation). No patient PII beyond the wallet address is stored. |
+| **Mapped tests** | `tests/issuance.spec.js` (browser: form validation + successful issuance), `tests/api/vaccination.spec.js` (API: issuance success and rejection cases), `tests/xss-security.spec.js` (rendering safety of issued fields) |
+
+### US-3: Patient Access to Credentials
+
+**Story**: As a patient, I want to view my vaccination credentials by wallet address so that I can present proof of vaccination.
+
+| Field | Detail |
+|-------|--------|
+| **Actors** | Patient (wallet holder), VacciChain frontend, backend API |
+| **Preconditions** | Patient has at least one issued credential (US-2); patient knows their wallet address |
+| **Success path** | 1. Patient opens the patient dashboard. 2. Enters/connects wallet address. 3. Dashboard lists all credentials for that wallet. 4. Each card shows vaccine name, issuer, and date. |
+| **Failure path** | Unknown wallet or no records → empty-state message, no error crash. Backend unavailable → retry/error message, no stale or fabricated data shown. |
+| **Privacy expectations** | Dashboard only returns records for the requested wallet. Wallet address and record fields are escaped as text. No cross-wallet data leakage; no private keys requested. |
+| **Mapped tests** | `tests/patient-access.spec.js` (browser: dashboard listing + empty state), `tests/api/vaccination.spec.js` (API: records scoped to wallet), `tests/xss-security-simplified.spec.js` (escaped rendering of wallet/record fields) |
+
+### US-4: Credential Verification
+
+**Story**: As a verifier (e.g. clinic or employer), I want to verify a presented credential so that I can trust it is authentic and unmodified.
+
+| Field | Detail |
+|-------|--------|
+| **Actors** | Verifier, VacciChain frontend, backend/verification API |
+| **Preconditions** | A credential exists (US-2); verifier has the credential identifier or patient wallet address |
+| **Success path** | 1. Verifier opens the verify page. 2. Submits credential ID or wallet address. 3. Backend validates the credential. 4. UI shows a verified result with issuer and date. |
+| **Failure path** | Invalid/unknown credential → explicit "not verified" result. Tampered or malformed input → rejected safely, no execution of injected content. Backend error → verification inconclusive, not falsely "verified". |
+| **Privacy expectations** | Verification reveals only the minimum needed to confirm authenticity (issuer, vaccine, date). No patient PII beyond what the credential already exposes. Injected payloads in inputs are rendered as text, never executed. |
+| **Mapped tests** | `tests/verification.spec.js` (browser: verify success + invalid credential), `tests/api/verify.spec.js` (API: valid/invalid/tampered credential responses), `tests/xss-security.spec.js` (URL/input XSS protection on verify page) |
+
+### Story-to-Test Traceability Matrix
+
+| Story | Browser Test | API Integration Test | XSS/Safety Test |
+|-------|--------------|----------------------|-----------------|
+| US-1 Onboarding | `issuer-onboarding.spec.js` | `api/issuers.spec.js` | — |
+| US-2 Issuance | `issuance.spec.js` | `api/vaccination.spec.js` | `xss-security.spec.js` |
+| US-3 Patient Access | `patient-access.spec.js` | `api/vaccination.spec.js` | `xss-security-simplified.spec.js` |
+| US-4 Verification | `verification.spec.js` | `api/verify.spec.js` | `xss-security.spec.js` |
+
+> Note: Test file paths above are the target locations for the critical acceptance examples. Where a listed file does not yet exist, the corresponding example is tracked as a follow-up test task under Backlog #222.
+
+---
+
+## XSS Security Tests - Acceptance Criteria Verification
 
 This document verifies that all acceptance criteria have been met for the XSS security testing requirements.
 

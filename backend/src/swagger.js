@@ -163,6 +163,117 @@ const options = {
           description:
             'Issuer lifecycle state. Allowed transitions: pending -> active, active -> revoked, revoked -> active (re-add). Repeated identical operations are idempotent; disallowed transitions return an error.',
         },
+        IssuerMetadataSource: {
+          type: 'string',
+          enum: ['registry', 'admin_verified', 'self_reported'],
+          description:
+            'Trusted source of an issuer metadata field. "registry" values come from an authoritative registry import, "admin_verified" values were reviewed and approved by an administrator, and "self_reported" values are unverified display text supplied by the issuer.',
+        },
+        IssuerMetadataField: {
+          type: 'object',
+          description:
+            'A single governed issuer metadata field (name, location, etc.). Carries its trusted source, the permission required to update it, and whether it is verified for display to patients and verifiers.',
+          required: ['value', 'source', 'verified'],
+          properties: {
+            value: {
+              type: 'string',
+              nullable: true,
+              description: 'Current value of the field. Null when the field has not been provided.',
+            },
+            source: {
+              $ref: '#/components/schemas/IssuerMetadataSource',
+            },
+            verified: {
+              type: 'boolean',
+              description:
+                'True only when the value comes from a trusted source (registry or admin_verified). Unverified (self_reported) values must be clearly distinguished from verified organization data in user-facing records.',
+            },
+            update_permission: {
+              type: 'string',
+              description:
+                'Permission required to update this field (e.g. "issuer:update_metadata" for self-reported fields, "admin:verify_issuer_metadata" for verified fields).',
+            },
+            updated_by: {
+              type: 'string',
+              nullable: true,
+              description: 'Actor that last updated the field (issuer address or admin identifier).',
+            },
+            updated_at: {
+              type: 'string',
+              format: 'date-time',
+              nullable: true,
+              description: 'Timestamp of the last update to this field.',
+            },
+            verified_at: {
+              type: 'string',
+              format: 'date-time',
+              nullable: true,
+              description: 'Timestamp at which the value was last verified, if verified.',
+            },
+            verified_by: {
+              type: 'string',
+              nullable: true,
+              description: 'Actor that verified the value, if verified.',
+            },
+          },
+        },
+        IssuerLocation: {
+          type: 'object',
+          description:
+            'Governed location metadata for an issuer. Each sub-field is tracked independently so verified and unverified data can be distinguished.',
+          properties: {
+            country: {
+              $ref: '#/components/schemas/IssuerMetadataField',
+            },
+            region: {
+              $ref: '#/components/schemas/IssuerMetadataField',
+            },
+            city: {
+              $ref: '#/components/schemas/IssuerMetadataField',
+            },
+            address_line: {
+              $ref: '#/components/schemas/IssuerMetadataField',
+            },
+            postal_code: {
+              $ref: '#/components/schemas/IssuerMetadataField',
+            },
+          },
+        },
+        IssuerMetadataAuditEntry: {
+          type: 'object',
+          description:
+            'Immutable audit record for a change to issuer metadata. Every update to a governed field must produce one entry.',
+          required: ['field', 'changed_at'],
+          properties: {
+            field: {
+              type: 'string',
+              description: 'Metadata field that changed (e.g. "name", "location.city").',
+            },
+            previous_value: {
+              type: 'string',
+              nullable: true,
+            },
+            new_value: {
+              type: 'string',
+              nullable: true,
+            },
+            source: {
+              $ref: '#/components/schemas/IssuerMetadataSource',
+            },
+            changed_by: {
+              type: 'string',
+              description: 'Actor that performed the change.',
+            },
+            changed_at: {
+              type: 'string',
+              format: 'date-time',
+            },
+            reason: {
+              type: 'string',
+              nullable: true,
+            },
+          },
+        },
         Issuer: {
           type: 'object',
           properties: {
@@ -171,11 +282,126 @@ const options = {
             },
             name: {
               type: 'string',
+              description:
+                'Display name of the issuer. Prefer the governed "metadata.name" field when present; this top-level value is retained for backwards compatibility.',
             },
             state: {
               $ref: '#/components/schemas/IssuerState',
             },
+            metadata: {
+              type: 'object',
+              description:
+                'Governed issuer metadata. Each field records its trusted source, update permission, and verification status so verified organization data can be distinguished from unverified display text.',
+              properties: {
+                name: {
+                  $ref: '#/components/schemas/IssuerMetadataField',
+                },
+                location: {
+                  $ref: '#/components/schemas/IssuerLocation',
+                },
+              },
+            },
             updated_at: {
+              type: 'string',
+              format: 'date-time',
+            },
+          },
+        },
+        RecordHistoryEventType: {
+          type: 'string',
+          enum: ['issued', 'corrected', 'revoked', 'missing'],
+          description:
+            'Kind of event in a patient record history timeline. "missing" marks a record that is expected but not present; "corrected" marks a superseding correction of a prior record.',
+        },
+        RecordHistoryEvent: {
+          type: 'object',
+          description:
+            'A single entry in a patient-friendly record history timeline. Events are ordered chronologically with a stable tie-breaker so the timeline is deterministic.',
+          required: ['event_type', 'occurred_at', 'status'],
+          properties: {
+            event_id: {
+              type: 'string',
+              description: 'Stable identifier for the event, used as a tie-breaker when timestamps are equal.',
+            },
+            event_type: {
+              $ref: '#/components/schemas/RecordHistoryEventType',
+            },
+            record_id: {
+              type: 'string',
+              nullable: true,
+              description: 'Identifier of the vaccination record this event refers to.',
+            },
+            vaccine_name: {
+              type: 'string',
+              nullable: true,
+            },
+            dose_number: {
+              type: 'integer',
+              nullable: true,
+            },
+            date_administered: {
+              type: 'string',
+              format: 'date',
+              nullable: true,
+              description: 'Date the dose was administered (date-only, YYYY-MM-DD).',
+            },
+            occurred_at: {
+              type: 'string',
+              format: 'date-time',
+              description: 'When the event occurred, normalized to UTC.',
+            },
+            issuer: {
+              type: 'string',
+              description: 'Issuer that issued or revoked the record.',
+            },
+            issuer_name: {
+              type: 'string',
+              nullable: true,
+              description: 'Display name of the issuer, with verification status available via issuer_verified.',
+            },
+            issuer_verified: {
+              type: 'boolean',
+              description:
+                'Whether the issuer name shown for this event comes from verified organization data. False indicates unverified display text.',
+            },
+            status: {
+              type: 'string',
+              enum: ['active', 'corrected', 'revoked', 'missing'],
+              description:
+                'Current status of the record as of this event. Missing, corrected, or revoked records must never be presented as active.',
+            },
+            provenance: {
+              type: 'string',
+              description: 'Where the event data came from (e.g. "on_chain", "issuer_api", "admin_correction").',
+            },
+            reason: {
+              type: 'string',
+              nullable: true,
+              description: 'Reason for a revocation or correction, when applicable.',
+            },
+            supersedes_event_id: {
+              type: 'string',
+              nullable: true,
+              description: 'For corrections, the event_id of the event being superseded.',
+            },
+          },
+        },
+        RecordHistoryTimeline: {
+          type: 'object',
+          description:
+            'Chronological history of a patient\'s vaccination and revocation events. Ordered by occurred_at ascending, then event_id ascending for stable ordering.',
+          required: ['patient_id', 'events'],
+          properties: {
+            patient_id: {
+              type: 'string',
+            },
+            events: {
+              type: 'array',
+              items: {
+                $ref: '#/components/schemas/RecordHistoryEvent',
+              },
+            },
+            generated_at: {
               type: 'string',
               format: 'date-time',
             },

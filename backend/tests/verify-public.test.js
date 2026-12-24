@@ -250,6 +250,8 @@ describe('GET /verify/public/:wallet', () => {
         'dateAdministered',
         'issuer',
         'verified',
+        'issuer_metadata',
+        'issuerMetadata',
       ];
 
       const res = await request(app)
@@ -260,6 +262,73 @@ describe('GET /verify/public/:wallet', () => {
               const keys = Object.keys(record);
               for (const key of keys) {
                 expect(permittedFields).toContain(key);
+              }
+            }
+          }
+        });
+
+      expect(res.status).not.toBe(400);
+    });
+  });
+
+  describe('Issuer metadata governance', () => {
+    const validWallet = 'GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJJBBX7UYXNMWX5UXVJ5BNLHF';
+
+    // Metadata verification statuses documented for the public API boundary:
+    // - verified:   organization name/location matched a trusted registry source
+    // - unverified: display text supplied by the issuer but not yet confirmed
+    // - absent:     no issuer metadata available for the record
+    const metadataStatuses = ['verified', 'unverified', 'absent'];
+
+    it('should expose issuer metadata verification status on each record', async () => {
+      const res = await request(app)
+        .get(`/v1/verify/public/${validWallet}`)
+        .expect((res) => {
+          if (res.status === 200 && Array.isArray(res.body.records)) {
+            for (const record of res.body.records) {
+              const metadata = record.issuer_metadata || record.issuerMetadata;
+              if (metadata !== undefined) {
+                expect(metadata).toHaveProperty('verification_status');
+                expect(metadataStatuses).toContain(metadata.verification_status);
+              }
+            }
+          }
+        });
+
+      expect(res.status).not.toBe(400);
+    });
+
+    it('should not present unverified display text as verified organization data', async () => {
+      const res = await request(app)
+        .get(`/v1/verify/public/${validWallet}`)
+        .expect((res) => {
+          if (res.status === 200 && Array.isArray(res.body.records)) {
+            for (const record of res.body.records) {
+              const metadata = record.issuer_metadata || record.issuerMetadata;
+              if (metadata && metadata.verification_status === 'unverified') {
+                // Unverified display text must be clearly flagged and must not
+                // be labelled as a verified organization.
+                expect(metadata.verified).not.toBe(true);
+                expect(metadata.organization_verified).not.toBe(true);
+                expect(metadata.organizationVerified).not.toBe(true);
+              }
+            }
+          }
+        });
+
+      expect(res.status).not.toBe(400);
+    });
+
+    it('should distinguish verified organization data from unverified display text', async () => {
+      const res = await request(app)
+        .get(`/v1/verify/public/${validWallet}`)
+        .expect((res) => {
+          if (res.status === 200 && Array.isArray(res.body.records)) {
+            for (const record of res.body.records) {
+              const metadata = record.issuer_metadata || record.issuerMetadata;
+              if (metadata && metadata.verification_status === 'verified') {
+                expect(metadata).toHaveProperty('organization_name');
+                expect(metadata).toHaveProperty('location');
               }
             }
           }

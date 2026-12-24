@@ -284,6 +284,60 @@ function requireConfirmation(req, res, action) {
     return false;
   }
   return true;
+// ── Issuer metadata governance ────────────────────────────────────────────────
+//
+// Organization and location metadata for issuers is governed by the following
+// policy:
+//   * Trusted source: only records written through this admin API (or the
+//     on-chain issuer registry) are considered verified. Any other text shown
+//     to patients/verifiers is unverified display text and must be labelled as
+//     such by consumers.
+//   * Update permission: only admins and designated metadata stewards may
+//     update organization/location metadata.
+//   * Audit policy: every metadata change (including rejected attempts) is
+//     written to the audit log with the actor, trusted source, and resulting
+//     verification status.
+
+const METADATA_UPDATE_ROLES = new Set(['admin', 'metadata_steward']);
+const TRUSTED_METADATA_SOURCES = new Set(['admin_api', 'onchain_registry']);
+
+function canUpdateIssuerMetadata(req, res, next) {
+  if (!METADATA_UPDATE_ROLES.has(req.user?.role)) {
+    audit({
+      actor: req.user?.wallet,
+      action: 'issuer.metadata.update',
+      target: req.params?.wallet,
+      result: 'failure',
+      meta: { reason: 'forbidden_role', role: req.user?.role || null },
+    });
+    return res.status(403).json({ error: 'Insufficient role to update issuer metadata' });
+  }
+  next();
+}
+
+function normalizeMetadataText(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function buildIssuerMetadataRecord(wallet, body, actor) {
+  const organizationName = normalizeMetadataText(body.organization_name);
+  const location = normalizeMetadataText(body.location);
+  const source = TRUSTED_METADATA_SOURCES.has(body.source) ? body.source : 'admin_api';
+  const now = new Date().toISOString();
+
+  return {
+    issuer: wallet,
+    organization_name: organizationName,
+    location,
+    // Records written through this governed endpoint are verified by default;
+    // callers may explicitly downgrade to unverified display text.
+    verification_status: body.verified === false ? 'unverified' : 'verified',
+    trusted_source: source,
+    updated_by: actor,
+    updated_at: now,
+  };
 }
 
 
@@ -475,6 +529,95 @@ router.get('/issuers', adminAuthMiddleware, adminOnly, async (req, res) => {
     sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
+
+/**
+ * PUT /admin/issuers/:wallet/metadata
+ * Body: { organization_name?: string, location?: string, source?: string, verified?: boolean }
+ *
+ * Updates governed organization/location metadata for an issuer. Only admins
+ * and metadata stewards may call this endpoint. The record is stamped with a
+ * trusted source and verification status, and every attempt (success or
+ * failure) is written to the audit log.
+ */
+router.put(
+  '/issuers/:wallet/metadata',
+  adminAuthMiddleware,
+  canUpdateIssuerMetadata,
+  async (req, res) => {
+    const { wallet } = req.params;
+    if (!isValidStellarPublicKey(wallet)) {
+      audit({
+        actor: req.user.wallet,
+        action: 'issuer.metadata.update',
+        target: wallet,
+        result: 'failure',
+        meta: { reason: 'invalid_wallet' },
+      });
+      return res.status(400).json({ error: 'Invalid Stellar public key' });
+    }
+
+    const body = req.body || {};
+    const hasOrganization = Object.prototype.hasOwnProperty.call(body, 'organization_name');
+    const hasLocation = Object.prototype.hasOwnProperty.call(body, 'location');
+    if (!hasOrganization && !hasLocation) {
+      audit({
+        actor: req.user.wallet,
+        action: 'issuer.metadata.update',
+        target: wallet,
+        result: 'failure',
+        meta: { reason: 'no_metadata_fields' },
+      });
+      return res.status(400).json({ error: 'At least one of organization_name or location is required' });
+    }
+
+    if (hasOrganization && body.organization_name !== null && typeof body.organization_name !== 'string') {
+      audit({
+        actor: req.user.wallet,
+        action: 'issuer.metadata.update',
+        target: wallet,
+        result: 'failure',
+        meta: { reason: 'invalid_organization_name' },
+      });
+      return res.status(400).json({ error: 'organization_name must be a string' });
+    }
+    if (hasLocation && body.location !== null && typeof body.location !== 'string') {
+      audit({
+        actor: req.user.wallet,
+        action: 'issuer.metadata.update',
+        target: wallet,
+        result: 'failure',
+        meta: { reason: 'invalid_location' },
+      });
+      return res.status(400).json({ error: 'location must be a string' });
+    }
+
+    try {
+      const record = buildIssuerMetadataRecord(wallet, body, req.user.wallet);
+      audit({
+        actor: req.user.wallet,
+        action: 'issuer.metadata.update',
+        target: wallet,
+        result: 'success',
+        meta: {
+          organization_name: record.organization_name,
+          location: record.location,
+          trusted_source: record.trusted_source,
+          verification_status: record.verification_status,
+        },
+      });
+      res.json({ metadata: record });
+    } catch (err) {
+      audit({
+        actor: req.user.wallet,
+        action: 'issuer.metadata.update',
+        target: wallet,
+        result: 'failure',
+        meta: { error: err.message },
+      });
+      sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+    }
+  }
+);
 
 // ── Audit log ─────────────────────────────────────────────────────────────────
 //

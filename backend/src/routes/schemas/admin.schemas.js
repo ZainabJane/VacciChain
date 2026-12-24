@@ -418,6 +418,149 @@ const credentialsQuerySchema = withDepthLimit(z.object({
   })
     .optional()
     .describe('Filter by verifier integration name'),
+// Issuer organization & location metadata governance (Backlog #229)
+// ---------------------------------------------------------------------------
+
+/**
+ * Trusted sources that may assert issuer organization/location metadata.
+ * Only metadata attributed to one of these sources can be marked verified.
+ */
+const ISSUER_METADATA_TRUSTED_SOURCES = [
+  'admin_manual',
+  'issuer_self_attestation',
+  'regulatory_registry',
+  'partner_verification',
+];
+
+/**
+ * Verification lifecycle for issuer metadata.
+ * - unverified: display text only, never shown as authoritative
+ * - pending: submitted for review, still treated as unverified
+ * - verified: confirmed against a trusted source
+ * - rejected: failed verification, must not be shown as verified
+ * - revoked: previously verified, trust withdrawn
+ */
+const ISSUER_METADATA_VERIFICATION_STATUSES = [
+  'unverified',
+  'pending',
+  'verified',
+  'rejected',
+  'revoked',
+];
+
+/**
+ * Roles permitted to update issuer metadata. Updates from any other
+ * principal must be rejected by the route handler.
+ */
+const ISSUER_METADATA_UPDATE_PERMISSIONS = [
+  'admin',
+  'issuer_owner',
+  'compliance_officer',
+];
+
+/**
+ * Audit policies governing how metadata changes are recorded.
+ * - standard: record actor, timestamp and diff
+ * - enhanced: record actor, timestamp, diff and justification
+ * - immutable: enhanced plus a permanent lock on the field value
+ */
+const ISSUER_METADATA_AUDIT_POLICIES = [
+  'standard',
+  'enhanced',
+  'immutable',
+];
+
+const issuerOrganizationNameSchema = boundedString({
+  min: 1,
+  max: LIMITS.MEDIUM_STRING_MAX,
+  label: 'organization_name',
+}).describe('Verified organization name for the issuer');
+
+const issuerDisplayNameSchema = boundedString({
+  min: 1,
+  max: LIMITS.MEDIUM_STRING_MAX,
+  label: 'display_name',
+}).describe('Unverified display text shown alongside the verified name');
+
+const issuerLocationSchema = withDepthLimit(z.object({
+  country_code: z.string()
+    .length(2, 'country_code must be a 2-letter ISO 3166-1 alpha-2 code')
+    .regex(/^[A-Z]{2}$/, 'country_code must be uppercase ISO 3166-1 alpha-2')
+    .describe('ISO 3166-1 alpha-2 country code'),
+  region: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'region',
+  }).optional()
+    .describe('Optional region/state name'),
+  city: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'city',
+  }).optional()
+    .describe('Optional city name'),
+  address_line: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'address_line',
+  }).optional()
+    .describe('Optional street address line'),
+  postal_code: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'postal_code',
+  }).optional()
+    .describe('Optional postal code'),
+}).strict());
+
+/**
+ * Update issuer organization and location metadata.
+ * Enforces that verified metadata carries a trusted source and that
+ * unverified display text is explicitly distinguished from verified data.
+ */
+const updateIssuerMetadataSchema = withDepthLimit(z.object({
+  issuer_address: stellarPublicKeySchema
+    .describe('Stellar public key of the issuer whose metadata is updated'),
+  organization_name: issuerOrganizationNameSchema.optional(),
+  display_name: issuerDisplayNameSchema.optional(),
+  location: issuerLocationSchema.optional(),
+  trusted_source: z.enum(ISSUER_METADATA_TRUSTED_SOURCES)
+    .describe('Trusted source asserting this metadata'),
+  verification_status: z.enum(ISSUER_METADATA_VERIFICATION_STATUSES)
+    .describe('Verification status of the metadata'),
+  update_permission: z.enum(ISSUER_METADATA_UPDATE_PERMISSIONS)
+    .describe('Role permitted to apply this update'),
+  audit_policy: z.enum(ISSUER_METADATA_AUDIT_POLICIES)
+    .describe('Audit policy applied to this metadata change'),
+  justification: boundedString({
+    min: 1,
+    max: 1024,
+    label: 'justification',
+  }).optional()
+    .describe('Justification required for enhanced/immutable audit policies'),
+}).strict().refine(
+  (data) => data.organization_name !== undefined
+    || data.display_name !== undefined
+    || data.location !== undefined,
+  { message: 'At least one of organization_name, display_name or location must be provided' }
+).refine(
+  (data) => data.verification_status !== 'verified'
+    || data.trusted_source !== 'issuer_self_attestation',
+  { message: 'verified metadata must come from a trusted source other than issuer_self_attestation' }
+).refine(
+  (data) => data.audit_policy === 'standard' || Boolean(data.justification),
+  { message: 'justification is required for enhanced and immutable audit policies' }
+));
+
+/**
+ * Query issuer metadata records, optionally filtered by verification status.
+ */
+const issuerMetadataQuerySchema = withDepthLimit(z.object({
+  limit: paginationLimitSchema,
+  offset: paginationOffsetSchema,
+  issuer_address: stellarPublicKeySchema.optional(),
+  verification_status: z.enum(ISSUER_METADATA_VERIFICATION_STATUSES).optional(),
+  trusted_source: z.enum(ISSUER_METADATA_TRUSTED_SOURCES).optional(),
 }).strict());
 
 module.exports = {
@@ -458,4 +601,14 @@ module.exports = {
   rotateCredentialSchema,
   revokeCredentialSchema,
   credentialsQuerySchema,
+  updateIssuerMetadataSchema,
+
+  // query schemas
+  issuerMetadataQuerySchema,
+
+  // issuer metadata governance enums
+  ISSUER_METADATA_TRUSTED_SOURCES,
+  ISSUER_METADATA_VERIFICATION_STATUSES,
+  ISSUER_METADATA_UPDATE_PERMISSIONS,
+  ISSUER_METADATA_AUDIT_POLICIES,
 };

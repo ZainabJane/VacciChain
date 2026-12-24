@@ -193,6 +193,75 @@ const exportDocumentSchema = depthLimitedObject({
   }),
   unavailable: z.array(z.string()).optional(),
 });
+/**
+ * Verification status for issuer organization/location metadata (Backlog #229).
+ * - verified: metadata confirmed against a trusted source (e.g. registry lookup).
+ * - unverified: display text only; must be clearly distinguished in user-facing records.
+ * - pending: verification requested but not yet completed.
+ */
+const ISSUER_METADATA_VERIFICATION_STATUSES = Object.freeze([
+  'verified',
+  'unverified',
+  'pending',
+]);
+
+const issuerMetadataVerificationSchema = z
+  .object({
+    status: z.enum(ISSUER_METADATA_VERIFICATION_STATUSES),
+    source: z.string().trim().min(1).max(200).optional(),
+    verifiedAt: z.string().datetime().optional(),
+    updatedAt: z.string().datetime().optional(),
+  })
+  .strict();
+
+/**
+ * Issuer organization and location metadata as shown to patients/verifiers.
+ * `organizationName` and `location` are display text; their trust level is
+ * conveyed by `verification` so unverified text is never presented as verified.
+ */
+const issuerMetadataSchema = z
+  .object({
+    organizationName: z.string().trim().min(1).max(200),
+    location: z.string().trim().min(1).max(200).optional(),
+    verification: issuerMetadataVerificationSchema,
+  })
+  .strict();
+
+/**
+ * Record status values used in the patient-friendly history timeline (Backlog #230).
+ * Only `active` records may be presented as currently valid; `missing`,
+ * `corrected`, and `revoked` entries must not be shown as active.
+ */
+const RECORD_HISTORY_STATUSES = Object.freeze([
+  'active',
+  'missing',
+  'corrected',
+  'revoked',
+]);
+
+const recordHistoryEventSchema = z
+  .object({
+    // Stable ordering key (ISO-8601 timestamp); ties broken by `sequence`.
+    occurredAt: z.string().datetime(),
+    sequence: z.number().int().nonnegative().optional(),
+    eventType: z.enum(['vaccination', 'correction', 'revocation', 'missing']),
+    status: z.enum(RECORD_HISTORY_STATUSES),
+    issuer: issuerMetadataSchema,
+    label: z.string().trim().min(1).max(200).optional(),
+    provenance: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/**
+ * Response schema for patient record endpoints, documenting the issuer
+ * metadata verification status and chronological history timeline fields.
+ */
+const patientRecordResponseSchema = z
+  .object({
+    issuerMetadata: issuerMetadataSchema.optional(),
+    history: z.array(recordHistoryEventSchema).optional(),
+  })
+  .strict();
 
 module.exports = {
   registerSchema,
@@ -207,4 +276,10 @@ module.exports = {
   exportDocumentSchema,
   EXPORT_FORMATS,
   EXPORT_SCHEMA_VERSION,
+  ISSUER_METADATA_VERIFICATION_STATUSES,
+  RECORD_HISTORY_STATUSES,
+  issuerMetadataVerificationSchema,
+  issuerMetadataSchema,
+  recordHistoryEventSchema,
+  patientRecordResponseSchema,
 };

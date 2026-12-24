@@ -178,4 +178,72 @@ describe('RecordDetailModal', () => {
 
     document.body.removeChild(trigger);
   });
+
+  describe('issuer metadata governance', () => {
+    it('labels verified organization metadata as verified', () => {
+      const verifiedRecord = {
+        ...mockRecord,
+        issuer_metadata: {
+          organization_name: 'City Public Health Clinic',
+          location: 'Toronto, ON',
+          verified: true,
+          source: 'registry'
+        }
+      };
+      render(<RecordDetailModal record={verifiedRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/City Public Health Clinic/i)).toBeInTheDocument();
+      expect(screen.getByText(/Toronto, ON/i)).toBeInTheDocument();
+      expect(screen.getByText(/Verified organization/i)).toBeInTheDocument();
+    });
+
+    it('clearly marks unverified display text as unverified', () => {
+      const unverifiedRecord = {
+        ...mockRecord,
+        issuer_metadata: {
+          organization_name: 'Some Clinic',
+          location: 'Unknown',
+          verified: false
+        }
+      };
+      render(<RecordDetailModal record={unverifiedRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/Some Clinic/i)).toBeInTheDocument();
+      expect(screen.getByText(/Unverified/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Verified organization/i)).not.toBeInTheDocument();
+    });
+
+    it('falls back to the issuer address when no metadata is present', () => {
+      render(<RecordDetailModal record={mockRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/G12345678/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Verified organization/i)).not.toBeInTheDocument();
+    });
+  });
+
+  describe('record status presentation', () => {
+    it('presents an active record as active', () => {
+      const activeRecord = { ...mockRecord, status: 'active' };
+      render(<RecordDetailModal record={activeRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/Active/i)).toBeInTheDocument();
+    });
+
+    it('does not present a revoked record as active', () => {
+      const revokedRecord = { ...mockRecord, status: 'revoked' };
+      render(<RecordDetailModal record={revokedRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/Revoked/i)).toBeInTheDocument();
+      expect(screen.queryByText(/^Active$/i)).not.toBeInTheDocument();
+    });
+
+    it('does not present a corrected record as active', () => {
+      const correctedRecord = { ...mockRecord, status: 'corrected' };
+      render(<RecordDetailModal record={correctedRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/Corrected/i)).toBeInTheDocument();
+      expect(screen.queryByText(/^Active$/i)).not.toBeInTheDocument();
+    });
+
+    it('does not present a missing record as active', () => {
+      const missingRecord = { ...mockRecord, status: 'missing' };
+      render(<RecordDetailModal record={missingRecord} onClose={mockOnClose} />);
+      expect(screen.getByText(/Missing/i)).toBeInTheDocument();
+      expect(screen.queryByText(/^Active$/i)).not.toBeInTheDocument();
+    });
+  });
 });

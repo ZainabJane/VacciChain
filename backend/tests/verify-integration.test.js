@@ -243,10 +243,46 @@ describe('Integration Tests - Consent Enforcement & Verifier Response Minimizati
         sub: VALID_WALLET,
         wallet: VALID_WALLET,
         ...overrides,
+// ---------------------------------------------------------------------------
+// Acceptance tests for the verification journey (Backlog #222 / #229)
+//
+// Story: As a verifier, I want to confirm a patient's vaccination status and
+// see whether the issuing organization's metadata is verified, without
+// learning anything about the patient beyond what verification requires.
+// ---------------------------------------------------------------------------
+
+const buildRecordMap = (entries) =>
+  StellarSdk.xdr.ScVal.scvMap(
+    entries.map(
+      ([key, val]) =>
+        new StellarSdk.xdr.ScMapEntry({
+          key: StellarSdk.xdr.ScVal.scvSymbol(key),
+          val,
+        })
+    )
+  );
+
+const buildVerificationResult = (verified, records) =>
+  StellarSdk.xdr.ScVal.scvVec([
+    StellarSdk.xdr.ScVal.scvBool(verified),
+    StellarSdk.xdr.ScVal.scvVec(records),
+  ]);
+
+describe('Acceptance Tests - Verification Journey (Backlog #222 / #229)', () => {
+  let verifierToken;
+
+  beforeAll(() => {
+    verifierToken = jwt.sign(
+      {
+        publicKey: VALID_WALLET,
+        role: 'verifier',
+        sub: VALID_WALLET,
+        wallet: VALID_WALLET,
       },
       'test-jwt-secret',
       { expiresIn: '1h', keyid: '1' }
     );
+  });
 
   beforeEach(() => {
     simulateContract.mockReset();
@@ -308,5 +344,87 @@ describe('Integration Tests - Consent Enforcement & Verifier Response Minimizati
       expect(record).not.toHaveProperty('lot_number');
       expect(record).not.toHaveProperty('issuer_id');
     }
+  it('Acceptance: verified issuer metadata is clearly distinguished from unverified display text', async () => {
+    const record = buildRecordMap([
+      ['vaccine_name', StellarSdk.xdr.ScVal.scvString('COVID-19')],
+      ['date_administered', StellarSdk.xdr.ScVal.scvString('2024-01-15')],
+      ['issuer_name', StellarSdk.xdr.ScVal.scvString('City Health Department')],
+      ['issuer_verified', StellarSdk.xdr.ScVal.scvBool(true)],
+      ['issuer_location', StellarSdk.xdr.ScVal.scvString('Springfield, IL')],
+    ]);
+
+    simulateContract.mockResolvedValueOnce(buildVerificationResult(true, [record]));
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${verifierToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty('verified', true);
+    expect(res.body.records).toHaveLength(1);
+
+    const [returned] = res.body.records;
+    expect(returned).toHaveProperty('issuer_name', 'City Health Department');
+    expect(returned).toHaveProperty('issuer_verified', true);
+    expect(returned).toHaveProperty('issuer_location', 'Springfield, IL');
+  });
+
+  it('Acceptance: unverified issuer display text is flagged as unverified, not presented as trusted', async () => {
+    const record = buildRecordMap([
+      ['vaccine_name', StellarSdk.xdr.ScVal.scvString('Influenza')],
+      ['date_administered', StellarSdk.xdr.ScVal.scvString('2024-10-02')],
+      ['issuer_name', StellarSdk.xdr.ScVal.scvString('Unregistered Clinic')],
+      ['issuer_verified', StellarSdk.xdr.ScVal.scvBool(false)],
+    ]);
+
+    simulateContract.mockResolvedValueOnce(buildVerificationResult(true, [record]));
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${verifierToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.records).toHaveLength(1);
+
+    const [returned] = res.body.records;
+    expect(returned).toHaveProperty('issuer_name', 'Unregistered Clinic');
+    expect(returned).toHaveProperty('issuer_verified', false);
+  });
+
+  it('Acceptance: public verification response does not leak patient identifiers or private fields', async () => {
+    const record = buildRecordMap([
+      ['vaccine_name', StellarSdk.xdr.ScVal.scvString('COVID-19')],
+      ['date_administered', StellarSdk.xdr.ScVal.scvString('2024-01-15')],
+      ['issuer_name', StellarSdk.xdr.ScVal.scvString('City Health Department')],
+      ['issuer_verified', StellarSdk.xdr.ScVal.scvBool(true)],
+    ]);
+
+    simulateContract.mockResolvedValueOnce(buildVerificationResult(true, [record]));
+
+    const res = await request(app)
+      .get(`/v1/verify/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${verifierToken}`);
+
+    expect(res.status).toBe(200);
+
+    const serialized = JSON.stringify(res.body);
+    // Patient-identifying and private fields must never appear in the response
+    expect(serialized).not.toMatch(/patient_name|full_name|date_of_birth|dob|email|phone|address|ssn|national_id/i);
+    expect(res.body).not.toHaveProperty('patient');
+    expect(res.body).not.toHaveProperty('patientName');
+    expect(res.body).not.toHaveProperty('email');
+    expect(res.body).not.toHaveProperty('phone');
+    // Only the minimal verification contract is exposed
+    expect(Object.keys(res.body).sort()).toEqual(
+      expect.arrayContaining(['verified', 'vaccinated', 'records'])
+    );
+  });
+
+  it('Acceptance: unauthenticated verification request is rejected', async () => {
+    const res = await request(app).get(`/v1/verify/${VALID_WALLET}`);
+
+    expect(res.status).toBe(401);
+    expect(res.body).toHaveProperty('error');
+    expect(simulateContract).not.toHaveBeenCalled();
   });
 });

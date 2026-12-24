@@ -18,6 +18,7 @@ const {
   SANDBOX_LIMITS,
   SANDBOX_OUTCOMES,
 } = require('../sandbox/verifierSandbox');
+const { getIssuerMetadata, toPublicIssuerMetadata } = require('../services/issuerMetadata');
 
 const router = express.Router();
 
@@ -261,6 +262,83 @@ function isRevokedRecord(record) {
 function filterActiveRecords(records) {
   if (!Array.isArray(records)) return [];
   return records.filter((record) => !isRevokedRecord(record));
+}
+
+/**
+ * Issuer organization/location metadata governance (Backlog 229).
+ *
+ * Each record may carry issuer metadata. We resolve it against the trusted
+ * issuer registry so that responses explicitly separate:
+ *   - `issuer.organization` / `issuer.location`: verified data from the
+ *     trusted source (only present when the registry entry is verified), and
+ *   - `issuer.display_text`: unverified free-form text supplied by the record
+ *     itself, which MUST NOT be presented as verified organization data.
+ *
+ * `issuer.verification_status` is one of:
+ *   - 'verified':   trusted registry entry exists and is verified
+ *   - 'unverified': only unverified display text is available
+ *   - 'unknown':    no issuer metadata is available at all
+ */
+const ISSUER_VERIFICATION_STATUS = Object.freeze({
+  VERIFIED: 'verified',
+  UNVERIFIED: 'unverified',
+  UNKNOWN: 'unknown',
+});
+
+function resolveIssuerMetadata(record) {
+  const issuerId = record && (record.issuer_id || record.issuerId || record.issuer);
+  const trusted = issuerId ? getIssuerMetadata(issuerId) : null;
+  const publicTrusted = trusted ? toPublicIssuerMetadata(trusted) : null;
+
+  const displayText =
+    (record && (record.issuer_display_name || record.issuer_name || record.issuer_display_text)) ||
+    (publicTrusted && publicTrusted.display_text) ||
+    null;
+
+  if (publicTrusted && publicTrusted.verified) {
+    return {
+      issuer_id: issuerId || null,
+      verification_status: ISSUER_VERIFICATION_STATUS.VERIFIED,
+      organization: publicTrusted.organization,
+      location: publicTrusted.location,
+      display_text: displayText,
+      source: publicTrusted.source,
+      updated_at: publicTrusted.updated_at,
+    };
+  }
+
+  if (displayText) {
+    return {
+      issuer_id: issuerId || null,
+      verification_status: ISSUER_VERIFICATION_STATUS.UNVERIFIED,
+      organization: null,
+      location: null,
+      display_text: displayText,
+      source: 'record',
+      updated_at: null,
+    };
+  }
+
+  return {
+    issuer_id: issuerId || null,
+    verification_status: ISSUER_VERIFICATION_STATUS.UNKNOWN,
+    organization: null,
+    location: null,
+    display_text: null,
+    source: null,
+    updated_at: null,
+  };
+}
+
+/**
+ * Attach governed issuer metadata to each record without mutating the input.
+ */
+function withIssuerMetadata(records) {
+  if (!Array.isArray(records)) return [];
+  return records.map((record) => ({
+    ...record,
+    issuer: resolveIssuerMetadata(record),
+  }));
 }
 
 /**
@@ -596,7 +674,7 @@ router.get(
 
     try {
       const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
-      const records = toApiRecords(rawRecords);
+      const records = withIssuerMetadata(toApiRecords(rawRecords));
       const status = deriveStatus(vaccinated, records);
       const activeRecords = filterActiveRecords(records);
 
@@ -987,7 +1065,7 @@ router.get(
 
     try {
       const { vaccinated, records: rawRecords } = await verifyVaccination(wallet);
-      const records = toApiRecords(rawRecords);
+      const records = withIssuerMetadata(toApiRecords(rawRecords));
       const status = deriveStatus(vaccinated, records);
       const activeRecords = filterActiveRecords(records);
 
@@ -1093,4 +1171,7 @@ router.VERIFIER_ALLOWED_RECORD_FIELDS = VERIFIER_ALLOWED_RECORD_FIELDS;
 router.VERIFIER_ALLOWED_RESPONSE_FIELDS = VERIFIER_ALLOWED_RESPONSE_FIELDS;
 router.sandboxCache = sandboxCache;
 router.SANDBOX_LIMITS = SANDBOX_LIMITS;
+router.ISSUER_VERIFICATION_STATUS = ISSUER_VERIFICATION_STATUS;
+router.resolveIssuerMetadata = resolveIssuerMetadata;
+router.withIssuerMetadata = withIssuerMetadata;
 module.exports = router;

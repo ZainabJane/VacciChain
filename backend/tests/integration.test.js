@@ -411,6 +411,238 @@ describe('Integration Tests - Public Verify Endpoint', () => {
   });
 });
 
+describe('Integration Tests - Core Journey Acceptance Tests', () => {
+  const PRIVACY_SENSITIVE_FIELDS = [
+    'email',
+    'phone',
+    'phone_number',
+    'date_of_birth',
+    'dob',
+    'ssn',
+    'national_id',
+    'address',
+    'full_name',
+    'patient_name',
+    'private_key',
+    'secret_key',
+    'seed',
+  ];
+
+  function expectNoPrivacyLeak(body) {
+    const serialized = JSON.stringify(body || {}).toLowerCase();
+    for (const field of PRIVACY_SENSITIVE_FIELDS) {
+      expect(serialized).not.toContain(`"${field}"`);
+    }
+  }
+
+  describe('Journey: Onboarding (SEP-10 challenge -> verify -> authenticated access)', () => {
+    it('completes onboarding end-to-end and grants access to the patient record list', async () => {
+      const challengeRes = await request(app)
+        .post('/v1/auth/sep10')
+        .send({ public_key: VALID_WALLET });
+
+      expect(challengeRes.status).toBe(200);
+      expect(challengeRes.body).toHaveProperty('transaction');
+      expect(challengeRes.body).toHaveProperty('nonce');
+      expectNoPrivacyLeak(challengeRes.body);
+
+      const verifyRes = await request(app)
+        .post('/v1/auth/verify')
+        .send({
+          transaction: challengeRes.body.transaction,
+          nonce: challengeRes.body.nonce,
+        });
+
+      expect(verifyRes.status).toBe(200);
+      expect(verifyRes.body.wallet).toBe(VALID_WALLET);
+      expect(verifyRes.body).toHaveProperty('token');
+      expect(verifyRes.body).toHaveProperty('role');
+      expectNoPrivacyLeak(verifyRes.body);
+
+      const recordsRes = await request(app)
+        .get(`/v1/vaccination/${VALID_WALLET}`)
+        .set('Authorization', `Bearer ${verifyRes.body.token}`);
+
+      expect(recordsRes.status).toBe(200);
+      expect(Array.isArray(recordsRes.body.data)).toBe(true);
+      expectNoPrivacyLeak(recordsRes.body);
+    });
+
+    it('fails onboarding when the challenge is answered with an invalid nonce', async () => {
+      const challengeRes = await request(app)
+        .post('/v1/auth/sep10')
+        .send({ public_key: VALID_WALLET });
+      expect(challengeRes.status).toBe(200);
+
+      const verifyRes = await request(app)
+        .post('/v1/auth/verify')
+        .send({
+          transaction: challengeRes.body.transaction,
+          nonce: 'wrong-nonce',
+        });
+
+      expect(verifyRes.status).toBe(401);
+      expect(verifyRes.body).not.toHaveProperty('token');
+      expectNoPrivacyLeak(verifyRes.body);
+    });
+
+    it('fails onboarding for a malformed wallet address without echoing the input', async () => {
+      const badWallet = 'not-a-stellar-address';
+      const res = await request(app)
+        .post('/v1/auth/sep10')
+        .send({ public_key: badWallet });
+
+      expect(res.status).toBe(400);
+      expect(res.body).not.toHaveProperty('transaction');
+      expect(JSON.stringify(res.body)).not.toContain(badWallet);
+    });
+  });
+
+  describe('Journey: Issuance (issuer mints a credential for a patient)', () => {
+    let issuerToken;
+    let patientToken;
+
+    beforeAll(() => {
+      issuerToken = jwt.sign(
+        {
+          publicKey: process.env.ADMIN_PUBLIC_KEY || 'GADMIN',
+          role: 'issuer',
+          sub: process.env.ADMIN_PUBLIC_KEY || 'GADMIN',
+          wallet: process.env.ADMIN_PUBLIC_KEY || 'GADMIN',
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+
+      patientToken = jwt.sign(
+        {
+          publicKey: VALID_WALLET,
+          role: 'patient',
+          sub: VALID_WALLET,
+          wallet: VALID_WALLET,
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+    });
+
+    const issuePayload = {
+      patient_address: VALID_WALLET,
+      vaccine_name: 'COVID-19',
+      date_administered: '2024-01-15',
+    };
+
+    it('succeeds for an authenticated issuer and does not leak patient PII', async () => {
+      const res = await request(app)
+        .post('/v1/vaccination/issue')
+        .set('Authorization', `Bearer ${issuerToken}`)
+        .send(issuePayload);
+
+      expect(res.status).toBe(200);
+      expectNoPrivacyLeak(res.body);
+    });
+
+    it('fails with 403 when a patient attempts to self-issue', async () => {
+      const res = await request(app)
+        .post('/v1/vaccination/issue')
+        .set('Authorization', `Bearer ${patientToken}`)
+        .send(issuePayload);
+
+      expect(res.status).toBe(403);
+      expectNoPrivacyLeak(res.body);
+    });
+
+    it('fails with 401 when unauthenticated', async () => {
+      const res = await request(app)
+        .post('/v1/vaccination/issue')
+        .send(issuePayload);
+
+      expect(res.status).toBe(401);
+      expectNoPrivacyLeak(res.body);
+    });
+
+    it('fails with 400 when required issuance fields are missing', async () => {
+      const res = await request(app)
+        .post('/v1/vaccination/issue')
+        .set('Authorization', `Bearer ${issuerToken}`)
+        .send({ patient_address: VALID_WALLET });
+
+      expect(res.status).toBe(400);
+      expectNoPrivacyLeak(res.body);
+    });
+  });
+
+  describe('Journey: Patient access (patient reads only their own records)', () => {
+    let patientToken;
+    let otherPatientToken;
+
+    beforeAll(() => {
+      patientToken = jwt.sign(
+        {
+          publicKey: VALID_WALLET,
+          role: 'patient',
+          sub: VALID_WALLET,
+          wallet: VALID_WALLET,
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+
+      otherPatientToken = jwt.sign(
+        {
+          publicKey: 'GOTHERPATIENTXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+          role: 'patient',
+          sub: 'GOTHERPATIENTXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+          wallet: 'GOTHERPATIENTXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+    });
+
+    it('allows the patient to read their own paginated records', async () => {
+      const res = await request(app)
+        .get(`/v1/vaccination/${VALID_WALLET}`)
+        .set('Authorization', `Bearer ${patientToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('data');
+      expect(res.body).toHaveProperty('total');
+      expectNoPrivacyLeak(res.body);
+    });
+
+    it('denies access without a token', async () => {
+      const res = await request(app).get(`/v1/vaccination/${VALID_WALLET}`);
+
+      expect(res.status).toBe(401);
+      expectNoPrivacyLeak(res.body);
+    });
+
+    it('denies access with a tampered token', async () => {
+      const res = await request(app)
+        .get(`/v1/vaccination/${VALID_WALLET}`)
+        .set('Authorization', `Bearer ${patientToken}tampered`);
+
+      expect(res.status).toBe(401);
+      expectNoPrivacyLeak(res.body);
+    });
+
+    it('does not expose another patient record payload to a different patient token', async () => {
+      const res = await request(app)
+        .get(`/v1/vaccination/${VALID_WALLET}`)
+        .set('Authorization', `Bearer ${otherPatientToken}`);
+
+      // Either the request is forbidden or it returns an empty/redacted payload,
+      // but it must never leak privacy-sensitive fields.
+      expect([200, 403]).toContain(res.status);
+      expectNoPrivacyLeak(res.body);
+      if (res.status === 200) {
+        expect(Array.isArray(res.body.data)).toBe(true);
+      }
+    });
+  });
+});
+
 describe('Integration Tests - Error Handling', () => {
   it('should return 404 for unknown routes', async () => {
     const res = await request(app).get('/unknown-route');

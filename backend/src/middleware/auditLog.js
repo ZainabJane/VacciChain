@@ -256,6 +256,9 @@ AUDIT_PROTECTED_ACTIONS.add('access.review');
  *   - 'verifier_key.rotate'    - a verifier API key rotation was requested/completed
  *   - 'verifier_key.revoke'    - a verifier API key was revoked
  *   - 'sandbox.reset'          - the verifier sandbox was reset
+ *   - 'issuer.metadata.update'     - issuer organization/location metadata changed
+ *   - 'issuer.metadata.verify'     - issuer metadata verification status changed
+ *   - 'issuer.metadata.reject'     - issuer metadata verification was rejected
  *
  * Operational actions (indexer.*) are expected to populate:
  *   - actor:  privileged operator wallet (or 'system' for automated runs)
@@ -283,6 +286,14 @@ AUDIT_PROTECTED_ACTIONS.add('access.review');
  *   - target: the sandbox identifier
  *   - result: 'success' | 'failure'
  *   - meta:   safe context only, e.g. { recordsRemoved, reason }
+ * Issuer metadata governance actions (issuer.metadata.*) are expected to
+ * populate (see `auditIssuerMetadata`):
+ *   - actor:  wallet or operator that performed the change
+ *   - action: one of the issuer.metadata.* actions above
+ *   - target: the issuer identifier (e.g. issuer wallet / organization id)
+ *   - result: 'success' | 'failure'
+ *   - meta:   { field, trustedSource, previousValue, newValue,
+ *               previousStatus, newStatus, verificationStatus, reason }
  */
 const ACCEPTED_ACTIONS = Object.freeze([
   'vaccination.issue',
@@ -305,6 +316,9 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'verifier_key.rotate',
   'verifier_key.revoke',
   'sandbox.reset',
+  'issuer.metadata.update',
+  'issuer.metadata.verify',
+  'issuer.metadata.reject',
 ]);
 
 // Stable action names for the issuer anomaly review workflow.
@@ -688,6 +702,40 @@ function auditSigningAuthorization({
   target = null,
   requestId = null,
   provider = null,
+ * Record a governance event for issuer organization / location metadata.
+ *
+ * Captures who changed what, the trusted source of the value, the previous
+ * and new values, and the verification status before/after the change so
+ * that user-facing records can distinguish verified organization data from
+ * unverified display text.
+ *
+ * @param {object} opts
+ * @param {string} opts.actor            - Wallet/operator performing the change
+ * @param {string} opts.action           - 'issuer.metadata.update' | 'issuer.metadata.verify' | 'issuer.metadata.reject'
+ * @param {string} [opts.target]         - Issuer identifier (wallet / organization id)
+ * @param {string} opts.result           - 'success' | 'failure'
+ * @param {string} [opts.field]          - Metadata field changed (e.g. 'organization.name', 'location.country')
+ * @param {string} [opts.trustedSource]  - Source of truth for the value (e.g. 'registry', 'manual')
+ * @param {*}      [opts.previousValue]  - Value before the change
+ * @param {*}      [opts.newValue]       - Value after the change
+ * @param {string} [opts.previousStatus] - Verification status before the change
+ * @param {string} [opts.newStatus]      - Verification status after the change
+ * @param {string} [opts.verificationStatus] - Resulting verification status
+ * @param {string} [opts.reason]         - Human-readable reason / note
+ * @param {object} [opts.meta]           - Any extra context
+ */
+function auditIssuerMetadata({
+  actor,
+  action,
+  target = null,
+  result,
+  field = null,
+  trustedSource = null,
+  previousValue = null,
+  newValue = null,
+  previousStatus = null,
+  newStatus = null,
+  verificationStatus = null,
   reason = null,
   meta = {},
 }) {
@@ -722,6 +770,20 @@ function auditSandboxReset({ actor, target = null, result, recordsRemoved = 0, r
     target,
     result,
     meta: { ...meta, recordsRemoved, reason },
+    action,
+    target,
+    result,
+    meta: {
+      ...meta,
+      field,
+      trustedSource,
+      previousValue,
+      newValue,
+      previousStatus,
+      newStatus,
+      verificationStatus: verificationStatus || newStatus || null,
+      reason,
+    },
   });
 }
 
@@ -960,6 +1022,8 @@ module.exports = {
   auditAdmin,
   auditAdminTx,
   auditAccess,
+  auditVerifierKey,
+  auditIssuerMetadata,
   writeAuditEntryTx,
   auditVerifierKey,
   auditSandboxReset,

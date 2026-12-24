@@ -16,6 +16,31 @@
   --focus-ring: #0284c7;
   --focus-ring-offset: #ffffff;
 
+  /* ── Issuer metadata governance tokens ──────────────────────────────────── */
+  --verified-bg: #dcfce7;
+  --verified-text: #166534;
+  --verified-border: #86efac;
+  --unverified-bg: #fef3c7;
+  --unverified-text: #92400e;
+  --unverified-border: #fcd34d;
+  --metadata-source-bg: #f1f5f9;
+  --metadata-source-text: #475569;
+
+  /* ── Record history timeline tokens ─────────────────────────────────────── */
+  --timeline-line: #cbd5e1;
+  --timeline-dot: #0284c7;
+  --timeline-dot-muted: #94a3b8;
+  --timeline-dot-revoked: #b91c1c;
+  --timeline-dot-corrected: #b45309;
+  --timeline-status-active-bg: #dcfce7;
+  --timeline-status-active-text: #166534;
+  --timeline-status-revoked-bg: #fee2e2;
+  --timeline-status-revoked-text: #991b1b;
+  --timeline-status-corrected-bg: #fef3c7;
+  --timeline-status-corrected-text: #92400e;
+  --timeline-status-missing-bg: #f1f5f9;
+  --timeline-status-missing-text: #475569;
+
   /* ── Responsive layout tokens ───────────────────────────────────────────── */
   /* Breakpoints (reference values; use the .bp-* classes or media queries)   */
   --bp-sm: 320px;
@@ -55,6 +80,31 @@
   --role-issuer-text: #4ade80;
   --focus-ring: #38bdf8;
   --focus-ring-offset: #0f172a;
+
+  /* ── Issuer metadata governance tokens ──────────────────────────────────── */
+  --verified-bg: #052e16;
+  --verified-text: #86efac;
+  --verified-border: #166534;
+  --unverified-bg: #422006;
+  --unverified-text: #fde68a;
+  --unverified-border: #92400e;
+  --metadata-source-bg: #1e293b;
+  --metadata-source-text: #cbd5e1;
+
+  /* ── Record history timeline tokens ─────────────────────────────────────── */
+  --timeline-line: #334155;
+  --timeline-dot: #38bdf8;
+  --timeline-dot-muted: #64748b;
+  --timeline-dot-revoked: #f87171;
+  --timeline-dot-corrected: #fbbf24;
+  --timeline-status-active-bg: #052e16;
+  --timeline-status-active-text: #86efac;
+  --timeline-status-revoked-bg: #450a0a;
+  --timeline-status-revoked-text: #fca5a5;
+  --timeline-status-corrected-bg: #422006;
+  --timeline-status-corrected-text: #fde68a;
+  --timeline-status-missing-bg: #1e293b;
+  --timeline-status-missing-text: #cbd5e1;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -202,5 +252,251 @@ html, body {
     width: 100%;
     padding: 0.5rem 0;
     gap: 0.75rem;
+  }
+}
+
+/* ── Issuer metadata governance indicators ───────────────────────────────── */
+
+/*
+ * .issuer-metadata
+ * Wrapper for issuer organization / location metadata.  Verified and
+ * unverified values are rendered in separate, clearly labelled elements so
+ * that display text can never be mistaken for verified data.
+ */
+.issuer-metadata {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.issuer-metadata__field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.issuer-metadata__label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.issuer-metadata__value {
+  font-size: 1rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* Unverified display text is visually de-emphasised and marked as such. */
+.issuer-metadata__value--unverified {
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+/* Verified / unverified badges: colour is never the only signal — each badge
+   carries a text label and an icon rendered by the component. */
+.issuer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.issuer-badge--verified {
+  background: var(--verified-bg);
+  color: var(--verified-text);
+  border-color: var(--verified-border);
+}
+
+.issuer-badge--unverified {
+  background: var(--unverified-bg);
+  color: var(--unverified-text);
+  border-color: var(--unverified-border);
+}
+
+/* Provenance / trusted-source note shown alongside metadata fields. */
+.issuer-metadata__source {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  background: var(--metadata-source-bg);
+  color: var(--metadata-source-text);
+  font-size: 0.75rem;
+}
+
+/* ── Record history timeline ─────────────────────────────────────────────── */
+
+/*
+ * .record-timeline
+ * Ordered list of vaccination / revocation events.  Uses a semantic <ol> in
+ * markup; the list marker is replaced by a visual dot on the rail.
+ */
+.record-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  position: relative;
+}
+
+.record-timeline__item {
+  position: relative;
+  padding-left: 2rem;
+  padding-bottom: var(--space-6);
+}
+
+.record-timeline__item:last-child {
+  padding-bottom: 0;
+}
+
+/* Vertical rail connecting events. */
+.record-timeline__item::before {
+  content: "";
+  position: absolute;
+  left: 0.4375rem;
+  top: 1.25rem;
+  bottom: 0;
+  width: 2px;
+  background: var(--timeline-line);
+}
+
+.record-timeline__item:last-child::before {
+  display: none;
+}
+
+/* Event dot. */
+.record-timeline__dot {
+  position: absolute;
+  left: 0;
+  top: 0.375rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--timeline-dot);
+  border: 2px solid var(--bg);
+  box-shadow: 0 0 0 1px var(--timeline-line);
+}
+
+.record-timeline__dot--muted {
+  background: var(--timeline-dot-muted);
+}
+
+.record-timeline__dot--revoked {
+  background: var(--timeline-dot-revoked);
+}
+
+.record-timeline__dot--corrected {
+  background: var(--timeline-dot-corrected);
+}
+
+.record-timeline__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.record-timeline__date {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.record-timeline__issuer {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+.record-timeline__title {
+  margin-top: var(--space-1);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.record-timeline__details {
+  margin-top: var(--space-1);
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+/* Status pills: text label always present, colour is supplementary. */
+.record-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.record-status--active {
+  background: var(--timeline-status-active-bg);
+  color: var(--timeline-status-active-text);
+}
+
+.record-status--revoked {
+  background: var(--timeline-status-revoked-bg);
+  color: var(--timeline-status-revoked-text);
+}
+
+.record-status--corrected {
+  background: var(--timeline-status-corrected-bg);
+  color: var(--timeline-status-corrected-text);
+}
+
+.record-status--missing {
+  background: var(--timeline-status-missing-bg);
+  color: var(--timeline-status-missing-text);
+}
+
+/* Non-active events are visually de-emphasised so they are not read as
+   current/active records. */
+.record-timeline__item--inactive .record-timeline__title {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+/* Accessible focus treatment for interactive timeline entries and metadata
+   links (e.g. "view source" / expandable details). */
+.record-timeline__item a:focus-visible,
+.record-timeline__item button:focus-visible,
+.issuer-metadata a:focus-visible,
+.issuer-metadata button:focus-visible,
+.issuer-badge:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+/* High-contrast mode: rely on borders and text, not background fills. */
+@media (forced-colors: active) {
+  .issuer-badge,
+  .record-status {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .record-timeline__dot {
+    background: CanvasText;
+    border-color: Canvas;
+    box-shadow: none;
+  }
+
+  .record-timeline__item::before {
+    background: CanvasText;
   }
 }
