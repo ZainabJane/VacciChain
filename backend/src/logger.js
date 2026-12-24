@@ -205,6 +205,288 @@ const logger = createLogger({
   transports: [new transports.Console()],
 });
 
+// ---------------------------------------------------------------------------
+// Request correlation context
+// ---------------------------------------------------------------------------
+
+const requestContext = new AsyncLocalStorage();
+
+/**
+ * Run `fn` with the given request context bound to the async execution.
+ * The context is used to derive `requestId` for security events.
+ *
+ * @template T
+ * @param {{ requestId?: string }} context
+ * @param {() => T} fn
+ * @returns {T}
+ */
+function runWithRequestContext(context, fn) {
+  return requestContext.run(context || {}, fn);
+}
+
+/**
+ * Return the requestId bound to the current async execution, if any.
+ * @returns {string|undefined}
+ */
+function getRequestId() {
+  const store = requestContext.getStore();
+  if (!store) return undefined;
+  return store.requestId;
+}
+
+// ---------------------------------------------------------------------------
+// Pseudonymization
+// ---------------------------------------------------------------------------
+
+const PSEUDONYM_PREFIX = 'anon_';
+const PSEUDONYM_SECRET =
+  process.env.SECURITY_PSEUDONYM_SECRET || 'backend-security-pseudonym-v1';
+
+/**
+ * Derive a stable, non-reversible pseudonym for an actor identifier
+ * (e.g. a wallet address or user id). Raw identifiers are never emitted.
+ *
+ * @param {string} identifier
+ * @returns {string}
+ */
+function pseudonymizeActor(identifier) {
+  if (identifier === null || identifier === undefined || identifier === '') {
+    return 'anonymous';
+  }
+  const digest = crypto
+    .createHmac('sha256', PSEUDONYM_SECRET)
+    .update(String(identifier))
+    .digest('hex')
+    .slice(0, 24);
+  return `${PSEUDONYM_PREFIX}${digest}`;
+}
+
+// ---------------------------------------------------------------------------
+// Security event schemas
+// ---------------------------------------------------------------------------
+
+const SECURITY_EVENT_TYPES = Object.freeze({
+  AUTH_FAILURE: 'auth.failure',
+  PRIVILEGE_CHANGE: 'privilege.change',
+  SUSPICIOUS_MINT_RATE: 'mint.suspicious_rate',
+  AUTHORIZATION_DENIED: 'authz.denied',
+});
+
+const SECURITY_EVENT_SEVERITIES = Object.freeze({
+  INFO: 'info',
+  WARNING: 'warning',
+  ERROR: 'error',
+  CRITICAL: 'critical',
+});
+
+// Allowlisted fields per event type. Anything not listed is dropped so that
+// credentials or clinical data can never leak through the event payload.
+const SECURITY_EVENT_SCHEMAS = Object.freeze({
+  [SECURITY_EVENT_TYPES.AUTH_FAILURE]: Object.freeze({
+    severity: SECURITY_EVENT_SEVERITIES.WARNING,
+    fields: Object.freeze(['reason', 'method', 'attempts']),
+  }),
+  [SECURITY_EVENT_TYPES.PRIVILEGE_CHANGE]: Object.freeze({
+    severity: SECURITY_EVENT_SEVERITIES.WARNING,
+    fields: Object.freeze(['fromRole', 'toRole', 'targetPseudonym']),
+  }),
+  [SECURITY_EVENT_TYPES.SUSPICIOUS_MINT_RATE]: Object.freeze({
+    severity: SECURITY_EVENT_SEVERITIES.ERROR,
+    fields: Object.freeze(['mintCount', 'windowSeconds', 'threshold']),
+  }),
+  [SECURITY_EVENT_TYPES.AUTHORIZATION_DENIED]: Object.freeze({
+    severity: SECURITY_EVENT_SEVERITIES.WARNING,
+    fields: Object.freeze(['resource', 'action', 'denials']),
+  }),
+});
+
+const SECURITY_EVENT_OUTCOMES = new Set(['success', 'failure', 'denied', 'blocked']);
+
+// Bounded numeric counters/fields allowed in security events.
+const MAX_COUNTER_VALUE = 1_000_000_000;
+const MAX_STRING_LENGTH = 128;
+
+function sanitizeEventString(value) {
+  if (value === null || value === undefined) return undefined;
+  const str = redactString(String(value));
+  return str.length > MAX_STRING_LENGTH ? str.slice(0, MAX_STRING_LENGTH) : str;
+}
+
+function sanitizeEventNumber(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  if (value < 0) return 0;
+  if (value > MAX_COUNTER_VALUE) return MAX_COUNTER_VALUE;
+  return Math.floor(value);
+}
+
+/**
+ * Emit a privacy-safe security event through the redaction-aware logger.
+ *
+ * @param {string} eventType - One of SECURITY_EVENT_TYPES.
+ * @param {object} [details]
+ * @param {object} [options]
+ * @param {string} [options.requestId] - Overrides the AsyncLocalStorage requestId.
+ * @param {string} [options.actor] - Raw actor identifier; pseudonymized before emit.
+ * @param {string} [options.actorPseudonym] - Pre-computed pseudonym.
+ * @param {string} [options.outcome]
+ * @param {string} [options.severity]
+ * @returns {object|null} The emitted event, or null if the event type is unknown.
+ */
+function emitSecurityEvent(eventType, details = {}, options = {}) {
+  const schema = SECURITY_EVENT_SCHEMAS[eventType];
+  if (!schema) {
+    logger.warn('Unknown security event type ignored', { eventType });
+    return null;
+  }
+
+  const safeDetails = {};
+  for (const field of schema.fields) {
+    if (!(field in details)) continue;
+    const raw = details[field];
+    if (typeof raw === 'number') {
+      const num = sanitizeEventNumber(raw);
+      if (num !== undefined) safeDetails[field] = num;
+    } else {
+      const str = sanitizeEventString(raw);
+      if (str !== undefined) safeDetails[field] = str;
+    }
+  }
+
+  const actorPseudonym =
+    options.actorPseudonym ||
+    (options.actor !== undefined ? pseudonymizeActor(options.actor) : 'anonymous');
+
+  const outcome =
+    options.outcome && SECURITY_EVENT_OUTCOMES.has(options.outcome)
+      ? options.outcome
+      : 'failure';
+
+  const severity =
+    options.severity && Object.values(SECURITY_EVENT_SEVERITIES).includes(options.severity)
+      ? options.severity
+      : schema.severity;
+
+  const event = {
+    eventType,
+    severity,
+    timestamp: new Date().toISOString(),
+    requestId: sanitizeEventString(options.requestId || getRequestId()) || 'unknown',
+    actorPseudonym,
+    outcome,
+    ...safeDetails,
+  };
+
+  const level =
+    severity === SECURITY_EVENT_SEVERITIES.CRITICAL || severity === SECURITY_EVENT_SEVERITIES.ERROR
+      ? 'error'
+      : severity === SECURITY_EVENT_SEVERITIES.WARNING
+        ? 'warn'
+        : 'info';
+
+  logger.log(level, 'security_event', { securityEvent: event });
+  return event;
+}
+
+// ---------------------------------------------------------------------------
+// Telemetry sanitization (labels, traces, error reports)
+// ---------------------------------------------------------------------------
+
+// Telemetry label keys that may carry high-cardinality or sensitive values.
+const TELEMETRY_SENSITIVE_KEYS = new Set([
+  'wallet',
+  'walletaddress',
+  'wallet_address',
+  'address',
+  'publickey',
+  'public_key',
+  'account',
+  'accountid',
+  'account_id',
+  'userid',
+  'user_id',
+  'email',
+  'phone',
+  'patientid',
+  'patient_id',
+  'vaccination',
+  'vaccinations',
+  'vaccine',
+  'vaccinename',
+  'vaccine_name',
+  'vaccinedate',
+  'vaccine_date',
+  'dosage',
+  'lotnumber',
+  'lot_number',
+  'clinical',
+  'clinicaldata',
+  'clinical_data',
+  'medicalrecord',
+  'medical_record',
+  'diagnosis',
+  'healthrecord',
+  'health_record',
+]);
+
+function isTelemetrySensitiveKey(key) {
+  const normalized = normalizeKey(key);
+  return isSensitiveKey(key) || TELEMETRY_SENSITIVE_KEYS.has(normalized);
+}
+
+/**
+ * Sanitize a telemetry payload (metric labels, span attributes, error reports).
+ * Sensitive keys are replaced with a pseudonym or redacted marker, and inline
+ * secrets are redacted from string values.
+ *
+ * @param {*} payload
+ * @param {object} [options]
+ * @param {boolean} [options.pseudonymize=true] - Pseudonymize identifier-like keys.
+ * @returns {*}
+ */
+function sanitizeTelemetry(payload, options = {}, seen = new WeakSet()) {
+  const pseudonymize = options.pseudonymize !== false;
+
+  if (payload === null || payload === undefined) return payload;
+  if (typeof payload === 'string') return redactString(payload);
+  if (typeof payload !== 'object') return payload;
+
+  if (seen.has(payload)) return '[Circular]';
+  seen.add(payload);
+
+  if (Array.isArray(payload)) {
+    return payload.map((item) => sanitizeTelemetry(item, options, seen));
+  }
+
+  if (payload instanceof Error) {
+    const sanitizedError = {
+      name: payload.name,
+      message: redactString(payload.message),
+    };
+    if (payload.stack) sanitizedError.stack = redactString(payload.stack);
+    for (const key of Object.keys(payload)) {
+      if (key === 'name' || key === 'message' || key === 'stack') continue;
+      sanitizedError[key] = sanitizeTelemetry(payload[key], options, seen);
+    }
+    return sanitizedError;
+  }
+
+  const result = {};
+  for (const key of Object.keys(payload)) {
+    const value = payload[key];
+    if (isSensitiveKey(key)) {
+      result[key] = REDACTED;
+    } else if (isTelemetrySensitiveKey(key)) {
+      result[key] =
+        pseudonymize && typeof value === 'string' && value.length > 0
+          ? pseudonymizeActor(value)
+          : REDACTED;
+    } else {
+      result[key] = sanitizeTelemetry(value, options, seen);
+    }
+  }
+  return result;
+}
+
 /**
  * Create a request-scoped child logger that binds the given requestId
  * to every log entry. Falls back to the base logger when no requestId
@@ -224,3 +506,11 @@ module.exports = logger;
 module.exports.redactSensitive = redactSensitive;
 module.exports.redactString = redactString;
 module.exports.REDACTED = REDACTED;
+module.exports.runWithRequestContext = runWithRequestContext;
+module.exports.getRequestId = getRequestId;
+module.exports.pseudonymizeActor = pseudonymizeActor;
+module.exports.emitSecurityEvent = emitSecurityEvent;
+module.exports.sanitizeTelemetry = sanitizeTelemetry;
+module.exports.SECURITY_EVENT_TYPES = SECURITY_EVENT_TYPES;
+module.exports.SECURITY_EVENT_SEVERITIES = SECURITY_EVENT_SEVERITIES;
+module.exports.SECURITY_EVENT_SCHEMAS = SECURITY_EVENT_SCHEMAS;

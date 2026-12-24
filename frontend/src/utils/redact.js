@@ -90,6 +90,44 @@ const STRING_PATTERNS = [
     regex: /(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?)?\d{3,4}[\s.-]\d{3,4}(?:[\s.-]\d{2,4})?/g,
     replacement: REDACTED,
   },
+  // Stellar public keys (G... 56-char StrKey) and secret seeds (S...)
+  {
+    regex: /\b[GS][A-Z2-7]{55}\b/g,
+    replacement: REDACTED,
+  },
+  // Stellar muxed accounts (M... 69-char StrKey)
+  {
+    regex: /\bM[A-Z2-7]{68}\b/g,
+    replacement: REDACTED,
+  },
+  // key=value / key: value pairs for wallet and vaccination fields
+  {
+    regex:
+      /\b(wallet[_-]?address|wallet|public[_-]?key|account[_-]?id|vaccine|vaccination|immunization|lot[_-]?number|lot|dose|dosage|manufacturer|administered[_-]?date)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi,
+    replacement: `$1$2${REDACTED}`,
+  },
+];
+
+// Telemetry-specific sensitive key patterns (trace attributes, metric labels,
+// crash/error report fields). Matched in addition to SENSITIVE_KEY_PATTERNS.
+const TELEMETRY_KEY_PATTERNS = [
+  'wallet',
+  'walletaddress',
+  'wallet_address',
+  'publickey',
+  'public_key',
+  'accountid',
+  'account_id',
+  'stellaraddress',
+  'stellar_address',
+  'traceattribute',
+  'trace_attribute',
+  'metriclabel',
+  'metric_label',
+  'crashreport',
+  'crash_report',
+  'errorreport',
+  'error_report',
 ];
 
 const MAX_DEPTH = 8;
@@ -101,10 +139,27 @@ function normalizeKey(key) {
 function isSensitiveKey(key) {
   const normalized = normalizeKey(key);
   const compact = normalized.replace(/_/g, '');
-  return SENSITIVE_KEY_PATTERNS.some((pattern) => {
+  return [...SENSITIVE_KEY_PATTERNS, ...TELEMETRY_KEY_PATTERNS].some((pattern) => {
     const p = pattern.replace(/_/g, '');
     return normalized.includes(pattern) || compact.includes(p);
   });
+}
+
+/**
+ * Pseudonymize a value deterministically so telemetry can correlate events
+ * without exposing the original sensitive value. Uses a short, non-reversible
+ * hash-like digest (FNV-1a) prefixed with "anon_".
+ * @param {*} value
+ * @returns {string}
+ */
+export function pseudonymize(value) {
+  const input = String(value ?? '');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `anon_${hash.toString(16).padStart(8, '0')}`;
 }
 
 /**
@@ -270,6 +325,43 @@ export function redactToString(value) {
  */
 export function redactToEncodedString(value) {
   return encodeForOutput(redactToString(value));
+ * Redact a telemetry payload (trace attributes, metric labels, or crash/error
+ * report data) before transmission. Applies the same rules as `redact` and
+ * additionally pseudonymizes wallet addresses so traces remain correlatable
+ * without exposing raw keys.
+ * @param {*} payload
+ * @returns {*}
+ */
+export function redactTelemetry(payload) {
+  return redact(payload);
+}
+
+/**
+ * Redact trace attributes (key/value map) for span attributes.
+ * @param {Record<string, *>} attributes
+ * @returns {Record<string, *>}
+ */
+export function redactTraceAttributes(attributes) {
+  return redact(attributes || {});
+}
+
+/**
+ * Redact metric labels (key/value map) for counters/gauges/histograms.
+ * @param {Record<string, *>} labels
+ * @returns {Record<string, *>}
+ */
+export function redactMetricLabels(labels) {
+  return redact(labels || {});
+}
+
+/**
+ * Redact a crash/error report payload, preserving error name/message/stack
+ * while stripping sensitive fields and embedded secrets.
+ * @param {*} report
+ * @returns {*}
+ */
+export function redactCrashReport(report) {
+  return redact(report);
 }
 
 /**

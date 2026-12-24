@@ -141,6 +141,18 @@ const schema = z.object({
   // Secret used to compute the tamper-evident hash chain over audit entries
   AUDIT_LOG_INTEGRITY_KEY: z.string().min(1).optional(),
 
+  // Security incident logging (#212)
+  // Thresholds for emitting privacy-safe security events. Each threshold is the
+  // number of matching events within the corresponding sliding window that
+  // triggers an alert. Defaults are tuned to tolerate noisy but legitimate
+  // usage (e.g. a user retrying a failed login a few times).
+  SECURITY_AUTH_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(10),
+  SECURITY_AUTH_FAILURE_WINDOW_MS: z.coerce.number().int().positive().default(300000),
+  SECURITY_DENIAL_THRESHOLD: z.coerce.number().int().positive().default(20),
+  SECURITY_DENIAL_WINDOW_MS: z.coerce.number().int().positive().default(300000),
+  SECURITY_MINT_RATE_THRESHOLD: z.coerce.number().int().positive().default(100),
+  SECURITY_MINT_RATE_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+
   // Vaccination list pagination (#44)
   // Hard upper bound on page size; requests above this are rejected/clamped.
   VACCINATION_MAX_PAGE_SIZE: z.coerce.number().int().positive().default(100),
@@ -1309,6 +1321,25 @@ function isDemoResetMode(cfg = config) {
   if (isProductionContext(cfg)) return false;
   return cfg.DEMO_RESET_MODE === true;
 }
+ * Security incident alert thresholds (#212).
+ *
+ * Exposed as a structured object so the security-event emitter and monitoring
+ * alerts can consume the validated values without re-reading process.env.
+ */
+const securityAlertThresholds = Object.freeze({
+  authFailure: Object.freeze({
+    threshold: config.SECURITY_AUTH_FAILURE_THRESHOLD,
+    windowMs: config.SECURITY_AUTH_FAILURE_WINDOW_MS,
+  }),
+  authorizationDenial: Object.freeze({
+    threshold: config.SECURITY_DENIAL_THRESHOLD,
+    windowMs: config.SECURITY_DENIAL_WINDOW_MS,
+  }),
+  mintRate: Object.freeze({
+    threshold: config.SECURITY_MINT_RATE_THRESHOLD,
+    windowMs: config.SECURITY_MINT_RATE_WINDOW_MS,
+  }),
+});
 
 module.exports = config;
 module.exports.validateEnv = validateEnv;
@@ -1332,3 +1363,4 @@ module.exports.findInventoryEntryByPublicKey = findInventoryEntryByPublicKey;
 module.exports.getKeyEnvironment = getKeyEnvironment;
 module.exports.getKeyRole = getKeyRole;
 module.exports.derivePublicKey = derivePublicKey;
+module.exports.securityAlertThresholds = securityAlertThresholds;

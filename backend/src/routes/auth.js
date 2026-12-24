@@ -5,6 +5,7 @@ const StellarSdk = require('@stellar/stellar-sdk');
 const { buildChallenge, verifyChallenge } = require('../stellar/sep10');
 const { sep10Limiter, verifyLimiter } = require('../middleware/rateLimiter');
 const { audit } = require('../middleware/auditLog');
+const { emitSecurityEvent, pseudonymizeActor } = require('../security/securityEvents');
 const validate = require('../middleware/validate');
 const { bruteForceGuard, recordFailure, recordSuccess } = require('../middleware/bruteForce');
 const { getSigningKey, signOptions } = require('../jwtKeys');
@@ -82,6 +83,11 @@ router.post('/sep10', sep10Limiter, validate(sep10Schema), async (req, res, next
     // Do not leak internal error details to the client.
     audit({ actor: public_key, action: 'auth.challenge', result: 'failure', meta: { error: err.message } });
     sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, 'Unable to generate challenge');
+    emitSecurityEvent(req, 'auth.challenge.failed', {
+      actor: pseudonymizeActor(public_key),
+      reason: 'challenge_build_error',
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
 
@@ -154,6 +160,15 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
   const { transaction, nonce } = req.body;
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
 
+  // Brute-force blocks short-circuit before the handler body; surface them as
+  // security events without touching the signed transaction or nonce.
+  if (req.bruteForceBlocked) {
+    emitSecurityEvent(req, 'auth.bruteforce.blocked', {
+      actor: pseudonymizeActor(req.bruteForceBlocked.wallet || ip),
+      reason: 'brute_force_guard',
+    });
+  }
+
   try {
     // verifyChallenge throws on malformed XDR, bad signatures, expired or
     // replayed challenges; it returns only the verified signer key.
@@ -193,6 +208,14 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
     recordSuccess(`wallet:${publicKey}`);
     audit({ actor: publicKey, action: 'auth.login', result: 'success', meta: { role } });
 
+    // Privilege-relevant logins (admin/issuer) are always security events;
+    // patient logins are emitted too so thresholds can be tuned on real traffic.
+    emitSecurityEvent(req, 'auth.login.success', {
+      actor: pseudonymizeActor(publicKey),
+      role,
+      privileged: role !== 'patient',
+    });
+
     res.json({ token, wallet: publicKey, role });
   } catch (err) {
     // Attempt to extract wallet from the transaction for per-wallet tracking
@@ -206,6 +229,14 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
     if (wallet) recordFailure(`wallet:${wallet}`, { ip, wallet });
 
     audit({ actor: wallet || 'unknown', action: 'auth.login', result: 'failure', meta: { error: err.message } });
+
+    // Never include the signed transaction, nonce, or raw error text here.
+    emitSecurityEvent(req, 'auth.verify.failed', {
+      actor: pseudonymizeActor(wallet || ip),
+      reason: 'invalid_signature_or_nonce',
+      walletKnown: Boolean(wallet),
+    });
+
     next(new AppError('unauthorized', 'Invalid signature or nonce mismatch', 401));
   }
 });

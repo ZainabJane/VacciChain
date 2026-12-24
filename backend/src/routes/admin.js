@@ -28,6 +28,7 @@ const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSch
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
 const { validateOutboundUrl, SsrfError } = require('../security/ssrf');
 const { assertRoleKey, KeyRoleError } = require('../stellar/keyInventory');
+const { emitSecurityEvent, SECURITY_EVENTS } = require('../securityEvents');
 
 const router = express.Router();
 
@@ -39,6 +40,11 @@ function adminOnly(req, res, next) {
       target: req.originalUrl,
       result: 'failure',
       meta: { reason: 'admin_role_required', method: req.method, role: req.user?.role || null },
+    emitSecurityEvent(req, SECURITY_EVENTS.AUTHORIZATION_DENIED, {
+      actor: req.user?.wallet || null,
+      target: req.originalUrl,
+      result: 'denied',
+      meta: { required_role: 'admin', method: req.method },
     });
     return res.status(403).json({ error: 'Admin access required' });
   }
@@ -322,6 +328,25 @@ router.post(
     res.status(201).json({ address, authorized: true, already_authorized: false, hash: result.hash });
   }),
 );
+    audit({ actor: req.user.wallet, action: 'admin.add_issuer', result: 'success', meta: { address, hash: result.hash } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: address,
+      result: 'success',
+      meta: { change: 'issuer_added' },
+    });
+    res.status(201).json({ address, authorized: true, already_authorized: false, hash: result.hash });
+  } catch (err) {
+    audit({ actor: req.user.wallet, action: 'admin.add_issuer', result: 'failure', meta: { address, error: err.message } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: address,
+      result: 'failure',
+      meta: { change: 'issuer_added' },
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
+});
 
 /**
  * DELETE /admin/issuers/:wallet
@@ -358,6 +383,25 @@ router.delete(
     res.json({ wallet, authorized: false, already_revoked: false, hash: result.hash });
   }),
 );
+    audit({ actor: req.user.wallet, action: 'admin.revoke_issuer', target: wallet, result: 'success', meta: { hash: result.hash } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: wallet,
+      result: 'success',
+      meta: { change: 'issuer_revoked' },
+    });
+    res.json({ wallet, authorized: false, already_revoked: false, hash: result.hash });
+  } catch (err) {
+    audit({ actor: req.user.wallet, action: 'admin.revoke_issuer', target: wallet, result: 'failure', meta: { error: err.message } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: wallet,
+      result: 'failure',
+      meta: { change: 'issuer_revoked' },
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
+});
 
 /**
  * GET /admin/issuers
@@ -622,6 +666,25 @@ router.post(
     res.status(201).json({ id, label: label.trim(), scopes, created_at: createdAt, key: rawKey });
   }),
 );
+    audit({ actor: req.user.wallet, action: 'api_key.create', target: id, result: 'success', meta: { label: label.trim(), scopes } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: id,
+      result: 'success',
+      meta: { change: 'api_key_created', scopes },
+    });
+    res.status(201).json({ id, label: label.trim(), scopes, created_at: createdAt, key: rawKey });
+  } catch (err) {
+    audit({ actor: req.user.wallet, action: 'api_key.create', target: id, result: 'failure', meta: { error: err.message } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: id,
+      result: 'failure',
+      meta: { change: 'api_key_created', scopes },
+    });
+    res.status(500).json({ error: err.message });
+  }
+});
 
 router.get('/api-keys', adminAuthMiddleware, adminOnly, (_req, res) => {
   res.json(listApiKeys());
@@ -662,6 +725,13 @@ router.post(
       rotated_from: oldId,
     });
     revokeApiKey(oldId);
+    audit({ actor: req.user.wallet, action: 'api_key.rotate', target: oldId, result: 'success', meta: { new_id: newId } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: oldId,
+      result: 'success',
+      meta: { change: 'api_key_rotated', new_id: newId },
+    });
     res.status(201).json({
       id: newId,
       label: existing.label,
@@ -702,6 +772,25 @@ router.patch(
     res.json({ id, scopes });
   }),
 );
+    audit({ actor: req.user.wallet, action: 'api_key.scope', target: id, result: 'success', meta: { scopes } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: id,
+      result: 'success',
+      meta: { change: 'api_key_scopes_updated', scopes },
+    });
+    res.json({ id, scopes });
+  } catch (err) {
+    audit({ actor: req.user.wallet, action: 'api_key.scope', target: id, result: 'failure', meta: { error: err.message } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: id,
+      result: 'failure',
+      meta: { change: 'api_key_scopes_updated', scopes },
+    });
+    res.status(500).json({ error: err.message });
+  }
+});
 
 router.delete(
   '/api-keys/:id',
@@ -713,6 +802,25 @@ router.delete(
     res.json({ revoked: true });
   }),
 );
+    audit({ actor: req.user.wallet, action: 'api_key.revoke', target: id, result: 'success' });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: id,
+      result: 'success',
+      meta: { change: 'api_key_revoked' },
+    });
+    res.json({ revoked: true });
+  } catch (err) {
+    audit({ actor: req.user.wallet, action: 'api_key.revoke', target: id, result: 'failure', meta: { error: err.message } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: id,
+      result: 'failure',
+      meta: { change: 'api_key_revoked' },
+    });
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // ── JWT key rotation ──────────────────────────────────────────────────────────
 
@@ -773,6 +881,12 @@ router.post(
     if (reload_from_env) {
       reloadFromEnv();
       audit({ actor: req.user.wallet, action: 'jwt.rotate', result: 'success', meta: { method: 'env_reload' } });
+      emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+        actor: req.user.wallet,
+        target: 'jwt_signing_key',
+        result: 'success',
+        meta: { change: 'jwt_key_rotated', method: 'env_reload' },
+      });
       return res.json({ rotated: true, method: 'env_reload' });
     }
 
@@ -781,6 +895,20 @@ router.post(
     res.json({ rotated: true, method: 'inline', kid: new_kid || 'auto' });
   } catch (err) {
     audit({ actor: req.user.wallet, action: 'jwt.rotate', result: 'failure', meta: { error: err.message } });
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: 'jwt_signing_key',
+      result: 'success',
+      meta: { change: 'jwt_key_rotated', method: 'inline' },
+    });
+    res.json({ rotated: true, method: 'inline', kid: new_kid || 'auto' });
+  } catch (err) {
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: 'jwt_signing_key',
+      result: 'failure',
+      meta: { change: 'jwt_key_rotated' },
+    });
     sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
@@ -898,6 +1026,12 @@ router.post('/multisig/approve', adminAuthMiddleware, adminOnly, validate(approv
       });
     }
 
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: proposal.id,
+      result: 'success',
+      meta: { change: 'multisig_approved', operation: proposal.operation, status: proposal.status },
+    });
     res.json({
       proposal_id: proposal.id,
       operation: proposal.operation,
@@ -910,6 +1044,12 @@ router.post('/multisig/approve', adminAuthMiddleware, adminOnly, validate(approv
       : err.message.includes('expired') ? 410
       : err.message.includes('not a registered') ? 403
       : 400;
+    emitSecurityEvent(req, SECURITY_EVENTS.PRIVILEGE_CHANGE, {
+      actor: req.user.wallet,
+      target: proposal_id,
+      result: 'failure',
+      meta: { change: 'multisig_approved', status_code: status },
+    });
     res.status(status).json({ error: err.message });
   }
 });

@@ -517,6 +517,20 @@ cd python-service && pytest
 
 ---
 
+##  Reporting a Vulnerability
+
+**Please do not open public GitHub issues, pull requests, or discussions for security vulnerabilities.**
+
+- **Security contact:** `security@vaccichain.example.com` (see [SECURITY.md](SECURITY.md) for the full contact and escalation details)
+- **Disclosure policy:** [SECURITY.md](SECURITY.md) — private reporting channel, triage, disclosure, and remediation timelines
+- **Repository metadata:** the security contact and policy are also published via GitHub's [security policy](SECURITY.md) and repository security advisories
+
+When reporting, share only what is necessary to reproduce and triage the issue — a description of the affected component, the impact, and minimal reproduction steps. **Never include real patient data, vaccination records, wallet secret keys, JWTs, or other credentials.** Use testnet accounts and synthetic data in any proof of concept.
+
+We aim to acknowledge reports within 2 business days, complete initial triage within 5 business days, and coordinate disclosure within 90 days of the report (sooner once a fix is released). See [SECURITY.md](SECURITY.md) for the full process.
+
+---
+
 ##  License
 
 MIT © VacciChain Contributors

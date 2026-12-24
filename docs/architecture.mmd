@@ -28,6 +28,9 @@ flowchart LR
         CONSENT[Consent Service]
         ONBOARD[Onboarding Service]
         ADMIN_API[Admin API]
+        SEC[Security Event Logger]
+        RED[Telemetry Redaction Layer]
+        DB[(Postgres / Audit Log)]
     end
 
     %% ------------------------------------------------------------------
@@ -62,6 +65,12 @@ flowchart LR
     subgraph Infrastructure
         INFRA[Docker Compose / Deployment]
         MON[Monitoring / Health Checks]
+    end
+
+    subgraph Monitoring
+        PROM[Prometheus Metrics]
+        LOKI[Loki Logs]
+        ALERT[Alerting / Thresholds]
     end
 
     A -->|Connect / Sign| FFE
@@ -110,6 +119,13 @@ flowchart LR
     BBE -->|read secrets| AWS_SECRETS
     BBE -->|emit logs| AWS_LOGS
     DB -->|managed backing store| AWS_DB
+    BBE -->|high-risk actions: auth failures, privilege changes, mint rates, authz denials| SEC
+    SEC -->|structured security events (correlated, no credentials/clinical data)| RED
+    BBE -->|traces / metrics / error reports| RED
+    RED -->|redacted telemetry| PROM
+    RED -->|redacted logs| LOKI
+    PROM -->|threshold evaluation| ALERT
+    LOKI -->|threshold evaluation| ALERT
     SC -->|submit tx| SN
     SN -->|contract state / events| SC
     PS -->|poll / webhook| BBE
@@ -135,3 +151,8 @@ flowchart LR
     classDef boundary fill:#fff,stroke:#333,stroke-width:2px,stroke-dasharray: 5 5
     class SN,SC external
     class TB_BROWSER,TB_API,TB_DATA,TB_ANALYTICS,TB_CONTRACT,TB_RPC,TB_CI,TB_AWS boundary
+    classDef security fill:#ffd,stroke:#c60,stroke-width:1px
+    classDef monitoring fill:#dff,stroke:#069,stroke-width:1px
+    class SN,SC external
+    class SEC,RED security
+    class PROM,LOKI,ALERT monitoring

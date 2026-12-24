@@ -7,6 +7,10 @@ assignees: ''
 
 ---
 
+> **Security vulnerabilities:** Do **not** report security vulnerabilities in this public issue tracker. Please follow the private disclosure process described in [SECURITY.md](../../SECURITY.md) instead.
+>
+> **Sensitive data:** Do **not** include any sensitive patient data (PHI/PII), credentials, API keys, wallet private keys, or exploit details in this issue. Redact or remove all such information before submitting. If you are unsure whether something is sensitive, leave it out and describe it in general terms only.
+
 ## Description
 
 A clear and concise description of what the bug is.
@@ -37,11 +41,11 @@ A clear and concise description of what actually happened.
 
 ## Screenshots
 
-If applicable, add screenshots to help explain your problem.
+If applicable, add screenshots to help explain your problem. Ensure screenshots are redacted and contain no sensitive patient data, credentials, or private keys.
 
 ## Logs
 
-If applicable, paste relevant error logs or stack traces:
+If applicable, paste relevant error logs or stack traces. Remove any sensitive patient data, credentials, tokens, or private keys before pasting:
 
 ```
 [paste logs here]
