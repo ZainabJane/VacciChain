@@ -15,6 +15,8 @@ VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchai
 
 ## 2. Data Stores & Retention Policy
 
+For what a public verification lookup reveals and how it maps to these fields, see [public-verification-privacy.md](public-verification-privacy.md).
+
 ### 2.1 On-Chain Data (Stellar / Soroban)
 
 | Data | Examples |
@@ -119,7 +121,7 @@ Audit logs are append-only NDJSON files written by the backend for every state-c
 node backend/scripts/purge_audit_log.mjs --older-than 730
 ```
 
-See [`backend/scripts/purge_audit_log.mjs`](../backend/scripts/purge_audit_log.mjs) for implementation.
+Implementation: `backend/scripts/purge_audit_log.mjs` (referenced by this policy but not yet present in the repository, see `backend/scripts/`).
 
 **Privacy note (pending counsel review):** Audit logs may contain IP addresses, which are generally treated as personal data under EU data-protection law. Logs must be stored with access controls (read: security team only) and must not be shared with third parties without a lawful basis. Whether the 2-year retention period is appropriate for each deployment jurisdiction is an open finding in [`docs/compliance-assessment.md`](./compliance-assessment.md).
 

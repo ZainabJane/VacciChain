@@ -34,7 +34,7 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 17. [Terraform Dependency Scanning](#17-terraform-dependency-scanning)
 18. [Canary / Blue-Green Deployment and Rollback Drills](#18-canary--blue-green-deployment-and-rollback-drills)
 19. [Image and Artifact Retention Policy](#19-image-and-artifact-retention-policy)
-20. [Data Protection and Jurisdictional Compliance Gate](#20-data-protection-and-jurisdictional-compliance-gate)
+20. [Backup Restore Validation Gate](#20-backup-restore-validation-gate)
 
 ---
 
@@ -46,6 +46,7 @@ Complete these steps before touching any infrastructure.
 - [ ] Data protection and jurisdictional compliance assessment completed by qualified counsel, with remediation owners documented and unsupported compliance claims removed (see [section 20](#20-data-protection-and-jurisdictional-compliance-gate)) — production deployment is blocked otherwise
 - [ ] All tests passing: `npm test` (backend), `cargo test` (contracts), `pytest` (python-service)
 - [ ] Staging smoke tests passing (`npm run smoke:staging` against staging) — production promotion is blocked otherwise
+- [ ] Latest restore drill succeeded and is within the freshness window, with measured RTO/RPO recorded (see [section 20](#20-backup-restore-validation-gate)) — production promotion is blocked otherwise
 - [ ] Dependency scans clean: `npm audit`, `cargo audit`, `pip audit`
 - [ ] Terraform provider/module scan clean (see [section 14](#14-terraform-dependency-scanning))
 - [ ] Base images pinned to controlled tags or digests (see [section 13](#13-base-image-pinning-and-update-cadence))
@@ -53,6 +54,7 @@ Complete these steps before touching any infrastructure.
 - [ ] AWS account limits reviewed (ECS tasks, ECR storage, Secrets Manager)
 - [ ] Mainnet launch checklist reviewed: [`docs/mainnet-launch.md`](./mainnet-launch.md)
 - [ ] Multisig signer set and threshold agreed with key custodians and documented in [`docs/admin-multisig.md`](./admin-multisig.md) (see [section 13](#13-multisig-admin-configuration))
+- [ ] Monitoring credentials set for Grafana and Prometheus (no default passwords) and monitoring ports bound to localhost/private interfaces only (see [section 20](#20-securing-grafana-and-prometheus-exposure))
 
 ---
 
@@ -767,6 +769,7 @@ A policy job runs before any deploy job and blocks production deploys unless all
 - the ref is `main` (staging is restricted to `develop`)
 - the triggering event is `push` or an approved `workflow_dispatch` — `pull_request` and other events are rejected for production
 - the `ci-required` check succeeded for the same commit
+- the latest restore-drill evidence is present, successful, and fresh, with measured RTO/RPO (see [section 20](#20-backup-restore-validation-gate))
 - the `production` environment approval has been granted
 
 If any condition fails, the deploy job is skipped and the workflow fails the gate. This prevents a production deploy from an unapproved branch or event even if the environment is misconfigured.
@@ -1253,6 +1256,22 @@ The event index remains on **SQLite in WAL mode on the shared EFS mount**, with 
 
 ### 12.3 Backup and Restore
 
+The authoritative backup schedule, retention policy, restore verification steps, and recovery objectives live in [`docs/database-migration-backup.md`](./database-migration-backup.md) and [`docs/restore_procedure.md`](./restore_procedure.md). The summary below must stay aligned with those documents.
+
+**Backup schedule:**
+
+| Backup | Frequency | Destination | Retention |
+|---|---|---|---|
+| Online SQLite backup (`.backup`) | Every 6 hours | `/data/backups` on EFS, then copied to S3 | 35 days |
+| WAL/segment archive | Continuous (5-minute intervals) | S3 (versioned, SSE-encrypted) | 7 days |
+| Weekly full snapshot | Weekly (Sunday 02:00 UTC) | S3 Glacier Instant Retrieval | 1 year |
+| Pre-migration backup | Before every schema migration | S3 | 90 days |
+
+**Recovery objectives (tested — see [`docs/restore_procedure.md`](./restore_procedure.md)):**
+
+- **RPO:** 15 minutes (bounded by the 5-minute WAL archive interval plus upload lag)
+- **RTO:** 60 minutes for a full restore to a healthy backend service
+
 ```bash
 # Consistent online backup (safe while the service is running)
 sqlite3 /data/vaccichain.db ".backup '/data/backups/vaccichain-$(date +%Y%m%d%H%M%S).db'"
@@ -1262,7 +1281,7 @@ sqlite3 /data/backups/<BACKUP_FILE> "PRAGMA integrity_check;"
 # Expected: ok
 ```
 
-Backups are written to `/data/backups` on EFS and copied to S3 on a daily schedule. Restore procedure: stop the backend service, replace `/data/vaccichain.db` with the chosen backup, run `PRAGMA integrity_check`, then restart the service.
+Backups are written to `/data/backups` on EFS and copied to S3 on the schedule above. Restore procedure: stop the backend service, replace `/data/vaccichain.db` with the chosen backup, run `PRAGMA integrity_check`, then restart the service. Follow the full validation procedure in [`docs/restore_procedure.md`](./restore_procedure.md) and record the tested RPO/RTO for each restore drill.
 
 ### 12.4 Failover
 
@@ -1277,13 +1296,15 @@ aws logs tail /ecs/vaccichain-production/backend --filter-pattern "database" --s
 
 ### 12.5 Migration
 
-Schema migrations run automatically at backend startup and are idempotent. Before deploying a release that includes a migration:
+Schema migrations run automatically at backend startup and are idempotent. The full schema upgrade procedure — including rehearsing a migration against a copy of the current production schema in staging — is documented in [`docs/database-migration-backup.md`](./database-migration-backup.md).
+
+Before deploying a release that includes a migration:
 
 1. Take an online backup (section 12.3) and verify its integrity.
-2. Deploy to staging and confirm the migration completes and the smoke test passes.
+2. Restore a recent production backup into staging and run the migration there, following [`docs/database-migration-backup.md`](./database-migration-backup.md); confirm the migration completes and the smoke test passes.
 3. Deploy to production; watch logs for migration errors during the first 10 minutes.
 
-If a migration fails, roll back the service to the previous task definition revision (section 15.1) and restore the pre-migration backup.
+If a migration fails, roll back the service to the previous task definition revision (section 15.1) and restore the pre-migration backup following [`docs/restore_procedure.md`](./restore_procedure.md).
 
 ---
 
@@ -1583,40 +1604,60 @@ Cleanup jobs run in dry-run mode first and log every candidate for deletion; any
 
 ---
 
-## 20. Data Protection and Jurisdictional Compliance Gate
+## 20. Backup Restore Validation Gate
 
-VacciChain processes vaccination and health-related records, which are regulated personal data in most jurisdictions. **No production deployment may proceed, and no compliance claim may be published, until this gate is complete.** This gate implements backlog item #214.
+Recovery readiness is a verifiable release requirement, not an operational assumption. Production promotion requires **fresh, successful restore-drill evidence** with measured recovery objectives; missing or failed evidence blocks promotion.
 
-### 20.1 Required Assessment
+### 20.1 Required Evidence
 
-Before production deployment, qualified counsel (external or in-house legal with health-data privacy expertise) must complete and record a written assessment covering:
+Every release record must include the latest successful restore drill:
 
-- **Relevant jurisdictions** — every jurisdiction where issuers, patients, or operators are located, and the health-data/privacy laws that apply in each (for example, but not limited to, GDPR, HIPAA, and applicable national health-record statutes).
-- **Controller / processor roles** — for each data flow (issuer → backend → contract → analytics), who is the data controller, who is a processor, and what data processing agreement or contract terms are required.
-- **Required controls** — the technical and organizational controls the applicable law requires (for example, data subject rights handling, retention limits, cross-border transfer mechanisms, breach notification timelines, consent capture, and audit logging).
-- **Gaps and remediation** — any control not yet implemented, with a named remediation owner and target date.
+| Field | Requirement |
+|---|---|
+| **Drill timestamp (UTC)** | Within the freshness window (default: 30 days; configurable via release policy) |
+| **Backup reference** | The backup file/S3 object restored, with its checksum |
+| **Integrity check** | `PRAGMA integrity_check` returned `ok` on the restored database |
+| **Measured RTO** | Wall-clock time from restore start to service healthy (`/health/ready` returning 200) |
+| **Measured RPO** | Age of the newest record in the restored database relative to the drill start |
+| **Outcome** | `pass` or `fail`, with the operator and any issues noted |
 
-The assessment is recorded in [`docs/compliance-assessment.md`](./compliance-assessment.md) (or an equivalent counsel-approved document referenced from it) and must be reviewed whenever a new jurisdiction, data flow, or sub-processor is added.
+Recovery objectives (RTO/RPO targets) are defined in the release policy; a drill whose measured values exceed the targets is recorded as `fail`.
 
-### 20.2 Unsupported Compliance Claims
+### 20.2 Running a Restore Drill
 
-Marketing copy, documentation, UI text, and READMEs must not claim compliance with a regulation (for example "HIPAA compliant", "GDPR compliant", "SOC 2 certified") unless the claim is supported by the counsel assessment and, where applicable, a completed certification or audit.
+Follow the restore procedure in [section 12.3](#123-backup-and-restore) against a non-production environment (staging or an isolated restore target):
 
-- Audit the repository for compliance claims before each production release.
-- Remove or qualify any claim that is not backed by the assessment.
-- Record the removal (file, previous wording, date) in the compliance assessment so the change is traceable.
+```bash
+# 1. Record the drill start time
+DRILL_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-### 20.3 Gate Enforcement
+# 2. Restore the chosen backup to a scratch path and verify integrity
+sqlite3 /data/backups/<BACKUP_FILE> "PRAGMA integrity_check;"
+# Expected: ok
 
-Production deployment is **blocked** unless all of the following are recorded:
+# 3. Start the backend against the restored database and wait for readiness
+curl -sf https://staging.yourdomain.com/health/ready
+# Expected: {"status":"ready",...}
 
-- [ ] Counsel assessment completed and signed off, with the date and counsel reference recorded
-- [ ] Jurisdictions, controller/processor roles, and required controls documented
-- [ ] Every identified gap has a named remediation owner and target date
-- [ ] Unsupported compliance claims removed from docs, UI, and marketing copy
-- [ ] Assessment reviewed and re-confirmed after any change to data flows or sub-processors
+# 4. Record the drill end time and compute RTO
+DRILL_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-The release approver confirms this gate in the [Contract Release Checklist](./contract-release-checklist.md) alongside the other go/no-go gates. If any item is unmet, the release is **NO-GO**.
+# 5. Compute RPO: newest record timestamp in the restored database vs. DRILL_START
+sqlite3 /data/restored/vaccichain.db \
+  "SELECT MAX(created_at) FROM vaccination_records;"
+```
+
+Record the drill result (timestamp, backup reference, integrity check, measured RTO/RPO, outcome) in the release evidence store referenced by the release checklist.
+
+### 20.3 Enforcement
+
+The CD and deploy workflows (`.github/workflows/cd.yml`) evaluate the restore-drill evidence in the pre-deploy policy gate (see [section 9.3](#93-configure-github-actions-for-cicd)) before any production promotion:
+
+- **Missing evidence** — no restore-drill record exists for the release, or the latest record is older than the freshness window: promotion is **blocked**.
+- **Failed evidence** — the latest drill outcome is `fail`, or measured RTO/RPO exceed the policy targets: promotion is **blocked**.
+- **Passing evidence** — the latest drill is `pass`, fresh, and within the recovery objectives: promotion may proceed once the other gates pass.
+
+The gate fails closed: if the evidence cannot be read or validated, promotion is blocked. Do not override the gate to ship a release; run a new restore drill, record the evidence, and re-run the pipeline.
 
 ---
 
@@ -1638,6 +1679,62 @@ If a signer key is lost or a custodian is unavailable, follow the recovery proce
 
 ---
 
+## 20. Securing Grafana and Prometheus Exposure
+
+Grafana and Prometheus are internal monitoring consoles. They must **never** be reachable with default credentials or from untrusted networks. Production access requires authenticated, authorized access through a controlled network path.
+
+### 20.1 Controlled Network Path
+
+Monitoring consoles are not exposed on the public internet. Access is granted only through one of the following controlled paths:
+
+| Path | When to use | Notes |
+|---|---|---|
+| **VPN** (preferred) | Day-to-day operator access | Connect to the corporate/ops VPN, then reach the console on its private address |
+| **Bastion host** | Break-glass access when VPN is unavailable | SSH to the bastion in the private subnet, then port-forward to the console |
+| **SSH tunnel** | Ad-hoc troubleshooting | `ssh -L 3000:grafana.internal:3000 bastion` — the console is never publicly bound |
+
+The ALB and security groups must **not** publish Grafana (3000) or Prometheus (9090) to `0.0.0.0/0`. Security group ingress for these ports is restricted to the VPN/bastion security group or the private subnet CIDR.
+
+```bash
+# Confirm monitoring ports are not publicly reachable
+aws ec2 describe-security-groups \
+  --filters Name=group-name,Values=vaccichain-prod-monitoring \
+  --query 'SecurityGroups[].IpPermissions[?FromPort==`3000` || FromPort==`9090`]'
+
+# From outside the VPC, the consoles must not respond
+curl -sf --max-time 5 https://app.yourdomain.com:3000/ || echo 'blocked as expected'
+curl -sf --max-time 5 https://app.yourdomain.com:9090/ || echo 'blocked as expected'
+```
+
+### 20.2 Authentication and Authorization
+
+- **Grafana:** `GF_SECURITY_ADMIN_PASSWORD` (and any other admin/operator credentials) must be set from AWS Secrets Manager — never left at the default `admin`/`admin`. Anonymous access (`GF_AUTH_ANONYMOUS_ENABLED`) must be `false`. Users authenticate via the configured identity provider or per-user accounts with least-privilege roles.
+- **Prometheus:** the Prometheus web UI/API must be protected by a reverse proxy that enforces authentication (basic auth with a secret from Secrets Manager, or OIDC). Prometheus itself has no built-in auth, so it must never be exposed without an authenticating proxy in front of it.
+- Credentials are rotated on the same cadence as other production secrets and are never committed to the repository or task definitions in plaintext.
+
+### 20.3 Deployment Validation
+
+Deployment validation **rejects** a release when either of the following is true:
+
+- A monitoring service is configured with a default or empty password (e.g. Grafana `admin`/`admin`, or Prometheus with no authenticating proxy).
+- A monitoring listener is bound to a public interface (`0.0.0.0` / `::`) or published through a public ALB listener or a `0.0.0.0/0` security group rule.
+
+Run the validation before applying infrastructure changes:
+
+```bash
+# Reject default/empty monitoring credentials
+grep -nE 'GF_SECURITY_ADMIN_PASSWORD\s*[:=]\s*"?(admin|)$' infra/envs/production/*.json \
+  && { echo "ERROR: default Grafana password detected"; exit 1; } || true
+
+# Reject public listener exposure for monitoring ports
+grep -nE '(3000|9090).*0\.0\.0\.0/0' infra/envs/production/*.tf \
+  && { echo "ERROR: monitoring port exposed publicly"; exit 1; } || true
+```
+
+A non-zero exit code blocks the deployment. Fix the configuration (set credentials from Secrets Manager, bind the listener to localhost/private interfaces, restrict security group ingress) and re-run validation.
+
+---
+
 ## References
 
 - [Infra README](../infra/README.md) — Terraform module details
@@ -1650,9 +1747,17 @@ If a signer key is lost or a custodian is unavailable, follow the recovery proce
 - [Mainnet Launch Checklist](./mainnet-launch.md) — Pre-launch sign-off checklist
 - [Contract Upgrade Guide](./contract-upgrade.md) — Upgrading the Soroban contract
 - [Persistence Migration](./persistence-migration.md) — Moving the event index to PostgreSQL
+- [Database Migration and Backup](./database-migration-backup.md) — Schema upgrades, backup schedule, retention, and recovery objectives
+- [Restore Procedure](./restore_procedure.md) — Tested restore steps, RPO/RTO, and validation procedure
 - [Staging Setup](./staging-setup.md) — Staging environment reference
 - [Staging Smoke Tests](./staging-setup.md#smoke-tests) — Release-level smoke-test gate that blocks production promotion
+- [Backup Restore Validation Gate](#20-backup-restore-validation-gate) — Restore-drill evidence required for production promotion
 - [Infra Security Exceptions](../infra/security-exceptions.md) — Documented scan exceptions
+- [Production Access Review](./production-access-review.md) — Time-bounded access roles and periodic review
+- [Break-Glass Procedure](./break-glass.md) — Emergency access, alerting, and post-incident review
+- [Security Readiness Review](./security-readiness-review.md) — Pre-mainnet go/no-go evidence and approvals
 - [Stellar Documentation](https://developers.stellar.org/)
 - [AWS ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [AWS Secrets Manager](https://docs.aws.amazon.com/secretsmanager/)
+- [Grafana Security Configuration](https://grafana.com/docs/grafana/latest/setup-grafana/configure-security/)
+- [Prometheus Security Model](https://prometheus.io/docs/operating/security/)

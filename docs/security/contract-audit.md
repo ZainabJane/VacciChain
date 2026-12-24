@@ -12,6 +12,11 @@
 > below was cleared before the engagement began (see `docs/security/pre-audit-notes.md`).
 > Mainnet deployment is gated on closure of all Critical and High findings — see
 > [Mainnet Approval Gate](#mainnet-approval-gate).
+>
+> This audit report is one of the required control evidences consolidated in the
+> pre-mainnet security readiness review. See the
+> [Security Readiness Review Evidence Index](readiness-review-evidence-index.md) for the
+> full list of required controls, evidence links, and named approvers.
 
 ---
 
@@ -350,6 +355,12 @@ Mainnet deployment of the contract is **blocked** until all of the following hol
 - [x] Re-audit confirmation recorded (2025-02-21)
 - [x] Deployed WASM hash matches the audited hash above
 - [ ] Deployment approved by security sign-off (tracked in release checklist)
+
+Any unresolved Critical or High finding — including one raised after this report was
+issued — blocks mainnet deployment. Deployment is also blocked if the evidence required
+by the [Security Readiness Review Evidence Index](readiness-review-evidence-index.md) is
+absent or stale. Residual risks must be explicitly accepted by the named approvers listed
+in that index before the go/no-go decision can be recorded.
 
 If `contracts/src/` changes after the audited revision, the gate resets and a new audit
 or re-audit is required before deployment.

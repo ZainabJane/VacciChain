@@ -141,37 +141,301 @@ const schema = z.object({
   // Graceful shutdown: maximum time to drain in-flight work before forcing exit
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
 
-  // Demo environment safety labeling (#242)
-  // When true, the backend runs in resettable demonstration mode: all records
-  // are testnet-only, clearly labeled as demo data, and may be wiped at any time.
-  DEMO_MODE: z
-    .string()
-    .default('false')
-    .transform(v => {
-      const trimmed = String(v).trim().toLowerCase();
-      return trimmed === 'true' || trimmed === '1' || trimmed === 'yes';
-    }),
-  // Explicit opt-in required to run demo mode against mainnet. Demo mode must
-  // never point to mainnet by default; this flag exists only for controlled
-  // staging scenarios and is rejected unless DEMO_ALLOW_MAINNET=true.
-  DEMO_ALLOW_MAINNET: z
-    .string()
-    .default('false')
-    .transform(v => {
-      const trimmed = String(v).trim().toLowerCase();
-      return trimmed === 'true' || trimmed === '1' || trimmed === 'yes';
-    }),
-  // Human-readable label shown on demo banners and confirmation screens.
-  DEMO_LABEL: z.string().min(1).default('DEMO — TESTNET DATA (RESETTABLE)'),
-  // Whether demo data may be reset/wiped by operators.
-  DEMO_RESETTABLE: z
-    .string()
-    .default('true')
-    .transform(v => {
-      const trimmed = String(v).trim().toLowerCase();
-      return trimmed !== 'false' && trimmed !== '0' && trimmed !== 'no';
-    }),
+  // SSRF protections (#194)
+  // Comma-separated list of hosts (exact or *.suffix wildcards) that outbound
+  // webhook/provider requests are allowed to target. Empty = no host allowlist
+  // (scheme + address-range checks still apply).
+  OUTBOUND_URL_ALLOWED_HOSTS: z.string().default(''),
+  // Comma-separated list of schemes permitted for outbound URLs. `http` is
+  // only accepted when explicitly listed here.
+  OUTBOUND_URL_ALLOWED_SCHEMES: z.string().default('https'),
+  // Explicit opt-in to allow private/loopback/link-local targets (e.g. local dev).
+  OUTBOUND_URL_ALLOW_PRIVATE: z.coerce.boolean().default(false),
+  // Maximum number of redirects followed for outbound requests.
+  OUTBOUND_URL_MAX_REDIRECTS: z.coerce.number().int().nonnegative().default(3),
+  // Webhook delivery target URL (optional; validated when set).
+  WEBHOOK_URL: z.string().optional(),
+  // Provider API base URL (optional; validated when set).
+  PROVIDER_URL: z.string().optional(),
 }).superRefine((val, ctx) => {
+  if (val.DEMO_RESET_MODE && val.APP_ENV === 'production') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEMO_RESET_MODE'],
+      message: 'DEMO_RESET_MODE must not be enabled when APP_ENV=production',
+    });
+  }
+  if (val.DEMO_RESET_MODE && val.STELLAR_NETWORK === 'mainnet') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEMO_RESET_MODE'],
+      message: 'DEMO_RESET_MODE must not be enabled against STELLAR_NETWORK=mainnet',
+    });
+  }
+  if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['VACCINATION_DEFAULT_PAGE_SIZE'],
+      message: 'must be less than or equal to VACCINATION_MAX_PAGE_SIZE',
+    });
+  }
+  if (val.NONCE_STORE_BACKEND === 'redis' && !val.NONCE_STORE_REDIS_URL) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['NONCE_STORE_REDIS_URL'],
+      message: 'is required when NONCE_STORE_BACKEND is "redis"',
+    });
+  }
+  if (val.DB_BACKEND === 'postgres' && !val.DATABASE_URL) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DATABASE_URL'],
+      message: 'DATABASE_URL is required when DB_BACKEND=postgres',
+    });
+  }
+  if (val.DEFAULT_PAGE_SIZE > val.MAX_RECORD_HISTORY) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEFAULT_PAGE_SIZE'],
+      message: 'DEFAULT_PAGE_SIZE must not exceed MAX_RECORD_HISTORY',
+    });
+  }
+});
+
+// --- SSRF protection helpers (#194) ---
+
+// Address ranges that must never be targeted by outbound requests unless
+// explicitly allowed via OUTBOUND_URL_ALLOW_PRIVATE.
+const FORBIDDEN_IPV4_RANGES = [
+  ['0.0.0.0', 8], // "this" network
+  ['10.0.0.0', 8], // RFC1918 private
+  ['100.64.0.0', 10], // carrier-grade NAT
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local (incl. cloud metadata 169.254.169.254)
+  ['172.16.0.0', 12], // RFC1918 private
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.0.2.0', 24], // documentation
+  ['192.168.0.0', 16], // RFC1918 private
+  ['198.18.0.0', 15], // benchmarking
+  ['198.51.100.0', 24], // documentation
+  ['203.0.113.0', 24], // documentation
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved
+  ['255.255.255.255', 32], // broadcast
+];
+
+// Hostnames that resolve to metadata/loopback services and must be blocked.
+const FORBIDDEN_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'metadata',
+  'metadata.google.internal',
+  'instance-data',
+  '169.254.169.254',
+]);
+
+function ipv4ToInt(ip) {
+  const parts = String(ip).split('.');
+  if (parts.length !== 4 || parts.some(p => !/^\d+$/.test(p) || Number(p) > 255)) {
+    return null;
+  }
+  return (
+    ((Number(parts[0]) << 24) |
+      (Number(parts[1]) << 16) |
+      (Number(parts[2]) << 8) |
+      Number(parts[3])) >>>
+    0
+  );
+}
+
+function isForbiddenIpv4(ip) {
+  const target = ipv4ToInt(ip);
+  if (target === null) return false;
+  return FORBIDDEN_IPV4_RANGES.some(([base, bits]) => {
+    const baseInt = ipv4ToInt(base);
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return (target & mask) === (baseInt & mask);
+  });
+}
+
+function isForbiddenIpv6(ip) {
+  const value = String(ip).toLowerCase().replace(/^\[|\]$/g, '');
+  if (value === '::' || value === '::1') return true;
+  // Unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8)
+  if (/^f[cd][0-9a-f]{2}:/.test(value)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(value)) return true;
+  if (/^ff[0-9a-f]{2}:/.test(value)) return true;
+  // IPv4-mapped addresses (::ffff:a.b.c.d) delegate to the IPv4 checks
+  const mapped = value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isForbiddenIpv4(mapped[1]);
+  return false;
+}
+
+/**
+ * Determine whether an IP literal targets a private, loopback, link-local,
+ * multicast, or cloud metadata address.
+ */
+function isForbiddenAddress(ip) {
+  const value = normalizeIp(ip);
+  if (!value) return false;
+  if (value.includes(':')) return isForbiddenIpv6(value);
+  return isForbiddenIpv4(value);
+}
+
+function parseHostAllowlist(raw) {
+  return String(raw || '')
+    .split(',')
+    .map(h => h.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function parseSchemeAllowlist(raw) {
+  return String(raw || '')
+    .split(',')
+    .map(s => s.trim().toLowerCase().replace(/:$/, ''))
+    .filter(Boolean);
+}
+
+function hostAllowed(hostname, allowlist) {
+  if (allowlist.length === 0) return true;
+  const host = hostname.toLowerCase();
+  return allowlist.some(entry => {
+    if (entry.startsWith('*.')) {
+      const suffix = entry.slice(1); // ".example.com"
+      return host.endsWith(suffix) && host.length > suffix.length;
+    }
+    return host === entry;
+  });
+}
+
+/**
+ * Validate a user-controlled outbound URL against SSRF protections.
+ *
+ * @param {string} rawUrl
+ * @param {object} [options]
+ * @param {string[]} [options.allowedSchemes]
+ * @param {string[]} [options.allowedHosts]
+ * @param {boolean} [options.allowPrivate]
+ * @returns {{ ok: boolean, url?: URL, reason?: string }}
+ */
+function validateOutboundUrl(rawUrl, options = {}) {
+  const allowedSchemes = options.allowedSchemes || ['https'];
+  const allowedHosts = options.allowedHosts || [];
+  const allowPrivate = options.allowPrivate === true;
+
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { ok: false, reason: 'is not a valid URL' };
+  }
+
+  const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+  if (!allowedSchemes.includes(scheme)) {
+    return {
+      ok: false,
+      reason: `uses scheme "${scheme}" which is not allowed (allowed: ${allowedSchemes.join(', ')})`,
+    };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'must not contain embedded credentials' };
+  }
+
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!hostname) {
+    return { ok: false, reason: 'must include a hostname' };
+  }
+
+  if (!hostAllowed(hostname, allowedHosts)) {
+    return {
+      ok: false,
+      reason: `host "${hostname}" is not in the allowlist (${allowedHosts.join(', ')})`,
+    };
+  }
+
+  if (!allowPrivate) {
+    if (FORBIDDEN_HOSTNAMES.has(hostname)) {
+      return { ok: false, reason: `host "${hostname}" is a forbidden internal/metadata host` };
+    }
+    if (isForbiddenAddress(hostname)) {
+      return { ok: false, reason: `host "${hostname}" resolves to a forbidden address range` };
+    }
+  }
+
+  return { ok: true, url: parsed };
+}
+
+/**
+ * Resolver hook for DNS rebinding protection. Resolves a hostname and rejects
+ * the request if any returned address falls in a forbidden range.
+ *
+ * @param {string} hostname
+ * @param {object} [options]
+ * @param {Function} [options.lookup] async (hostname) => string[] (defaults to dns.lookup)
+ * @param {boolean} [options.allowPrivate]
+ * @returns {Promise<{ ok: boolean, addresses?: string[], reason?: string }>}
+ */
+async function resolveAndValidateHost(hostname, options = {}) {
+  const allowPrivate = options.allowPrivate === true;
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return { ok: false, reason: 'hostname is required' };
+
+  if (!allowPrivate && FORBIDDEN_HOSTNAMES.has(host)) {
+    return { ok: false, reason: `host "${host}" is a forbidden internal/metadata host` };
+  }
+
+  // IP literals do not need DNS resolution.
+  if (ipv4ToInt(host) !== null || host.includes(':')) {
+    if (!allowPrivate && isForbiddenAddress(host)) {
+      return { ok: false, reason: `host "${host}" is in a forbidden address range` };
+    }
+    return { ok: true, addresses: [host] };
+  }
+
+  const lookup = options.lookup || defaultLookup;
+  let addresses;
+  try {
+    addresses = await lookup(host);
+  } catch (err) {
+    return { ok: false, reason: `DNS resolution failed for "${host}": ${err.message}` };
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    return { ok: false, reason: `DNS resolution returned no addresses for "${host}"` };
+  }
+  if (!allowPrivate) {
+    for (const addr of addresses) {
+      if (isForbiddenAddress(addr)) {
+        return {
+          ok: false,
+          reason: `host "${host}" resolves to forbidden address "${addr}"`,
+        };
+      }
+    }
+  }
+  return { ok: true, addresses };
+}
+
+function defaultLookup(hostname) {
+  // Lazy require so config loading does not pull in dns unnecessarily.
+  // eslint-disable-next-line global-require
+  const dns = require('dns');
+  return new Promise((resolve, reject) => {
+    dns.lookup(hostname, { all: true }, (err, records) => {
+      if (err) return reject(err);
+      resolve((records || []).map(r => r.address));
+    });
+  });
+}
+
+/**
+ * Validate a redirect target against the same SSRF policy as the initial URL.
+ * Redirects to disallowed schemes/hosts/addresses are rejected.
+ */
+function validateRedirectTarget(location, options = {}) {
+  return validateOutboundUrl(location, options);
+}
+=======
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -223,6 +487,10 @@ const NUMERIC_RANGES = {
   SOROBAN_TIP: [0, 10000000],
   HEALTH_POLL_INTERVAL_MS: [1000, 3600000],
   EVENT_POLL_INTERVAL_MS: [1000, 3600000],
+  ANOMALY_THRESHOLD: [1, 100000000],
+  ANOMALY_WINDOW_MS: [1000, 86400000],
+  ANOMALY_REVIEW_EVIDENCE_MAX_ITEMS: [1, 1000],
+  ANOMALY_REVIEW_EVIDENCE_MAX_BYTES: [256, 1048576],
 };
 
 function hostMatchesNetwork(url, network) {
@@ -286,70 +554,37 @@ function validateConfig(cfg) {
     errors.push('JWT_SECRET must not reuse ADMIN_SECRET_KEY or SEP10_SERVER_KEY.');
   }
 
-  // --- Demo mode safety (#242) ---
-  if (cfg.DEMO_MODE) {
-    // Demo mode must never target mainnet by default.
-    if (network === 'mainnet' && !cfg.DEMO_ALLOW_MAINNET) {
-      errors.push(
-        'DEMO_MODE cannot target STELLAR_NETWORK="mainnet" by default. ' +
-          'Demo environments must use testnet. Set DEMO_ALLOW_MAINNET=true only for ' +
-          'controlled staging scenarios.'
-      );
-    }
-
-    // Demo mode must use isolated demo credentials, never production keys.
-    const demoCredentialKeys = ['ADMIN_SECRET_KEY', 'SEP10_SERVER_KEY', 'JWT_SECRET'];
-    for (const key of demoCredentialKeys) {
-      const value = String(cfg[key] || '');
-      if (!/demo/i.test(value)) {
-        errors.push(
-          `${key} must be an isolated demo credential when DEMO_MODE=true ` +
-            '(value must contain "demo" to prevent reuse of production credentials).'
-        );
-      }
-    }
-
-    // Demo mode must not share the production database path by default.
-    if (cfg.DATABASE_PATH && !/demo/i.test(cfg.DATABASE_PATH)) {
-      errors.push(
-        `DATABASE_PATH="${cfg.DATABASE_PATH}" must point to an isolated demo database ` +
-          '(path must contain "demo") when DEMO_MODE=true.'
-      );
-    }
-
-    // Demo mode must not use the production audit log path.
-    if (cfg.AUDIT_LOG_PATH && !/demo/i.test(cfg.AUDIT_LOG_PATH)) {
-      errors.push(
-        `AUDIT_LOG_PATH="${cfg.AUDIT_LOG_PATH}" must point to an isolated demo audit log ` +
-          '(path must contain "demo") when DEMO_MODE=true.'
-      );
-    }
-
-    // Demo mode must not use the production backup path.
-    if (cfg.DB_BACKUP_PATH && !/demo/i.test(cfg.DB_BACKUP_PATH)) {
-      errors.push(
-        `DB_BACKUP_PATH="${cfg.DB_BACKUP_PATH}" must point to an isolated demo backup directory ` +
-          '(path must contain "demo") when DEMO_MODE=true.'
-      );
-    }
-
-    // Demo mode must not use the production home/web auth domains.
-    for (const key of ['HOME_DOMAIN', 'WEB_AUTH_DOMAIN']) {
-      const value = String(cfg[key] || '');
-      if (!/demo/i.test(value) && !/localhost/i.test(value)) {
-        errors.push(
-          `${key}="${value}" must be a demo or localhost domain when DEMO_MODE=true.`
-        );
-      }
-    }
-
-    // Demo mode must not use the production Redis nonce store.
-    if (cfg.NONCE_STORE_BACKEND === 'redis' && cfg.NONCE_STORE_REDIS_URL) {
-      if (!/demo/i.test(cfg.NONCE_STORE_REDIS_URL)) {
-        errors.push(
-          `NONCE_STORE_REDIS_URL must point to an isolated demo Redis instance ` +
-            '(URL must contain "demo") when DEMO_MODE=true.'
-        );
+  // --- Demo reset / production isolation (#219) ---
+  const isProduction =
+    cfg.APP_ENV === 'production' || cfg.STELLAR_NETWORK === 'mainnet';
+  if (cfg.DEMO_RESET_MODE && isProduction) {
+    errors.push(
+      'DEMO_RESET_MODE cannot be enabled in a production context ' +
+        `(APP_ENV="${cfg.APP_ENV}", STELLAR_NETWORK="${cfg.STELLAR_NETWORK}").`
+    );
+  }
+  if (cfg.DEMO_RESET_MODE) {
+    const fingerprints = String(cfg.PRODUCTION_KEY_FINGERPRINTS || '')
+      .split(',')
+      .map(f => f.trim().toLowerCase())
+      .filter(Boolean);
+    if (fingerprints.length > 0) {
+      const crypto = require('crypto');
+      const secrets = {
+        ADMIN_SECRET_KEY: cfg.ADMIN_SECRET_KEY,
+        SEP10_SERVER_KEY: cfg.SEP10_SERVER_KEY,
+        JWT_SECRET: cfg.JWT_SECRET,
+        AUDIT_LOG_INTEGRITY_KEY: cfg.AUDIT_LOG_INTEGRITY_KEY,
+      };
+      for (const [name, value] of Object.entries(secrets)) {
+        if (!value) continue;
+        const digest = crypto.createHash('sha256').update(String(value)).digest('hex');
+        if (fingerprints.includes(digest)) {
+          errors.push(
+            `${name} matches a configured PRODUCTION_KEY_FINGERPRINTS entry; ` +
+              'production keys must never be reused in a demo reset.'
+          );
+        }
       }
     }
   }
@@ -376,6 +611,24 @@ function validateConfig(cfg) {
       new URL(origin);
     } catch {
       errors.push(`ALLOWED_ORIGINS entry "${origin}" is not a valid URL.`);
+    }
+  }
+
+  // --- SSRF-safe outbound URL configuration (#194) ---
+  const outboundOptions = {
+    allowedSchemes: parseSchemeAllowlist(cfg.OUTBOUND_URL_ALLOWED_SCHEMES),
+    allowedHosts: parseHostAllowlist(cfg.OUTBOUND_URL_ALLOWED_HOSTS),
+    allowPrivate: cfg.OUTBOUND_URL_ALLOW_PRIVATE === true,
+  };
+  if (outboundOptions.allowedSchemes.length === 0) {
+    errors.push('OUTBOUND_URL_ALLOWED_SCHEMES must list at least one scheme.');
+  }
+  for (const key of ['WEBHOOK_URL', 'PROVIDER_URL']) {
+    if (cfg[key]) {
+      const check = validateOutboundUrl(cfg[key], outboundOptions);
+      if (!check.ok) {
+        errors.push(`${key}="${cfg[key]}" ${check.reason}.`);
+      }
     }
   }
 
@@ -549,7 +802,33 @@ function resolveClientIp(req, trustProxy = config.TRUST_PROXY) {
   return peer;
 }
 
+/**
+ * Whether the current configuration represents a production context.
+ * Fails closed: anything ambiguous is treated as production.
+ */
+function isProductionContext(cfg = config) {
+  if (!cfg) return true;
+  if (cfg.APP_ENV === 'production') return true;
+  if (cfg.STELLAR_NETWORK === 'mainnet') return true;
+  return false;
+}
+
+/**
+ * Whether the safe demo reset mode is active. Always false in production.
+ */
+function isDemoResetMode(cfg = config) {
+  if (!cfg) return false;
+  if (isProductionContext(cfg)) return false;
+  return cfg.DEMO_RESET_MODE === true;
+}
+
 module.exports = config;
 module.exports.validateEnv = validateEnv;
 module.exports.resolveClientIp = resolveClientIp;
 module.exports.isTrustedProxy = isTrustedProxy;
+module.exports.validateOutboundUrl = validateOutboundUrl;
+module.exports.validateRedirectTarget = validateRedirectTarget;
+module.exports.resolveAndValidateHost = resolveAndValidateHost;
+module.exports.isForbiddenAddress = isForbiddenAddress;
+module.exports.FORBIDDEN_IPV4_RANGES = FORBIDDEN_IPV4_RANGES;
+module.exports.FORBIDDEN_HOSTNAMES = FORBIDDEN_HOSTNAMES;

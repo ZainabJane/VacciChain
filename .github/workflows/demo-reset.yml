@@ -28,9 +28,65 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js
-        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        uses: actions/setup-node@39370be3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '20'
+
+      - name: Validate Demo Scope (Refuse Production)
+        env:
+          NETWORK: TESTNET
+          RPC_URL: https://soroban-testnet.stellar.org
+          ADMIN_SECRET: ${{ secrets.DEMO_ADMIN_SECRET }}
+          DEMO_ISSUER_SECRET: ${{ secrets.DEMO_ISSUER_SECRET }}
+          DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          # 1. Network must be TESTNET (never PUBLIC / MAINNET / PROD).
+          if [ "${NETWORK:-}" != "TESTNET" ]; then
+            fail "Refusing to run: NETWORK must be TESTNET, got '${NETWORK:-<unset>}'."
+          fi
+
+          # 2. RPC endpoint must be the testnet endpoint, never a mainnet/prod host.
+          case "${RPC_URL:-}" in
+            *soroban-testnet.stellar.org*) ;;
+            *) fail "Refusing to run: RPC_URL is not a testnet endpoint." ;;
+          esac
+          if printf '%s' "${RPC_URL:-}" | grep -Eiq '(mainnet|public|prod|production)'; then
+            fail "Refusing to run: RPC_URL contains a production identifier."
+          fi
+
+          # 3. Required demo secrets must be present.
+          for var in ADMIN_SECRET DEMO_ISSUER_SECRET DATABASE_URL; do
+            if [ -z "${!var:-}" ]; then
+              fail "Refusing to run: required secret ${var} is not set."
+            fi
+          done
+
+          # 4. Database URL must be demo-scoped and must not point at production.
+          if printf '%s' "${DATABASE_URL}" | grep -Eiq '(prod|production|main)'; then
+            fail "Refusing to run: DATABASE_URL contains a production identifier."
+          fi
+          if ! printf '%s' "${DATABASE_URL}" | grep -Eiq '(demo|test|staging|sandbox)'; then
+            fail "Refusing to run: DATABASE_URL is not demo-scoped (expected demo/test/staging/sandbox)."
+          fi
+
+          # 5. Demo secrets must be distinct from one another and demo-scoped.
+          if [ "${ADMIN_SECRET}" = "${DEMO_ISSUER_SECRET}" ]; then
+            fail "Refusing to run: ADMIN_SECRET and DEMO_ISSUER_SECRET must not be identical."
+          fi
+          for var in ADMIN_SECRET DEMO_ISSUER_SECRET; do
+            if printf '%s' "${!var}" | grep -Eiq '(prod|production|mainnet)'; then
+              fail "Refusing to run: ${var} contains a production identifier."
+            fi
+          done
+
+          echo "Demo scope validation passed (NETWORK=TESTNET, demo-scoped database and secrets)."
 
       - name: Install Dependencies
         working-directory: ./backend
@@ -83,6 +139,73 @@ jobs:
           ADMIN_SECRET: ${{ secrets.DEMO_ADMIN_SECRET }}
           DEMO_ISSUER_SECRET: ${{ secrets.DEMO_ISSUER_SECRET }}
           DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+        run: node seed_demo.js
+
+      - name: Post-Reset Verification (Residual Ledger Data & Production Safety)
+        working-directory: ./scripts
+        env:
+          NETWORK: TESTNET
+          RPC_URL: https://soroban-testnet.stellar.org
+          ADMIN_SECRET: ${{ secrets.DEMO_ADMIN_SECRET }}
+          DEMO_ISSUER_SECRET: ${{ secrets.DEMO_ISSUER_SECRET }}
+          DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
         run: |
-          echo "::notice::Seeding TESTNET demo data. These records are resettable and not production healthcare records."
-          node seed_demo.js
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          # Re-assert demo scope after reset to confirm nothing drifted to production.
+          if [ "${NETWORK:-}" != "TESTNET" ]; then
+            fail "Post-reset check failed: NETWORK is not TESTNET."
+          fi
+          if printf '%s' "${DATABASE_URL:-}" | grep -Eiq '(prod|production|main)'; then
+            fail "Post-reset check failed: DATABASE_URL contains a production identifier."
+          fi
+          if ! printf '%s' "${DATABASE_URL:-}" | grep -Eiq '(demo|test|staging|sandbox)'; then
+            fail "Post-reset check failed: DATABASE_URL is not demo-scoped."
+          fi
+          for var in ADMIN_SECRET DEMO_ISSUER_SECRET; do
+            if [ -z "${!var:-}" ]; then
+              fail "Post-reset check failed: ${var} is not set."
+            fi
+            if printf '%s' "${!var}" | grep -Eiq '(prod|production|mainnet)'; then
+              fail "Post-reset check failed: ${var} contains a production identifier."
+            fi
+          done
+
+          # Record residual immutable ledger state. On-chain records cannot be
+          # deleted by a demo reset; they are documented here for auditability.
+          RESIDUAL_REPORT="residual-ledger-report.txt"
+          {
+            echo "Demo Reset Residual Data Report"
+            echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Network: ${NETWORK}"
+            echo "RPC: ${RPC_URL}"
+            echo ""
+            echo "Removable (off-chain) data:"
+            echo "  - Demo database rows cleared by seed_demo.js (demo-scoped DATABASE_URL)."
+            echo "  - Demo secrets are ephemeral GitHub Actions secrets, not persisted."
+            echo ""
+            echo "Immutable (on-chain) data that remains:"
+            echo "  - Testnet ledger entries created by prior demo runs cannot be deleted."
+            echo "  - Residual testnet contract/account state is retained for audit."
+            echo ""
+            echo "Production safety confirmation:"
+            echo "  - NETWORK=TESTNET verified."
+            echo "  - DATABASE_URL verified demo-scoped (no prod identifiers)."
+            echo "  - Demo secrets verified distinct and non-production."
+            echo "  - No production data or production keys were accessed or modified."
+          } > "${RESIDUAL_REPORT}"
+
+          cat "${RESIDUAL_REPORT}"
+          echo "Post-reset verification passed; residual ledger data recorded."
+
+      - name: Upload Residual Ledger Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: residual-ledger-report
+          path: scripts/residual-ledger-report.txt
+          retention-days: 30

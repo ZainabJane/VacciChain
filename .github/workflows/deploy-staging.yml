@@ -17,10 +17,6 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-  id-token: write
-
 # Least privilege by default: read-only repository access for all jobs.
 permissions:
   contents: read
@@ -58,9 +54,67 @@ jobs:
           fi
           echo "No production/mainnet references found."
 
+  security-readiness-gate:
+    name: Verify pre-mainnet security readiness evidence
+    needs: policy-guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+
+      - name: Verify required security evidence and named approvals
+        run: |
+          set -euo pipefail
+          EVIDENCE_DIR="docs/security/readiness"
+          REQUIRED_CONTROLS=(
+            "contract-audit"
+            "application-security"
+            "cloud-configuration"
+            "privacy-review"
+            "recovery-drill"
+            "incident-response"
+          )
+          missing=0
+          for control in "${REQUIRED_CONTROLS[@]}"; do
+            if [ ! -s "${EVIDENCE_DIR}/${control}.md" ]; then
+              echo "::error::Missing required security readiness evidence: ${EVIDENCE_DIR}/${control}.md"
+              missing=1
+            fi
+          done
+
+          # No unresolved critical/high findings may remain.
+          if [ -f "${EVIDENCE_DIR}/findings.json" ]; then
+            unresolved=$(jq '[.[] | select((.severity == "critical" or .severity == "high") and .status != "resolved")] | length' "${EVIDENCE_DIR}/findings.json")
+            if [ "${unresolved}" -gt 0 ]; then
+              echo "::error::${unresolved} unresolved critical/high security finding(s) block promotion."
+              missing=1
+            fi
+          else
+            echo "::error::Missing findings register: ${EVIDENCE_DIR}/findings.json"
+            missing=1
+          fi
+
+          # Named approvers must have accepted residual risks.
+          if [ -f "${EVIDENCE_DIR}/approvals.json" ]; then
+            approvers=$(jq '[.[] | select(.name != null and .name != "" and .accepted == true)] | length' "${EVIDENCE_DIR}/approvals.json")
+            if [ "${approvers}" -lt 2 ]; then
+              echo "::error::At least two named approvers must accept residual risks (found ${approvers})."
+              missing=1
+            fi
+          else
+            echo "::error::Missing approver sign-off record: ${EVIDENCE_DIR}/approvals.json"
+            missing=1
+          fi
+
+          if [ "${missing}" -ne 0 ]; then
+            echo "::error::Pre-mainnet security readiness gate failed; staging promotion is blocked."
+            exit 1
+          fi
+          echo "Security readiness evidence verified: all required controls present, no unresolved critical/high findings, named approvers recorded."
+
   deploy-staging:
     name: Deploy to staging environment
-    needs: policy-guard
+    needs: [policy-guard, security-readiness-gate]
     runs-on: ubuntu-latest
     environment:
       name: staging

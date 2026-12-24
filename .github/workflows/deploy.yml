@@ -378,6 +378,41 @@ jobs:
           fi
           echo "Staging smoke tests passed for $TARGET_SHA. Proceeding with production promotion."
 
+      - name: Require successful backup restore drill evidence
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESTORE_WORKFLOW: restore-drill.yml
+          MAX_EVIDENCE_AGE_DAYS: "30"
+        run: |
+          set -euo pipefail
+          echo "Checking latest successful '$RESTORE_WORKFLOW' run..."
+          RUN_JSON=$(gh run list \
+            --workflow "$RESTORE_WORKFLOW" \
+            --status success \
+            --limit 1 \
+            --json conclusion,status,createdAt,databaseId,headSha)
+          RUN_ID=$(echo "$RUN_JSON" | jq -r '.[0].databaseId // "none"')
+          CONCLUSION=$(echo "$RUN_JSON" | jq -r '.[0].conclusion // "none"')
+          CREATED_AT=$(echo "$RUN_JSON" | jq -r '.[0].createdAt // "none"')
+          RUN_SHA=$(echo "$RUN_JSON" | jq -r '.[0].headSha // "none"')
+          if [ "$RUN_ID" = "none" ] || [ "$CONCLUSION" != "success" ]; then
+            echo "::error::No successful backup restore drill evidence found. Blocking production promotion."
+            exit 1
+          fi
+          CREATED_EPOCH=$(date -u -d "$CREATED_AT" +%s)
+          NOW_EPOCH=$(date -u +%s)
+          AGE_DAYS=$(( (NOW_EPOCH - CREATED_EPOCH) / 86400 ))
+          if [ "$AGE_DAYS" -gt "$MAX_EVIDENCE_AGE_DAYS" ]; then
+            echo "::error::Latest successful restore drill (run $RUN_ID, $CREATED_AT) is $AGE_DAYS days old (max $MAX_EVIDENCE_AGE_DAYS). Blocking production promotion."
+            exit 1
+          fi
+          echo "Restore drill evidence verified: run=$RUN_ID commit=$RUN_SHA completed=$CREATED_AT (age ${AGE_DAYS}d)."
+          echo "### Restore drill evidence" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Run ID:** \`$RUN_ID\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Commit:** \`$RUN_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Completed:** \`$CREATED_AT\` (${AGE_DAYS} days ago)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Conclusion:** \`$CONCLUSION\`" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: vaccichain-wasm
@@ -402,12 +437,53 @@ jobs:
             --source-ref "$GITHUB_REF"
           echo "Provenance verified for $WASM_PATH (sha256=$ACTUAL_HASH, revision=$EXPECTED_REVISION)"
 
+      - name: Pre-mainnet security readiness gate
+        env:
+          READINESS_EVIDENCE: ${{ vars.MAINNET_SECURITY_READINESS_EVIDENCE }}
+          READINESS_CHECKLIST: docs/security/pre-mainnet-readiness.md
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Backlog #220: production promotion requires consolidated security
+          # readiness evidence (contract, application, cloud, privacy, recovery,
+          # incident response) with no unresolved critical/high findings.
+          if [ ! -f "$READINESS_CHECKLIST" ]; then
+            echo "::error::Readiness checklist $READINESS_CHECKLIST is missing; cannot verify required controls."
+            exit 1
+          fi
+          if [ -z "${READINESS_EVIDENCE:-}" ]; then
+            echo "::error::No security readiness evidence recorded (MAINNET_SECURITY_READINESS_EVIDENCE is unset). Blocking production deployment."
+            exit 1
+          fi
+          # Evidence must reference this exact commit so stale reviews cannot be reused.
+          if ! printf '%s' "$READINESS_EVIDENCE" | grep -q "$TARGET_SHA"; then
+            echo "::error::Security readiness evidence does not reference commit $TARGET_SHA. Blocking production deployment."
+            exit 1
+          fi
+          # Evidence must state the go/no-go decision and confirm no open critical/high findings.
+          if ! printf '%s' "$READINESS_EVIDENCE" | grep -qi 'decision:[[:space:]]*go'; then
+            echo "::error::Security readiness evidence does not record a 'decision: go' outcome. Blocking production deployment."
+            exit 1
+          fi
+          if printf '%s' "$READINESS_EVIDENCE" | grep -qiE 'open[[:space:]]+(critical|high)[[:space:]]+findings:[[:space:]]*[1-9]'; then
+            echo "::error::Security readiness evidence reports unresolved critical/high findings. Blocking production deployment."
+            exit 1
+          fi
+          echo "### Pre-mainnet security readiness" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Checklist:** \`$READINESS_CHECKLIST\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Evidence:** $READINESS_EVIDENCE" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Commit:** \`$TARGET_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Security readiness gate passed for $TARGET_SHA."
+
       - name: Release gate (approval and identifiers)
         env:
           EXPECTED_NETWORK: mainnet
           EXPECTED_CONTRACT_ID: ${{ vars.MAINNET_CONTRACT_ID }}
           APPROVED_BY: ${{ github.actor }}
           APPROVAL_RECORD: ${{ vars.MAINNET_RELEASE_APPROVAL }}
+          NAMED_APPROVERS: ${{ vars.MAINNET_SECURITY_APPROVERS }}
+          RESIDUAL_RISK_ACCEPTANCE: ${{ vars.MAINNET_RESIDUAL_RISK_ACCEPTANCE }}
+          READINESS_CHECKLIST: docs/security/pre-mainnet-readiness.md
         run: |
           set -euo pipefail
           if [ -z "${APPROVAL_RECORD:-}" ]; then
@@ -422,6 +498,28 @@ jobs:
             echo "::error::Unexpected target network: $EXPECTED_NETWORK"
             exit 1
           fi
+          # Named approvers must be configured and the acting user must be one of them.
+          if [ -z "${NAMED_APPROVERS:-}" ]; then
+            echo "::error::No named security approvers configured (MAINNET_SECURITY_APPROVERS is unset). Blocking production deployment."
+            exit 1
+          fi
+          if ! printf '%s' "$NAMED_APPROVERS" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx "$APPROVED_BY"; then
+            echo "::error::Actor '$APPROVED_BY' is not a named security approver. Blocking production deployment."
+            exit 1
+          fi
+          # Residual risks must be explicitly accepted by a named approver.
+          if [ -z "${RESIDUAL_RISK_ACCEPTANCE:-}" ]; then
+            echo "::error::No residual risk acceptance recorded (MAINNET_RESIDUAL_RISK_ACCEPTANCE is unset). Blocking production deployment."
+            exit 1
+          fi
+          if ! printf '%s' "$RESIDUAL_RISK_ACCEPTANCE" | grep -qi 'accepted[[:space:]]*by:'; then
+            echo "::error::Residual risk acceptance does not name an accepting approver. Blocking production deployment."
+            exit 1
+          fi
+          echo "### Release approval" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Approved by:** \`$APPROVED_BY\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Residual risk acceptance:** $RESIDUAL_RISK_ACCEPTANCE" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Readiness checklist:** \`$READINESS_CHECKLIST\`" >> "$GITHUB_STEP_SUMMARY"
           echo "Release gate passed: approved by $APPROVED_BY, network=$EXPECTED_NETWORK, contract=$EXPECTED_CONTRACT_ID"
 
       - name: Install Stellar CLI

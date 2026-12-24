@@ -37,6 +37,8 @@
 | Malicious verifier | Valid API key | Bulk harvest patient vaccination status |
 | Supply-chain attacker | npm / pip / cargo dependency | Inject malicious code into build artifacts |
 | Insider (healthcare provider) | Physical access to issuer credentials | Mint records for unvaccinated patients |
+| Insider (operations) | Standing production access to AWS, databases, logs, signing systems | Exfiltrate data, mint fraudulent records, cover tracks |
+| Emergency responder (break-glass) | Temporary elevated production access | Abuse emergency access without accountability |
 
 ---
 
@@ -143,6 +145,30 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 | A-I1 | Information Disclosure | Bulk harvest of issuer activity and anomaly data | No rate limiting on analytics endpoints; no auth (see A-S1) | High — blocked by fixing A-S1 |
 | A-D1 | Denial of Service | Flood `/batch/verify` with 100-wallet requests to amplify load on backend | Batch capped at 100 wallets per request (documented limit; oversized batches rejected); no rate limit on the analytics service itself | Medium — add rate limiting |
 | A-E1 | Elevation of Privilege | Analytics service calls backend with elevated privileges | Analytics only calls public `/verify/:wallet` and `/events`; no JWT or admin key used | Low |
+
+### 4.4.1 Production Access and Break-Glass Controls (issue #217)
+
+Human access to production AWS accounts, databases, logs, and signing systems is restricted, time-bounded, and auditable. Standing access is not granted.
+
+| ID | STRIDE | Threat | Mitigation | Residual Risk |
+|---|---|---|---|---|
+| P-S1 | Spoofing | Attacker authenticates as an operator using a stolen password or session | Strong authentication required for all production access: hardware security keys (FIDO2/WebAuthn) or phishing-resistant MFA; no password-only or SMS-based factors; sessions expire after a short idle timeout | Low — requires physical key compromise |
+| P-S2 | Spoofing | Shared or long-lived credentials used by multiple people, defeating attribution | Per-person identities only; no shared accounts or static access keys; credentials issued via short-lived role assumption (e.g., AWS STS, SSO) | Low |
+| P-T1 | Tampering | Operator retains access after role change or departure | Access roles are time-bounded (maximum grant window documented, e.g. 12 hours per session and 90 days per entitlement) and automatically expire; periodic access reviews (at least quarterly) reconcile grants against current role and employment | Medium — review cadence depends on reviewer diligence |
+| P-T2 | Tampering | Break-glass credentials used silently to change production state | Break-glass access is a separate, sealed credential path; every use emits an immutable audit event (who, when, why, what was accessed), pages the on-call security contact immediately, and is linked to an incident ticket | Medium — alerting depends on monitoring availability |
+| P-R1 | Repudiation | Operator denies performing a production action | All production access is logged to an append-only sink (see OR-5); break-glass use requires a recorded justification and incident reference before or immediately after use | Low |
+| P-R2 | Repudiation | Emergency access is used without a post-incident review | Every break-glass use requires a post-incident review within a documented window (e.g. 5 business days) recording justification, actions taken, scope of access, and follow-up items; the review is stored as evidence and tracked to closure | Medium — overdue reviews must be escalated |
+| P-I1 | Information Disclosure | Broad standing access exposes patient data or secrets beyond need | Least-privilege roles scoped per system (AWS, database, logs, signing); signing-system access requires separate approval and is never bundled with read access to patient data | Medium — role definitions must be reviewed as systems change |
+| P-E1 | Elevation of Privilege | Operator escalates to admin or signing-system access without approval | Privileged roles require explicit approval by a second named approver; role assumption is logged; break-glass is the only path to bypass approval and is itself alerted and reviewed | Medium — approval workflow must be enforced technically, not by convention |
+| P-D1 | Denial of Service | Break-glass path unavailable during an incident because the sealed credential is lost or the alerting path is down | Break-glass procedure documented with a tested recovery path (e.g. sealed credential escrow with two custodians); alerting has a secondary channel | Low |
+
+**Break-glass lifecycle (required):**
+1. **Request** — responder records incident reference and justification.
+2. **Unseal** — sealed credential is retrieved by an authorized custodian; retrieval itself is logged and alerted.
+3. **Use** — all actions are logged to the append-only sink with the incident reference attached.
+4. **Alert** — security on-call is paged on unseal and on each privileged action.
+5. **Revoke** — break-glass credential is rotated/revoked immediately after the incident closes.
+6. **Review** — post-incident review completed within the documented window and stored as evidence.
 
 ### 4.5 Soulbound Enforcement Matrix (issue #75)
 
@@ -251,8 +277,8 @@ VacciChain stores vaccination (health) data and pseudonymous wallet identifiers,
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
-| OR-16 | No qualified-counsel assessment of applicable health-data and privacy obligations (jurisdictions, controller/processor roles, required controls) — see §4.8 | **Critical** | Security / Legal | Complete counsel assessment (issue #214); document findings and remediation owners; remove or qualify any unsupported compliance claims before mainnet |
-| OR-17 | Unsupported or unqualified compliance/certification claims may appear in docs, UI, or marketing copy (e.g., "HIPAA compliant", "GDPR compliant") | **High** | Security / Legal | Audit all repositories and public-facing copy; remove or qualify claims until counsel sign-off is recorded in §4.8 |
+| OR-16 | Production access roles may drift from least privilege; time-bounded grants and periodic reviews are not yet enforced technically | **High** | Security / Operations | Enforce time-bounded role assumption with strong authentication; run and record periodic access reviews; remove standing access |
+| OR-17 | Break-glass use may go unalerted or unreviewed if monitoring or the review process lapses | **High** | Security / Operations | Wire break-glass unseal and privileged-action alerting; require and track post-incident review evidence to closure |
 
 ---
 
@@ -275,6 +301,8 @@ VacciChain stores vaccination (health) data and pseudonymous wallet identifiers,
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
 - [ ] All secret keys rotated from testnet values
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
+- [ ] OR-16: Production access roles are time-bounded, least-privilege, protected by strong authentication, and periodically reviewed with recorded evidence
+- [ ] OR-17: Break-glass use is logged to the append-only sink, alerted to security on-call, revoked after the incident, and reviewed post-incident with evidence stored
 - [ ] Threat model reviewed and signed off by security reviewer
 - [ ] OR-16: Qualified counsel has identified applicable jurisdictions, controller/processor roles, and required controls; findings and remediation owners documented in §4.8
 - [ ] OR-17: All unsupported compliance/certification claims removed or qualified pending counsel sign-off
@@ -289,4 +317,85 @@ VacciChain stores vaccination (health) data and pseudonymous wallet identifiers,
 | 2026-04-28 | 1.1 | — | Added soulbound enforcement matrix (§4.5, #75), privacy field classification (§4.6, #76), input/collection bounds (§4.7, #77), audit risk OR-10 (#73) |
 | 2026-04-28 | 1.1 | — | Added trusted-proxy rate limiting, log redaction, DB integrity checks, and date/timezone normalization (issues #55, #58, #63, #64) |
 | 2026-04-28 | 1.2 | — | Added revocation scope, duplicate detection, issuer lifecycle, and admin recovery/rotation threats (issues #79–#82) |
-| 2026-04-28 | 1.3 | — | Added data protection and jurisdictional compliance review (§4.8, #214), compliance-claim audit risks OR-16/OR-17, and launch checklist items |
+
+---
+
+## 8. Threat Model Maintenance
+
+This document is a living artifact. It must stay current as routes, providers, contract methods, and deployment boundaries change. A stale threat model is treated as a security defect.
+
+### 8.1 Owners
+
+| Area | Owner | Responsibility |
+|---|---|---|
+| Overall document | Security lead | Approves changes, signs off reviews, tracks open risks (§5) |
+| Soroban contract (§4.1, §4.5, §4.7) | Contracts owner | Updates contract threats, enforcement matrix, and bounds when contract methods or storage change |
+| Backend API (§4.2) | Backend owner | Updates threats when routes, middleware, auth, logging, or rate limiting change |
+| Frontend (§4.3) | Frontend owner | Updates threats when wallet flows, token storage, or API calls change |
+| Python analytics (§4.4) | Analytics owner | Updates threats when analytics routes, auth, or data sources change |
+| Deployment / infrastructure (§3, §5) | DevOps owner | Updates trust boundaries, secret storage, proxy topology, and log sinks |
+| Privacy classification (§4.6) | Privacy reviewer | Reviews any change to on-chain or off-chain data fields |
+
+Each owner is responsible for flagging changes in their area that trigger a review (see §8.3). The security lead is the default owner for any area without a named owner.
+
+### 8.2 Review Cadence
+
+| Cadence | Activity | Output |
+|---|---|---|
+| **Per pull request** | Author completes the PR checklist (§8.4) and updates this document when a trigger applies | Updated threat model in the same PR, or a linked follow-up issue |
+| **Monthly** | Security lead reviews open risks (§5), owners, and review history; confirms no unrecorded changes | Review entry in §7; new or closed risks in §5 |
+| **Quarterly** | Full walkthrough of §3 trust boundaries, §4 STRIDE tables, and §4.6 privacy classification against the deployed system | Version bump and §7 entry |
+| **Before every release / mainnet launch** | Verify §6 checklist and confirm the model matches the release candidate (pinned revision, WASM hash) | Signed-off §6 checklist |
+| **After any security incident** | Post-incident review updates affected threats, mitigations, and residual risk | Incident-driven §7 entry and risk updates |
+
+### 8.3 Change Triggers
+
+A threat model review is **required** when any of the following changes are proposed. The trigger applies whether the change is in code, configuration, infrastructure, or dependencies.
+
+| Trigger | Examples | Sections to update |
+|---|---|---|
+| **New or changed route / endpoint** | New Express route, new FastAPI endpoint, changed auth middleware, new public vs. authenticated surface | §3 (boundary crossing), §4.2 / §4.4 (STRIDE rows), §4.7 (input bounds), §5 (new risks) |
+| **New or changed provider / dependency** | New Soroban RPC or Horizon provider, new identity/auth provider, new storage or queue, new npm/pip/cargo dependency with network or secret access | §2 (supply-chain actor), §3 (trust boundary), §4 (relevant table), §5 |
+| **New or changed contract method** | New public function, changed auth requirement, new storage key, new event, upgrade path change | §4.1, §4.5 (enforcement matrix + negative tests), §4.6 (field classification), §4.7 (bounds) |
+| **Deployment boundary change** | New service, new network segment, proxy/load-balancer topology change, multi-instance deployment, new region, changed `TRUSTED_PROXIES` | §3 (diagram and boundary notes), §4.2 (rate limiting, CORS), §5 (OR-13 and related) |
+| **Sensitive data flow change** | New field stored on-chain or off-chain, new PII/clinical field, new log field, new export or analytics feed, changed retention | §1 (assets), §4.6 (classification), §4.2 B-I1 (log redaction), §5 |
+| **Secret or key handling change** | New secret, changed storage (env → HSM), rotation procedure, new signer | §1 (assets), §2 (actors), §4 (spoofing/elevation rows), §5 (OR-4) |
+| **Auth or authorization change** | New role, changed JWT claims, new API key scope, changed SEP-10 flow | §4.2, §4.3, §4.4 (spoofing/elevation rows), §5 |
+| **Dependency or toolchain security advisory** | CVE affecting a runtime dependency, compromised package | §2, §5, §6 as applicable |
+
+If a change does not clearly match a trigger, the author should ask the security lead in the PR rather than assume no review is needed.
+
+### 8.4 Pull-Request Checklist
+
+Copy this checklist into the PR description (or confirm the PR template includes it) and complete it for every PR:
+
+- [ ] Does this PR add or change a **route/endpoint**? If yes, update §3 and the relevant §4 table, and document input bounds in §4.7.
+- [ ] Does this PR add or change a **provider or dependency** with network, secret, or data access? If yes, update §2, §3, and §4.
+- [ ] Does this PR add or change a **contract method**, storage key, event, or upgrade path? If yes, update §4.1, §4.5 (including negative tests), §4.6, and §4.7.
+- [ ] Does this PR change a **deployment boundary** (new service, proxy, network segment, multi-instance, region)? If yes, update §3 and §5.
+- [ ] Does this PR change a **sensitive data flow** (new on-chain/off-chain field, PII/clinical data, log field, export, retention)? If yes, update §1, §4.6, and confirm log redaction coverage (B-I1 / OR-14).
+- [ ] Does this PR change **secret/key handling or auth/authorization**? If yes, update §1, §2, §4, and §5.
+- [ ] If any box above is checked: this document (`docs/security/threat-model.md`) is updated **in this PR**, or a linked follow-up issue is filed with an owner and due date.
+- [ ] If no box is checked: confirm in the PR description that no trust boundary, sensitive data flow, route, provider, or contract method changed.
+- [ ] If the change affects a mainnet-blocking risk (§5 / §6), update the risk status and checklist item.
+
+### 8.5 How to Update This Document
+
+1. **Identify the trigger** from §8.3 and the sections it maps to.
+2. **Edit the affected sections** — keep the table formats intact; add new STRIDE rows with a unique ID (e.g., `B-T5`, `C-D4`) rather than renumbering existing rows.
+3. **Update §5 Open Risks** — add new risks with severity, owner, and pre-mainnet action; close or downgrade risks only with a note explaining why.
+4. **Update §6 Mainnet Launch Checklist** if a new blocking item is introduced.
+5. **Bump the version** in the header (minor for additions, major for structural or boundary changes) and update the **Date**.
+6. **Record the review** in §7 Review History with date, version, author, and a short note referencing the issue/PR.
+7. **Request review** from the owner of each affected area (§8.1); the security lead approves the change.
+
+### 8.6 Recording Reviews
+
+Every review — scheduled or trigger-driven — must produce a row in §7 Review History containing:
+
+- **Date** (UTC, `YYYY-MM-DD`)
+- **Version** after the review
+- **Author / reviewer** (name or team)
+- **Notes** — what changed and why, with issue or PR references
+
+Scheduled reviews with no changes still get a row noting "No changes — reviewed against deployed system" so the cadence is auditable. Incident-driven reviews must reference the incident and list any risk status changes.

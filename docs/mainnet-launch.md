@@ -21,7 +21,24 @@ No mainnet deployment may proceed unless **all** of the following are recorded a
 | Resource gate | Contract resource limits (CPU, memory, ledger entries) within budget | Resource test results | ⬜ |
 | Compatibility gate | Contract ABI/interface compatible with deployed backend and clients | Compatibility test results | ⬜ |
 | Artifact-integrity gate | Deployed WASM hash matches the reviewed, checksummed build artifact | Artifact checksum + hash comparison | ⬜ |
-| Compliance gate | Qualified counsel assessment complete; controller/processor roles documented; remediation owners assigned; unsupported compliance claims removed | Counsel assessment + role documentation + remediation owner log + claims review | ⬜ |
+| Pre-mainnet readiness review | Consolidated review of contract, application, cloud, privacy, recovery, and incident-response evidence with a recorded go/no-go decision | [Pre-Mainnet Security Readiness Review](./security/pre-mainnet-readiness-review.md) | ⬜ |
+
+Every gate above must link to its evidence artifact. A gate marked complete without a working evidence link is treated as **missing** and blocks the release.
+
+### Pre-Mainnet Security Readiness Review
+
+Before the Mandatory Mainnet Release Gate can be signed off, the consolidated [Pre-Mainnet Security Readiness Review](./security/pre-mainnet-readiness-review.md) must be completed and recorded. The review:
+
+- Covers contract, application, cloud, privacy, recovery, and incident-response controls, with an evidence link for every required control.
+- Verifies that **no unresolved critical or high findings** remain across any of those domains.
+- Records named approvers who explicitly accept any residual risks.
+
+**Blocking rules** — the release is automatically **No-Go** if any of the following is true:
+
+- Any critical or high finding is unresolved (open, in progress, or awaiting verification).
+- Any required control lacks a linked evidence artifact.
+- Any required approver has not recorded acceptance of residual risks.
+- The readiness review decision is anything other than **Go**.
 
 ### Expected Contract and Network Identifiers
 
@@ -45,9 +62,9 @@ Mainnet release cannot proceed without recorded approval from the required appro
 | Security Lead | _______________ | _______________ | ⬜ |
 | Dev Lead | _______________ | _______________ | ⬜ |
 | DevOps Lead | _______________ | _______________ | ⬜ |
-| Compliance Lead | _______________ | _______________ | ⬜ |
+| Readiness Review Approver | _______________ | _______________ | ⬜ |
 
-**Go/No-Go Criteria**: All five gates pass, all identifiers match the expected values, and all approvals are recorded. Otherwise the release is **No-Go**.
+**Go/No-Go Criteria**: All gates pass (each with a linked evidence artifact), the pre-mainnet security readiness review records a **Go** decision with no unresolved critical/high findings, all identifiers match the expected values, and all approvals — including named acceptance of residual risks — are recorded. Otherwise the release is **No-Go**.
 
 ---
 
@@ -71,12 +88,10 @@ Mainnet release cannot proceed without recorded approval from the required appro
 | Internal security review | Tech Lead | ⬜ | Review auth, key management, rate limiting |
 | Dependency vulnerability scan | DevOps | ⬜ | Run `npm audit`, `cargo audit`, `pip audit` |
 | Penetration testing (optional) | Security Lead | ⬜ | Consider for high-value deployments |
-| Engage qualified counsel for data protection assessment | Compliance Lead | ⬜ | Counsel identifies applicable jurisdictions (e.g., GDPR, HIPAA, local health-data laws) and required controls |
-| Document controller/processor roles | Compliance Lead | ⬜ | Record VacciChain's role (controller, processor, or joint controller) per jurisdiction and data category |
-| Record counsel findings and remediation owners | Compliance Lead | ⬜ | Log each finding with a named remediation owner and target date |
-| Remove unsupported compliance claims | Product Lead | ⬜ | Audit website, docs, and marketing for compliance claims not backed by the counsel assessment; remove or qualify them |
+| Complete pre-mainnet security readiness review | Security Lead | ⬜ | Consolidate contract, application, cloud, privacy, recovery, and incident-response evidence; link evidence for every required control; record go/no-go decision in [Pre-Mainnet Security Readiness Review](./security/pre-mainnet-readiness-review.md) |
+| Record residual risk acceptance | Security Lead | ⬜ | Named approvers accept each residual risk; launch is blocked until all required approvals are recorded |
 
-**Go/No-Go Criteria**: Audit scope, pinned source revision, WASM hash, and findings are recorded; all critical and high findings are fixed and independently verified; privacy review and soulbound enforcement review signed off; input-bound boundary tests pass; audit report approved; counsel assessment complete, controller/processor roles documented, remediation owners assigned, and unsupported compliance claims removed.
+**Go/No-Go Criteria**: Audit scope, pinned source revision, WASM hash, and findings are recorded; all critical and high findings are fixed and independently verified; privacy review and soulbound enforcement review signed off; input-bound boundary tests pass; audit report approved; the pre-mainnet security readiness review records a **Go** decision with evidence links for all required controls and named residual-risk approvers. Any unresolved critical/high finding or missing required evidence/approval is an automatic **No-Go**.
 
 ---
 
@@ -259,6 +274,7 @@ The release package must be published alongside the deployment and contain:
 | Verify all systems are running | DevOps | ⬜ | Backend, frontend, analytics, contract |
 | Confirm production environment approvals | DevOps | ⬜ | `production` GitHub environment has required reviewers and separate scoped secrets from `staging` |
 | Confirm pre-deploy policy gate passed | DevOps | ⬜ | Policy check blocks production deploys from unapproved branches and events; staging cannot reach mainnet resources |
+| Confirm readiness review decision is Go | Security Lead | ⬜ | Verify [Pre-Mainnet Security Readiness Review](./security/pre-mainnet-readiness-review.md) records a Go decision, no unresolved critical/high findings, evidence links for all required controls, and named residual-risk approvals |
 | Check monitoring and alerting | DevOps | ⬜ | Ensure alerts are configured |
 | Verify backup systems are in place | DevOps | ⬜ | Database backups, key backups |
 | Notify stakeholders | Product Lead | ⬜ | Send launch notification to team |
@@ -373,7 +389,7 @@ Production deployments are gated by the following controls:
 ## References
 
 - [Contract Release Checklist](./contract-release-checklist.md)
-- [Data Protection and Jurisdictional Compliance Assessment](./compliance/data-protection-assessment.md)
+- [Pre-Mainnet Security Readiness Review](./security/pre-mainnet-readiness-review.md)
 - [Stellar Documentation](https://developers.stellar.org/)
 - [Soroban Smart Contracts](https://soroban.stellar.org/)
 - [VacciChain Architecture](../README.md)

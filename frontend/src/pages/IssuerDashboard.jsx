@@ -6,7 +6,8 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import ConfirmMintDialog from '../components/ConfirmMintDialog';
 import CopyButton from '../components/CopyButton';
 import RoleBadge from '../components/RoleBadge';
-import AsyncState from '../components/AsyncState';
+import { prepareRecord } from '../utils/issuerRecord';
+import { countEvent } from '../utils/productAnalytics';
 import { pageContainerNarrow } from '../layout.js';
 
 const styles = {
@@ -24,15 +25,9 @@ const styles = {
   demoBanner: { background: '#1e3a5f', color: '#bae6fd', border: '1px solid #0ea5e9', padding: '0.75rem', borderRadius: 8, marginBottom: '1rem', fontSize: '0.9rem' },
 };
 
-const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
 const today = () => new Date().toISOString().split('T')[0];
 const FORM_KEY = 'issuer_form_draft';
 const EMPTY_FORM = { patient_address: '', vaccine_name: '', date_administered: '', dose_number: '', dose_series: '' };
-const MAX_U32 = 4294967295;
-const isValidDose = (value) => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= MAX_U32;
-
-// Only non-sensitive fields are persisted. Patient-identifying data
-// (patient_address) is intentionally excluded from the draft schema.
 const DRAFT_FIELDS = ['vaccine_name', 'date_administered'];
 
 const readDraft = () => {
@@ -82,24 +77,16 @@ const getExplorerUrl = (network, transactionHash) => {
   return `${base}/tx/${transactionHash}`;
 };
 
-const SUPPORT_URL = 'https://github.com/Stellar-Vaccination/Stellar-Vaccination/issues/new';
-=======
+const SUPPORT_URL = 'https://github.com/ZainabJane/VacciChain/blob/main/docs/support.md';
 
 export default function IssuerDashboard() {
   const { t } = useTranslation();
   const { publicKey, role, connect, networkMismatch, expectedNetwork, walletNetwork } = useAuth();
-  const { issueVaccination, checkIssuerStatus, loading } = useVaccination();
+  const { issueVaccination, checkIssuerStatus, loading, degraded, degradedReason } = useVaccination();
 
   useDocumentTitle('Issue Vaccination — VacciChain');
 
-  const [form, setForm] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem(FORM_KEY);
-      return saved ? { ...EMPTY_FORM, ...JSON.parse(saved) } : EMPTY_FORM;
-    } catch {
-      return EMPTY_FORM;
-    }
-  });
+  const [form, setForm] = useState(readDraft);
   const [touched, setTouched] = useState({});
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
@@ -112,27 +99,9 @@ export default function IssuerDashboard() {
   const [isAuthorized, setIsAuthorized] = useState(null);
   const [authStatus, setAuthStatus] = useState('idle');
   const [authError, setAuthError] = useState(null);
+  const [unconfirmedResult, setUnconfirmedResult] = useState(null);
 
-  const validate = (f) => {
-    const errors = {};
-    if (!STELLAR_ADDRESS_RE.test(f.patient_address))
-      errors.patient_address = t('issuer.validation.invalidAddress');
-    if (!f.vaccine_name.trim())
-      errors.vaccine_name = t('issuer.validation.vaccineRequired');
-    if (!f.date_administered)
-      errors.date_administered = t('issuer.validation.dateRequired');
-    else if (f.date_administered > today())
-      errors.date_administered = t('issuer.validation.dateFuture');
-    for (const key of ['dose_number', 'dose_series']) {
-      if (f[key] && !isValidDose(f[key])) errors[key] = t('issuer.validation.dosePositive');
-    }
-    if (f.dose_number && f.dose_series && !errors.dose_number && !errors.dose_series
-      && Number(f.dose_number) > Number(f.dose_series))
-      errors.dose_number = t('issuer.validation.doseExceedsSeries');
-    return errors;
-  };
-
-  const errors = validate(form);
+  const { errors, record } = prepareRecord(form, today());
   const isValid = Object.keys(errors).length === 0;
 
   useEffect(() => {
@@ -162,7 +131,11 @@ export default function IssuerDashboard() {
     setError(null);
     setSuccess(null);
     setMintResult(null);
+    setUnconfirmedResult(null);
+    setTxState(null);
+    setTxError(null);
     setConfirming(false);
+    setPendingMint(null);
     setIsAuthorized(null);
     setAuthError(null);
     setAuthStatus('idle');
@@ -190,7 +163,7 @@ export default function IssuerDashboard() {
   if (authStatus === 'loading' || authStatus === 'idle') {
     return (
       <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}>
-        <AsyncState status="loading" message="Checking authorization status..." />
+        <p role="status">Checking authorization status...</p>
       </div>
     );
   }
@@ -198,45 +171,57 @@ export default function IssuerDashboard() {
   if (authStatus === 'error') {
     return (
       <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}>
-        <AsyncState
-          status="error"
-          message={authError || t('issuer.authCheckFailed', 'Unable to verify issuer authorization.')}
-          onRetry={loadAuthorization}
-        />
+        <p role="alert">{authError}</p>
+        <button onClick={loadAuthorization}>Retry</button>
       </div>
     );
   }
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (isSubmitting || loading || !isAuthorized) return;
-    if (errors.dose_number || errors.dose_series) return;
+    if (isSubmitting || loading || !isAuthorized || degraded) return;
     if (!isValid) {
-      setTouched({ patient_address: true, vaccine_name: true, date_administered: true });
+      setTouched(Object.fromEntries(Object.keys(errors).map(key => [key, true])));
       return;
     }
-    setPendingMint({
-      patient_address: form.patient_address.trim(),
-      vaccine_name: form.vaccine_name.trim(),
-      date_administered: form.date_administered,
-    });
+    countEvent('issuer.review');
+    setPendingMint(record);
     setConfirming(true);
   };
 
   const handleConfirmMint = async () => {
-    if (isSubmitting || !pendingMint) return;
+    if (isSubmitting || !pendingMint || degraded || !isAuthorized || networkMismatch) return;
+    countEvent('issuer.submit');
     setIsSubmitting(true);
     setError(null);
+    setMintResult(null);
+    setUnconfirmedResult(null);
+    setTxState(null);
+    setTxError(null);
     try {
       const result = await issueVaccination(pendingMint);
-      if (result) {
+      if (!result || result.status === 'failed') {
+        countEvent('issuer.failed');
+        setError(t('issuer.mintFailed', 'Mint failed. Please try again.'));
+        return;
+      }
+      // Only present a success state when the backend has verified the
+      // transaction on-chain. Anything else is surfaced as unconfirmed so the
+      // issuer never assumes the mint succeeded.
+      const verified = result.verified === true || result.status === 'confirmed';
+      if (verified) {
+        countEvent('issuer.confirmed');
+        setTouched({});
         setMintResult(result);
         setForm(EMPTY_FORM);
-        sessionStorage.removeItem(FORM_KEY);
+        clearDraft();
       } else {
-        setError(t('issuer.mintFailed', 'Mint failed. Please try again.'));
+        countEvent('issuer.unconfirmed');
+        setUnconfirmedResult(result);
+        setTxState('pending');
       }
     } catch (err) {
+      countEvent('issuer.failed');
       setError(err?.message || t('issuer.mintFailed', 'Mint failed. Please try again.'));
     } finally {
       setIsSubmitting(false);
@@ -245,19 +230,22 @@ export default function IssuerDashboard() {
     }
   };
 
+  const handleRetry = () => {
+    setTxState(null);
+    setTxError(null);
+    setUnconfirmedResult(null);
+    if (pendingMint) {
+      setConfirming(true);
+    }
+  };
+
   const handleCancelMint = () => {
+    countEvent('issuer.cancel');
     setConfirming(false);
     setPendingMint(null);
   };
 
-  const fields = [
-    { key: 'patient_address', label: t('issuer.patientAddress'), placeholder: 'G...', type: 'text' },
-    { key: 'vaccine_name', label: t('issuer.vaccineName'), placeholder: t('issuer.vaccineNamePlaceholder'), type: 'text' },
-    { key: 'date_administered', label: t('issuer.dateAdministered'), placeholder: '', type: 'date' },
-  ];
-
   return (
-    <RoleGuard requiredRole="issuer">
       <div style={{ ...pageContainerNarrow, marginTop: '2rem', marginBottom: '2rem' }}>
         <div style={{ borderLeft: '4px solid #22c55e', paddingLeft: '0.75rem', marginBottom: '1.5rem' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' }}>
@@ -265,10 +253,14 @@ export default function IssuerDashboard() {
             <RoleBadge role="issuer" />
           </div>
         </div>
-        <div style={styles.demoBanner} role="note" aria-label="Demo environment notice">
-          <strong>Demo / Testnet environment.</strong> Records issued here are simulated testnet
-          demonstration data, not production healthcare records, and may be reset at any time.
-        </div>
+        {degraded && (
+          <div style={styles.warning} role="alert" data-testid="degraded-banner">
+            <strong>{t('issuer.degraded.title', 'Blockchain connectivity degraded')}</strong>
+            <p style={{ margin: '0.25rem 0 0' }}>
+              {degradedReason || t('issuer.degraded.body', 'Stellar RPC or Horizon cannot be reached. Issuing new vaccinations is unavailable until connectivity is restored.')}
+            </p>
+          </div>
+        )}
         {isAuthorized === null ? (
           <p style={{ color: '#94a3b8' }}>Checking authorization status...</p>
         ) : (
@@ -278,56 +270,65 @@ export default function IssuerDashboard() {
                 {t('issuer.notAuthorized', 'This wallet is not authorized to issue vaccinations.')}
               </div>
             )}
-            <form style={styles.form} onSubmit={handleSubmit} role="form">
+            <p>{t('issuer.correction')} <a href={SUPPORT_URL}>{t('issuer.support')}</a></p>
+            <form style={styles.form} onSubmit={handleSubmit} noValidate>
         {[
-          { key: 'patient_address', label: 'Patient Stellar Address', placeholder: 'G...' },
-          { key: 'vaccine_name', label: 'Vaccine Name', placeholder: 'e.g. COVID-19' },
-          { key: 'date_administered', label: 'Date Administered', placeholder: 'YYYY-MM-DD' },
-          { key: 'dose_number', label: 'Dose Number (optional)', placeholder: 'e.g. 1', optional: true },
-          { key: 'dose_series', label: 'Doses in Series (optional)', placeholder: 'e.g. 2', optional: true },
-        ].map(({ key, label, placeholder, optional }) => (
+          { key: 'patient_address', label: t('issuer.patientAddress'), placeholder: 'G...' },
+          { key: 'vaccine_name', label: t('issuer.vaccineName'), placeholder: t('issuer.vaccineNamePlaceholder') },
+          { key: 'date_administered', label: t('issuer.dateAdministered'), type: 'date' },
+          { key: 'dose_number', label: t('issuer.dose'), optional: true },
+          { key: 'dose_series', label: t('issuer.series'), optional: true },
+        ].map(({ key, label, placeholder, optional, type }) => (
           <div key={key}>
             <label htmlFor={key} style={styles.label}>
-              {label} <span aria-hidden="true" style={{ color: '#f87171' }}>*</span>
-              <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>(required)</span>
+              {label} {!optional && <span aria-hidden="true">*</span>}
             </label>
             <input
               id={key}
-              style={errors[key] ? styles.inputError : styles.input}
+              type={type || 'text'}
+              max={type === 'date' ? today() : undefined}
+              style={touched[key] && errors[key] ? styles.inputError : styles.input}
               placeholder={placeholder}
               value={form[key]}
               onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
               onBlur={() => setTouched((prev) => ({ ...prev, [key]: true }))}
               required={!optional}
-              aria-required="true"
+              aria-required={!optional}
               inputMode={optional ? 'numeric' : undefined}
-              aria-invalid={Boolean(errors[key])}
-              aria-describedby={errors[key] ? `${key}-error` : undefined}
+              aria-invalid={Boolean(touched[key] && errors[key])}
+              aria-describedby={touched[key] && errors[key] ? `${key}-error` : undefined}
             />
-            {errors[key] && (
+            {touched[key] && errors[key] && (
               <p id={`${key}-error`} style={styles.fieldError} role="alert">
-                {errors[key]}
+                {t('issuer.validation.' + errors[key])}
               </p>
             )}
           </div>
         ))}
         <button
-          style={isAuthorized && !isSubmitting ? styles.btn : styles.btnDisabled}
+          style={isAuthorized && !isSubmitting && !degraded ? styles.btn : styles.btnDisabled}
           type="submit"
-          disabled={loading || isSubmitting || !isAuthorized}
-          aria-disabled={loading || isSubmitting || !isAuthorized}
+          disabled={loading || isSubmitting || !isAuthorized || degraded}
+          aria-disabled={loading || isSubmitting || !isAuthorized || degraded}
         >
-          {loading || isSubmitting ? 'Minting…' : 'Issue Vaccination NFT'}
+          {degraded
+            ? t('issuer.degraded.actionUnavailable', 'Issuing unavailable — blockchain unreachable')
+            : loading || isSubmitting
+              ? 'Minting…'
+              : t('issuer.review')}
         </button>
       </form>
-      <ConfirmMintDialog
-        open={confirming}
-        values={pendingMint}
-        submitting={isSubmitting}
-        onConfirm={handleConfirmMint}
-        onCancel={handleCancelMint}
-        demoNotice="This is a testnet demo record. It is simulated data and may be reset."
-      />
+      {confirming && pendingMint && (
+        <ConfirmMintDialog
+          record={pendingMint}
+          isSubmitting={isSubmitting}
+          networkMismatch={networkMismatch}
+          walletNetwork={walletNetwork}
+          configuredNetwork={expectedNetwork}
+          onConfirm={handleConfirmMint}
+          onCancel={handleCancelMint}
+        />
+      )}
       <div aria-live="polite" aria-atomic="true">
         {error && (
           <div role="alert" style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#7f1d1d', borderRadius: 8, color: '#f87171' }}>
@@ -359,6 +360,29 @@ export default function IssuerDashboard() {
             })()}
           </div>
         )}
+        {unconfirmedResult && (
+          <div
+            role="alert"
+            data-testid="unconfirmed-result"
+            style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#78350f', borderRadius: 8, color: '#fde68a' }}
+          >
+            <p>⚠️ {t('issuer.lifecycle.unconfirmed', 'Unconfirmed — do not assume success')}</p>
+            <p style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>
+              {t(
+                'issuer.lifecycle.unconfirmedBody',
+                'The transaction could not be verified on-chain yet. It may still be pending or may have failed. Do not treat this vaccination as issued until verification succeeds.',
+              )}
+            </p>
+            {unconfirmedResult.transactionHash && (
+              <p style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>
+                Transaction: {unconfirmedResult.transactionHash}
+              </p>
+            )}
+            <button type="button" style={{ ...styles.btn, marginTop: '0.5rem' }} onClick={handleRetry}>
+              {t('issuer.lifecycle.retry', 'Retry')}
+            </button>
+          </div>
+        )}
         {txState === 'failed' && (
           <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#7f1d1d', borderRadius: 8, color: '#fecaca' }}>
             <p>⚠️ {t('issuer.lifecycle.failed')}</p>
@@ -387,29 +411,10 @@ export default function IssuerDashboard() {
             </div>
           </div>
         )}
-        <div aria-live="polite" aria-atomic="true">
-          {mintResult && (
-            <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#0f172a', borderRadius: 8, color: '#4ade80' }}>
-              <p>✅ Vaccination NFT minted!</p>
-              <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '0.25rem', display: 'flex', alignItems: 'center' }}>
-                Token ID: {mintResult.tokenId}
-                <CopyButton text={String(mintResult.tokenId)} label="token ID" />
-              </p>
-              <p style={{ fontSize: '0.8rem', color: '#bae6fd', marginTop: '0.25rem' }}>
-                Demo testnet record — simulated data, subject to reset.
-              </p>
-              <a
-                href={`https://stellar.expert/explorer/testnet/tx/${mintResult.transactionHash}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ fontSize: '0.85rem', color: '#0ea5e9' }}
-              >
-                View on Stellar Explorer ↗
-              </a>
-            </div>
-          )}
-        </div>
+
       </div>
-    </RoleGuard>
+          </>
+        )}
+      </div>
   );
 }

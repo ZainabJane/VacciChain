@@ -1,16 +1,26 @@
 import { useTranslation } from 'react-i18next';
+import { SUPPORTED_LOCALES } from '../i18n';
 
-const LANGUAGES = [
-  { code: 'en', label: 'EN' },
-  { code: 'fr', label: 'FR' },
-];
+const LOCALE_LABELS = {
+  en: 'EN',
+  fr: 'FR',
+};
+
+const LANGUAGES = SUPPORTED_LOCALES.map((code) => ({
+  code,
+  label: LOCALE_LABELS[code] || code.toUpperCase(),
+}));
 
 export default function LanguageSelector() {
   const { i18n } = useTranslation();
 
   const handleChange = (code) => {
     i18n.changeLanguage(code);
-    localStorage.setItem('lang', code);
+    try {
+      localStorage.setItem('lang', code);
+    } catch {
+      // localStorage may be unavailable (e.g. private mode, SSR)
+    }
   };
 
   return (

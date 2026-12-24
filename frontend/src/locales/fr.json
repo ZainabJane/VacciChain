@@ -1,6 +1,7 @@
 {
   "accessibility": {
     "skipToContent": "Aller au contenu principal",
+    "opensInNewTab": "(s'ouvre dans un nouvel onglet)",
     "announce": {
       "walletConnected": "Portefeuille connecté : {{address}}",
       "walletDisconnected": "Portefeuille déconnecté",
@@ -14,24 +15,75 @@
       "copyError": "Échec de la copie dans le presse-papiers"
     }
   },
+  "announcer": {
+    "walletConnected": "Portefeuille connecté : {{address}}",
+    "walletDisconnected": "Portefeuille déconnecté",
+    "walletError": "Échec de la connexion du portefeuille : {{message}}",
+    "mintSuccess": "NFT de vaccination émis. ID du jeton : {{tokenId}}",
+    "mintError": "Échec de l'émission : {{message}}",
+    "verifySuccess": "Vérification terminée : {{count}} dossier trouvé",
+    "verifySuccess_other": "Vérification terminée : {{count}} dossiers trouvés",
+    "verifyError": "Échec de la vérification : {{message}}",
+    "copySuccess": "Copié dans le presse-papiers",
+    "copyError": "Échec de la copie dans le presse-papiers"
+  },
   "network": {
     "configured": "Réseau configuré : {{network}}",
     "walletNetwork": "Réseau du portefeuille : {{network}}",
     "mismatchTitle": "Réseau du portefeuille incorrect",
     "mismatch": "Votre portefeuille est sur {{walletNetwork}}, mais cette application nécessite {{expectedNetwork}}. La soumission de transactions est bloquée.",
+    "mismatchRecovery": "Ouvrez Freighter, passez au réseau {{expectedNetwork}}, puis reconnectez votre portefeuille.",
     "recovery": "Ouvrez Freighter, passez au réseau {{expectedNetwork}}, puis reconnectez votre portefeuille.",
-    "blocked": "Impossible de signer : le réseau du portefeuille ne correspond pas au réseau configuré."
+    "blocked": "Impossible de signer : le réseau du portefeuille ne correspond pas au réseau configuré.",
+    "signingBlocked": "Impossible de signer : le réseau du portefeuille ne correspond pas au réseau configuré."
   },
   "links": {
     "opensInNewTab": "(s'ouvre dans un nouvel onglet)"
   },
   "asyncState": {
     "loading": "Chargement…",
+    "loadingAria": "Chargement en cours",
     "empty": "Aucune donnée disponible.",
     "partial": "Certaines données n'ont pas pu être chargées.",
+    "partialDetails": "Certaines données n'ont pas pu être chargées. Les résultats affichés peuvent être incomplets.",
     "error": "Échec du chargement des données : {{message}}",
+    "errorDetails": "Échec du chargement des données : {{message}}",
     "retry": "Réessayer",
+    "retryAria": "Réessayer le chargement des données",
     "retrying": "Nouvelle tentative…"
+  },
+  "degraded": {
+    "badge": {
+      "live": "Vérifié en direct",
+      "liveDescription": "Confirmé par une vérification en direct auprès du réseau Stellar.",
+      "cached": "Données en cache",
+      "cachedDescription": "Affichées depuis le cache local ; non revérifiées auprès du réseau.",
+      "stale": "Données obsolètes",
+      "staleDescription": "Dernière vérification réussie il y a un certain temps ; peuvent ne plus être à jour.",
+      "unavailable": "Indisponible",
+      "unavailableDescription": "Impossible de joindre le réseau Stellar ; aucune donnée n'a pu être chargée."
+    },
+    "banner": {
+      "cachedTitle": "Affichage de données en cache",
+      "cached": "Le réseau Stellar est actuellement injoignable. Les données affichées proviennent du cache local et ne sont pas vérifiées en direct.",
+      "staleTitle": "Affichage de données obsolètes",
+      "stale": "Le réseau Stellar est actuellement injoignable. Les données affichées datent de la dernière vérification réussie et peuvent ne plus être à jour.",
+      "unavailableTitle": "Réseau Stellar injoignable",
+      "unavailable": "Impossible de joindre Stellar RPC ou Horizon. La lecture et l'écriture sont indisponibles pour le moment.",
+      "readUnavailable": "La lecture des dossiers de vaccination est indisponible tant que le réseau n'est pas rétabli.",
+      "writeUnavailable": "L'émission et la mise à jour du consentement sont indisponibles tant que le réseau n'est pas rétabli.",
+      "lastVerified": "Dernière vérification : {{timestamp}}",
+      "lastVerifiedUnknown": "Dernière vérification : inconnue",
+      "retry": "Réessayer la connexion au réseau",
+      "retrying": "Nouvelle tentative de connexion…"
+    },
+    "write": {
+      "unconfirmedTitle": "Transaction non confirmée",
+      "unconfirmed": "Votre transaction a été soumise, mais son statut n'a pas encore été vérifié sur le réseau. Ne la considérez pas comme confirmée avant la vérification.",
+      "verificationUnavailable": "Impossible de vérifier le statut de la transaction : le réseau Stellar est injoignable. Le résultat est inconnu — ne supposez pas que la transaction a réussi.",
+      "checkStatus": "Vérifier le statut de la transaction",
+      "checkingStatus": "Vérification du statut…"
+    }
   },
   "nav": {
     "home": "Accueil",
@@ -87,10 +139,13 @@
     "confirmedHint": "La transaction a été confirmée sur le réseau.",
     "failedHint": "La transaction n'a pas abouti. Aucun dossier n'a été émis.",
     "expiredHint": "La confirmation a expiré avant d'aboutir. Le résultat est inconnu — ne supposez pas que la transaction a réussi.",
+    "networkError": "Erreur réseau lors de la soumission de la transaction. Vérifiez votre connexion puis réessayez.",
     "retry": "Réessayer",
     "support": "Contacter le support",
+    "contactSupport": "Contacter le support",
     "viewExplorer": "Voir sur l'explorateur Stellar ↗",
-    "explorerAriaLabel": "Voir la transaction {{hash}} sur l'explorateur Stellar (nouvel onglet)"
+    "explorerAriaLabel": "Voir la transaction {{hash}} sur l'explorateur Stellar (nouvel onglet)",
+    "explorerUnavailable": "L'explorateur Stellar n'est pas disponible pour le moment."
   },
   "consent": {
     "title": "Consentement et confidentialité",
@@ -111,8 +166,16 @@
     "revoke": "Révoquer le consentement",
     "grantConsequence": "En accordant votre consentement, les vérificateurs autorisés pourront consulter votre statut vaccinal.",
     "revokeConsequence": "En révoquant votre consentement, les vérificateurs ne pourront plus consulter votre statut vaccinal. Cette action peut être annulée plus tard.",
+    "consequences": {
+      "grant": "En accordant votre consentement, les vérificateurs autorisés pourront consulter votre statut vaccinal.",
+      "revoke": "En révoquant votre consentement, les vérificateurs ne pourront plus consulter votre statut vaccinal. Cette action peut être annulée plus tard."
+    },
     "confirmGrant": "Confirmer l'accord du consentement",
     "confirmRevoke": "Confirmer la révocation du consentement",
+    "confirm": {
+      "grant": "Confirmer l'accord du consentement",
+      "revoke": "Confirmer la révocation du consentement"
+    },
     "cancel": "Annuler",
     "updating": "Mise à jour…",
     "updated": "Consentement mis à jour.",
@@ -129,12 +192,14 @@
     "copied": "Lien copié dans le presse-papiers.",
     "copyFailed": "Impossible de copier automatiquement. Sélectionnez le lien ci-dessus et copiez-le manuellement.",
     "copyDenied": "L'accès au presse-papiers a été refusé. Sélectionnez le lien ci-dessus et copiez-le manuellement.",
+    "clipboardDenied": "L'accès au presse-papiers a été refusé. Sélectionnez le lien ci-dessus et copiez-le manuellement.",
     "close": "Fermer la fenêtre du QR code"
   },
   "patient": {
     "connectPrompt": "Connectez votre portefeuille pour voir vos dossiers.",
     "connectWallet": "Connecter le portefeuille",
     "title": "Mes dossiers de vaccination",
+    "recordCount_zero": "{{count}} dossier",
     "recordCount_one": "{{count}} dossier",
     "recordCount_other": "{{count}} dossiers",
     "wallet": "Portefeuille : {{address}}",
@@ -148,7 +213,25 @@
     "nextPage": "Suiv. ›",
     "pageOf": "Page {{page}} sur {{total}}"
   },
+  "recordState": {
+    "active": "Active",
+    "revoked": "Révoquée — ne pas utiliser",
+    "superseded": "Remplacée — utiliser la nouvelle fiche",
+    "unknown": "Statut indisponible — contacter l’émetteur",
+    "successor": "Remplacée par la fiche nº {{id}}",
+    "prior": "Remplace la fiche nº {{id}}",
+    "help": "Pour toute correction, contactez en privé l’émetteur initial. Conservez l’ancienne fiche comme référence."
+  },
   "issuer": {
+    "confirmTitle": "Confirmer la vaccination",
+    "cancel": "Annuler",
+    "confirmMint": "Confirmer et émettre",
+    "review": "Vérifier la fiche",
+    "canonical": "Vérifiez ces valeurs normalisées. L’émission est irréversible.",
+    "dose": "Dose (1 par défaut)",
+    "series": "Nombre de doses (facultatif)",
+    "correction": "Correction ? Demandez un examen administratif avant tout remplacement. L’émission seule ne révoque pas la fiche précédente.",
+    "support": "Guide de correction et d’assistance",
     "connectPrompt": "Connectez votre portefeuille émetteur.",
     "connectWallet": "Connecter le portefeuille",
     "accessDenied": "Accès refusé : rôle émetteur requis.",
@@ -164,6 +247,8 @@
     "retrying": "Nouvelle tentative…",
     "success": "✅ NFT de vaccination émis ! ID du jeton : {{tokenId}}",
     "validation": {
+      "nameFormat": "Utilisez un nom de vaccin avec des lettres, de 256 caractères maximum, sans balises ni caractères de contrôle.",
+      "dateFormat": "Utilisez une date valide au format AAAA-MM-JJ.",
       "invalidAddress": "Doit être une clé publique Stellar valide (G…, 56 caractères)",
       "vaccineRequired": "Le nom du vaccin est requis",
       "dosePositive": "Doit être un nombre entier positif",
@@ -190,7 +275,9 @@
     "doseLabel": "Dose : {{dose}}"
   },
   "badge": {
+    "statusLabel": "Statut",
     "verified": "Vérifié : {{count}} dossier",
+    "verified_zero": "Vérifié : {{count}} dossier",
     "verified_other": "Vérifié : {{count}} dossiers",
     "notFound": "Aucun dossier trouvé",
     "revoked": "Certificat révoqué",
@@ -205,14 +292,26 @@
       "verifying": "Vérification en cours",
       "verifyingDescription": "Le statut de ce dossier est en cours de vérification.",
       "unknown": "Inconnu",
-      "unknownDescription": "Le statut de ce dossier n'a pas pu être déterminé."
+      "unknownDescription": "Le statut de ce dossier n'a pas pu être déterminé.",
+      "liveVerified": "Vérifié en direct",
+      "liveVerifiedDescription": "Ce dossier a été vérifié en direct auprès du réseau Stellar.",
+      "cached": "Données en cache",
+      "cachedDescription": "Ce dossier provient du cache local et n'a pas été revérifié auprès du réseau.",
+      "stale": "Données obsolètes",
+      "staleDescription": "Ce dossier date de la dernière vérification réussie et peut ne plus être à jour.",
+      "unavailable": "Indisponible",
+      "unavailableDescription": "Le réseau Stellar est injoignable ; le statut de ce dossier n'a pas pu être vérifié."
     },
     "ariaLabel": {
       "valid": "Statut : Valide. Ce dossier est valide et vérifié.",
       "revoked": "Statut : Révoqué. Ce certificat a été révoqué et n'est plus valide.",
       "notFound": "Statut : Introuvable. Aucun dossier n'a été trouvé pour cette adresse.",
       "verifying": "Statut : Vérification en cours. Le statut de ce dossier est en cours de vérification.",
-      "unknown": "Statut : Inconnu. Le statut de ce dossier n'a pas pu être déterminé."
+      "unknown": "Statut : Inconnu. Le statut de ce dossier n'a pas pu être déterminé.",
+      "liveVerified": "Statut : Vérifié en direct. Ce dossier a été vérifié en direct auprès du réseau Stellar.",
+      "cached": "Statut : Données en cache. Ce dossier provient du cache local et n'a pas été revérifié auprès du réseau.",
+      "stale": "Statut : Données obsolètes. Ce dossier date de la dernière vérification réussie et peut ne plus être à jour.",
+      "unavailable": "Statut : Indisponible. Le réseau Stellar est injoignable ; le statut de ce dossier n'a pas pu être vérifié."
     }
   },
   "modal": {

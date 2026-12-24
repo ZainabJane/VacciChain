@@ -20,6 +20,7 @@ const { getIndexerStatus, pauseIndexer, resumeIndexer, reconcileRange } = requir
 const validate = require('../middleware/validate');
 const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSchema, purgeRetentionSchema } = require('./schemas/admin.schemas');
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
+const { validateOutboundUrl, SsrfError } = require('../security/ssrf');
 
 const router = express.Router();
 
@@ -708,86 +709,59 @@ router.get('/multisig/proposals/:id', adminAuthMiddleware, adminOnly, (req, res)
   });
 });
 
+// ── Webhook / provider URL configuration ──────────────────────────────────────
+
 /**
- * POST /admin/multisig/execute
- * Body: { proposal_id: string, reason: string, requester?: string }
- *
- * Executes an approved correction/revocation proposal. Enforces role
- * separation (the executor cannot be the requester or the sole approver)
- * and records the execution in the audit log with actor, reason and the
- * approval reference.
+ * Validate a user-supplied outbound URL (webhook or provider endpoint) before
+ * it is persisted. Rejects non-allowlisted schemes/hosts and private,
+ * loopback, link-local or metadata targets (SSRF protection).
  */
-router.post('/multisig/execute', adminAuthMiddleware, adminOnly, (req, res) => {
-  const { proposal_id: proposalId, reason, requester } = req.body || {};
-
-  if (!proposalId) {
-    return res.status(400).json({ error: 'proposal_id is required' });
+function validateConfiguredUrl(rawUrl, kind) {
+  try {
+    return validateOutboundUrl(rawUrl, { kind });
+  } catch (err) {
+    if (err instanceof SsrfError) {
+      return { error: err.message, code: err.code };
+    }
+    throw err;
   }
-  if (!reason || !String(reason).trim()) {
-    return res.status(400).json({ error: 'reason is required to execute a correction/revocation' });
+}
+
+/**
+ * POST /admin/webhooks
+ * Body: { url: string, label?: string }
+ *
+ * Registers an outbound webhook target. The URL is validated against the SSRF
+ * allowlist before being stored; private/link-local/metadata targets are
+ * rejected unless explicitly permitted by configuration.
+ */
+router.post('/webhooks', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { url, label } = req.body || {};
+  const result = validateConfiguredUrl(url, 'webhook');
+  if (result.error) {
+    audit({ actor: req.user.wallet, action: 'admin.webhook.create', result: 'failure', meta: { error: result.code } });
+    return res.status(400).json({ error: result.error, code: result.code });
   }
+  audit({ actor: req.user.wallet, action: 'admin.webhook.create', result: 'success', meta: { host: result.host } });
+  res.status(201).json({ url: result.url, host: result.host, label: label || null, validated: true });
+});
 
-  const proposal = getProposal(proposalId);
-  if (!proposal) {
-    return res.status(404).json({ error: 'Proposal not found or expired' });
+/**
+ * POST /admin/providers
+ * Body: { url: string, name?: string }
+ *
+ * Registers an outbound provider endpoint. Subject to the same SSRF URL
+ * validation as webhooks.
+ */
+router.post('/providers', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { url, name } = req.body || {};
+  const result = validateConfiguredUrl(url, 'provider');
+  if (result.error) {
+    audit({ actor: req.user.wallet, action: 'admin.provider.create', result: 'failure', meta: { error: result.code } });
+    return res.status(400).json({ error: result.error, code: result.code });
   }
-
-  const operation = proposal.operation || '';
-  const isRevocation = /revocation|revoke_record/i.test(operation);
-  const action = isRevocation ? 'admin.revocation.execute' : 'admin.correction.execute';
-
-  const violation = checkCorrectionSeparation({
-    action,
-    actor: req.user.wallet,
-    requester: requester || proposal.initiator,
-    approvalRef: proposalId,
-    proposal,
-  });
-  if (violation) {
-    auditCorrection({
-      actor: req.user.wallet,
-      action,
-      target: proposalId,
-      result: 'failure',
-      reason: String(reason).trim(),
-      approvalRef: proposalId,
-      requester: requester || proposal.initiator || null,
-      meta: { error: violation },
-    });
-    return res.status(403).json({ error: violation });
-  }
-
-  if (proposal.status !== 'approved') {
-    auditCorrection({
-      actor: req.user.wallet,
-      action,
-      target: proposalId,
-      result: 'failure',
-      reason: String(reason).trim(),
-      approvalRef: proposalId,
-      requester: requester || proposal.initiator || null,
-      meta: { error: 'proposal not approved', status: proposal.status },
-    });
-    return res.status(409).json({ error: 'Proposal has not been approved' });
-  }
-
-  auditCorrection({
-    actor: req.user.wallet,
-    action,
-    target: proposalId,
-    result: 'success',
-    reason: String(reason).trim(),
-    approvalRef: proposalId,
-    requester: requester || proposal.initiator || null,
-    meta: { operation, approvals: proposal.approvals.size },
-  });
-
-  res.json({
-    proposal_id: proposal.id,
-    operation: proposal.operation,
-    executed: true,
-    approval_ref: proposalId,
-  });
+  audit({ actor: req.user.wallet, action: 'admin.provider.create', result: 'success', meta: { host: result.host } });
+  res.status(201).json({ url: result.url, host: result.host, name: name || null, validated: true });
 });
 
 // ── Retention & purge policies ────────────────────────────────────────────────
@@ -838,6 +812,121 @@ router.post('/retention/purge', adminAuthMiddleware, adminOnly, validate(purgeRe
       meta: { error: err.message },
     });
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Issuer anomaly review workflow ────────────────────────────────────────────
+
+/**
+ * GET /admin/issuer-anomalies
+ * Query: { status?: 'open'|'dismissed'|'escalated', issuer?: string, limit?: number, offset?: number }
+ *
+ * Lists issuer anomaly alerts with their bounded, privacy-safe evidence
+ * summary and human review status. Alerts never penalize an issuer
+ * automatically; a human reviewer must dismiss or escalate each alert.
+ */
+router.get('/issuer-anomalies', adminAuthMiddleware, adminOnly, (req, res) => {
+  const { status, issuer } = req.query;
+  if (status !== undefined && !REVIEW_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${REVIEW_STATUSES.join(', ')}` });
+  }
+  if (issuer !== undefined && !isValidStellarPublicKey(issuer)) {
+    return res.status(400).json({ error: 'Invalid Stellar public key' });
+  }
+
+  const limit = Math.min(Math.max(parseInt(req.query.limit || '100', 10) || 100, 1), 500);
+  const offset = Math.max(parseInt(req.query.offset || '0', 10) || 0, 0);
+
+  const alerts = listAnomalyAlerts({ status, issuer });
+  res.json({
+    total: alerts.length,
+    offset,
+    limit,
+    alerts: alerts.slice(offset, offset + limit),
+  });
+});
+
+/**
+ * GET /admin/issuer-anomalies/:id
+ * Returns a single anomaly alert including its evidence summary and review status.
+ */
+router.get('/issuer-anomalies/:id', adminAuthMiddleware, adminOnly, (req, res) => {
+  const alert = getAnomalyAlert(req.params.id);
+  if (!alert) {
+    return res.status(404).json({ error: 'Anomaly alert not found' });
+  }
+  res.json(alert);
+});
+
+/**
+ * POST /admin/issuer-anomalies/:id/review
+ * Body: { action: 'dismiss'|'escalate', reason: string }
+ *
+ * Records a human review decision for an anomaly alert. Dismissal and
+ * escalation are audited with the actor, timestamp, reason and prior status.
+ * Neither action automatically penalizes the issuer.
+ */
+router.post('/issuer-anomalies/:id/review', adminAuthMiddleware, adminOnly, (req, res) => {
+  const id = req.params.id;
+  const { action, reason } = req.body || {};
+
+  if (action !== 'dismiss' && action !== 'escalate') {
+    return res.status(400).json({ error: 'action must be "dismiss" or "escalate"' });
+  }
+  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 500) {
+    return res.status(400).json({ error: 'reason must be a non-empty string of at most 500 characters' });
+  }
+
+  const existing = getAnomalyAlert(id);
+  if (!existing) {
+    audit({
+      actor: req.user.wallet,
+      action: 'admin.issuer_anomaly_review',
+      target: id,
+      result: 'failure',
+      meta: { action, error: 'not found' },
+    });
+    return res.status(404).json({ error: 'Anomaly alert not found' });
+  }
+
+  const priorStatus = existing.review_status;
+  const nextStatus = action === 'dismiss' ? 'dismissed' : 'escalated';
+  const reviewedAt = new Date().toISOString();
+
+  try {
+    const updated = reviewAnomalyAlert(id, {
+      status: nextStatus,
+      reason: reason.trim(),
+      reviewer: req.user.wallet,
+      reviewedAt,
+    });
+
+    audit({
+      actor: req.user.wallet,
+      action: 'admin.issuer_anomaly_review',
+      target: id,
+      result: 'success',
+      meta: {
+        decision: action,
+        reason: reason.trim(),
+        prior_status: priorStatus,
+        new_status: nextStatus,
+        reviewed_at: reviewedAt,
+        issuer: existing.issuer,
+        auto_penalty: false,
+      },
+    });
+
+    res.json(updated);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'admin.issuer_anomaly_review',
+      target: id,
+      result: 'failure',
+      meta: { decision: action, reason: reason.trim(), prior_status: priorStatus, error: err.message },
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
 

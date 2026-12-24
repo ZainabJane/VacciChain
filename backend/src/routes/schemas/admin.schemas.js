@@ -157,6 +157,78 @@ const cancelAdminRotationSchema = z.object({
     .describe('Human-readable reason for cancelling the rotation'),
 });
 
+// ---------------------------------------------------------------------------
+// Issuer anomaly review workflow schemas
+// ---------------------------------------------------------------------------
+
+/**
+ * Identifier for an issuer anomaly alert.
+ * Accepts a bounded opaque string (UUID or prefixed alert ID).
+ */
+const anomalyAlertIdSchema = boundedString({
+  min: 1,
+  max: LIMITS.SHORT_STRING_MAX,
+  label: 'alert_id',
+}).describe('Identifier of the issuer anomaly alert');
+
+/**
+ * Bounded, privacy-safe review note. Free-form text is capped so that
+ * reviewers cannot paste unbounded PII or raw transaction payloads.
+ */
+const anomalyReviewReasonSchema = boundedString({
+  min: 1,
+  max: LIMITS.MEDIUM_STRING_MAX,
+  label: 'reason',
+}).describe('Human-readable justification for the review action');
+
+/**
+ * Dismiss an issuer anomaly alert (mark as reviewed, no penalty applied).
+ */
+const dismissAnomalyAlertSchema = withDepthLimit(z.object({
+  alert_id: anomalyAlertIdSchema,
+  reason: anomalyReviewReasonSchema,
+  suppress_until: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'suppress_until',
+  })
+    .optional()
+    .describe('Optional ISO-8601 timestamp until which similar alerts are suppressed'),
+}).strict());
+
+/**
+ * Escalate an issuer anomaly alert for deeper human review.
+ */
+const escalateAnomalyAlertSchema = withDepthLimit(z.object({
+  alert_id: anomalyAlertIdSchema,
+  reason: anomalyReviewReasonSchema,
+  priority: z.enum(['low', 'normal', 'high', 'urgent'])
+    .optional()
+    .default('normal')
+    .describe('Escalation priority for the review queue'),
+  assignee: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'assignee',
+  })
+    .optional()
+    .describe('Optional reviewer identifier to assign the escalation to'),
+}).strict());
+
+/**
+ * Query parameters for listing issuer anomaly alerts and their review status.
+ */
+const anomalyAlertsQuerySchema = withDepthLimit(z.object({
+  limit: paginationLimitSchema,
+  offset: paginationOffsetSchema,
+  status: z.enum(['open', 'dismissed', 'escalated', 'resolved'])
+    .optional()
+    .describe('Filter by human review status'),
+  issuer: stellarPublicKeySchema
+    .optional()
+    .describe('Filter by issuer Stellar public key'),
+}).strict());
+
 module.exports = {
   // limits & helpers (exported for reuse/testing)
   LIMITS,
@@ -174,4 +246,9 @@ module.exports = {
   proposeAdminRotationSchema,
   acceptAdminRotationSchema,
   cancelAdminRotationSchema,
+  dismissAnomalyAlertSchema,
+  escalateAnomalyAlertSchema,
+
+  // query schemas
+  anomalyAlertsQuerySchema,
 };

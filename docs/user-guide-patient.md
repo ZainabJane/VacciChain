@@ -9,7 +9,9 @@ Welcome to VacciChain! This guide will help you view and manage your vaccination
 - [Viewing Your Records](#viewing-your-records)
 - [Exporting Your Certificate](#exporting-your-certificate)
 - [Sharing Your Status](#sharing-your-status)
-- [Correcting or Revoking a Record](#correcting-or-revoking-a-record)
+- [What Is Public and What Is Private](#what-is-public-and-what-is-private)
+- [Consent: Granting, Updating, and Revoking](#consent-granting-updating-and-revoking)
+- [Lost or Compromised Wallet](#lost-or-compromised-wallet)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -165,81 +167,111 @@ When someone verifies your status, they see:
 
 ---
 
-## Correcting or Revoking a Record
+## What Is Public and What Is Private
 
-Mistakes happen — a wrong date, a misspelled name, a vaccine recorded twice, or a record that should never have been issued. VacciChain has an accountable workflow for fixing these, but it works differently from editing a normal database entry.
+VacciChain keeps two kinds of information in two different places. Understanding the difference helps you decide what to share.
 
-### What Can and Cannot Be Changed
+### Stored on the blockchain (public)
 
-Vaccination records are **soulbound NFTs on the Stellar blockchain**. Once a record is issued and confirmed on-chain, it is **immutable**:
+These items are written to the Stellar blockchain and can be read by anyone who knows where to look:
 
-- ❌ **Records cannot be edited or deleted.** The original record stays on the blockchain permanently, exactly as it was issued.
-- ✅ **Records can be revoked.** The issuer can mark a record as revoked, so verifiers see it as no longer valid.
-- ✅ **Records can be superseded.** The issuer can issue a new, corrected record that replaces the old one. Verifiers see the new record as current and the old one as superseded.
+- Your **wallet address** (a public identifier, like an account number)
+- The **token ID** of each vaccination record
+- The **vaccine name**, **date administered**, and **issuer** attached to each record
+- The fact that a record exists and whether it has been **revoked** by the issuer
 
-In practice, a correction is always a **new record** plus a **revocation or supersession marker** on the old one. Nothing is erased — the full history remains visible for audit.
+Blockchain data is permanent and cannot be edited or deleted. Treat your wallet address as public information.
 
-### Who Does What
+### Stored off-chain (private)
 
-| Role | Who | Responsibility |
-|------|-----|----------------|
-| **Requester** | You (the patient), or a healthcare provider acting on your behalf | Reports the problem and requests a correction or revocation |
-| **Approver** | The **issuing organization** that originally issued the record (e.g., the clinic or health department) | Reviews the request, confirms the facts, and decides whether to approve |
-| **Executor** | The issuing organization's authorized issuer account | Submits the on-chain revocation and/or issues the replacement record |
+These items are kept in VacciChain's off-chain database and are only returned to you when you are signed in with your wallet:
 
-VacciChain itself does **not** approve or execute corrections. Only the organization that issued the original record can revoke or supersede it. If the issuer no longer exists or is unresponsive, see "If the Issuer Cannot Help" below.
+- Your **name** and contact details
+- Your **consent settings** (what you have chosen to share)
+- **Verification links** you have generated and their access history
+- Any **notes or metadata** your healthcare provider added that are not part of the on-chain record
 
-### How to Request a Correction or Revocation
+Off-chain data is not written to the blockchain and is not visible to the public. It is protected by access controls and is only shared according to the consent choices described below. For full details, see the [Privacy Policy](./privacy-policy.md).
 
-1. On your Patient Dashboard, open the record you believe is incorrect.
-2. Click **"Request Correction"** (or **"Request Revocation"** if the record should not exist at all).
-3. Choose the reason:
-   - **Incorrect details** — wrong name, date, vaccine type, or dose number
-   - **Duplicate record** — the same vaccination was recorded more than once
-   - **Issued in error** — you never received this vaccination, or it was recorded for the wrong person
-   - **Other** — describe the problem
-4. Add any supporting details (for example, the correct date or a photo of your vaccination card).
-5. Submit. The request is sent to the issuing organization and appears in your dashboard under **"My Requests"** with status **Pending**.
+### What a verifier sees
 
-You can also ask your healthcare provider to start the request on your behalf, or contact the issuer directly using the contact details shown on the record.
+When someone opens a verification link you shared, they see only what your consent settings allow. By default, a verifier sees that a valid record exists and the vaccine name and date. Your name, contact details, and wallet address are not shown unless you explicitly enable them.
 
-### What Happens Next
+---
 
-1. **Review** — The issuing organization reviews your request. They may contact you for clarification.
-2. **Decision** — The issuer approves or declines the request. You are notified either way, and a decline includes a reason.
-3. **Execution** — If approved, the issuer's authorized account:
-   - revokes the incorrect record on-chain, and/or
-   - issues a corrected replacement record linked to the original.
-4. **Confirmation** — Your dashboard updates to show the record as **Revoked** or **Superseded**, with a link to the replacement record if one was issued.
+## Consent: Granting, Updating, and Revoking
 
-Typical turnaround depends on the issuing organization; VacciChain does not set or guarantee a deadline.
+Consent controls who can see your off-chain details and which fields a verification link reveals. You manage it from **Privacy Settings** on your Patient Dashboard.
 
-### What the Audit Trail Shows
+### Granting consent
 
-Every step is recorded and visible to you and to verifiers:
+1. Open **Privacy Settings**
+2. Choose the fields you want to share (for example, vaccine names, dates, issuer information)
+3. Optionally set an expiry for the consent
+4. Click **Save**
 
-- **Who requested** the change and when
-- **Who approved or declined** it and when
-- **Who executed** the on-chain revocation or replacement, and the transaction ID
-- **The link** between the original record and its replacement
-- **The original record itself**, unchanged and still verifiable
+Your consent is recorded off-chain and takes effect immediately for any verification link you create or open after saving.
 
-This means a correction never hides the past. Anyone verifying your status can see that a record was superseded or revoked, by whom, and when — which protects you as much as it protects verifiers.
+### Updating consent
 
-### If the Issuer Cannot Help
+1. Open **Privacy Settings**
+2. Change your selections
+3. Click **Save**
 
-If the issuing organization has closed, merged, or does not respond:
+Updates apply to verification links you generate after the change. Links that were already shared keep the settings that were active when they were created until they expire or you revoke them. To apply new settings to an existing link, revoke the old link and create a new one.
 
-- Contact VacciChain support at support@vaccichain.example.com with the record's Token ID and a description of the problem.
-- Support can help you reach the right organization or escalate, but **cannot** revoke or edit a record on an issuer's behalf.
-- As a last resort, a new record from a current healthcare provider can be issued alongside the old one. The old record will remain on-chain, but verifiers will see the newer record as current.
+### Revoking consent
 
-### Limits to Be Aware Of
+1. Open **Privacy Settings**
+2. Turn off the fields you no longer want to share, or click **Revoke** on a specific verification link
+3. Click **Save**
 
-- **Immutability is intentional.** No one — not VacciChain, not the issuer, not you — can erase an on-chain record. Plan for corrections to appear as an added revocation or replacement, not a deletion.
-- **Revocation is not deletion.** A revoked record still exists and still shows its history.
-- **Only the issuer can act.** If you believe a record is wrong, the fastest path is usually to contact the issuing provider directly.
-- **Verifiers may see history.** Sharing a status link may reveal that a record was revoked or superseded, depending on your privacy settings.
+Revocation takes effect immediately for new verification requests. A verifier who already downloaded or screenshotted information before you revoked it will still have that copy — revocation cannot reach back in time.
+
+### What consent cannot change
+
+- **On-chain records cannot be deleted.** Revoking consent hides off-chain details and stops new verification links from working, but the vaccination record itself (token ID, vaccine name, date, issuer) remains on the blockchain permanently.
+- **Revocation is not deletion.** If you believe a record was issued in error, ask the issuing healthcare provider to revoke it on-chain. A revoked record is marked as revoked but is still visible as a historical entry.
+- **Consent does not affect the issuer's records.** Your healthcare provider keeps its own medical records under its own policies.
+
+---
+
+## Lost or Compromised Wallet
+
+Your wallet is the key to your records. How you recover depends on whether you still have your recovery phrase.
+
+### If you lost access to your device but have your recovery phrase
+
+1. Install Freighter on a new device or browser
+2. Choose **Import existing wallet**
+3. Enter your 12- or 24-word recovery phrase
+4. Set a new password
+5. Connect to VacciChain — your records will appear automatically because they are tied to your wallet address, not your device
+
+Your consent settings and verification links are stored off-chain against your wallet address, so they are restored when you reconnect with the same wallet.
+
+### If you lost your recovery phrase
+
+VacciChain cannot recover your recovery phrase, reset it, or access your wallet on your behalf. There is no "forgot password" for a blockchain wallet.
+
+- If you still have access to the wallet on another device or browser, immediately move your records' control to a new wallet (see below) and stop using the old one.
+- If you have no access at all, the records remain on the blockchain but you cannot sign in to view or share them. Contact your healthcare provider — they can issue new records to a new wallet address you control.
+
+### If you think your wallet is compromised
+
+1. **Create a new wallet** in Freighter and save its recovery phrase somewhere safe and offline
+2. **Do not reuse the old recovery phrase** — anyone who has it can still use the old wallet
+3. **Contact your healthcare provider** and ask them to issue your records to your new wallet address
+4. **Revoke any verification links** you shared from the old wallet, if you can still sign in to it
+5. **Review your consent settings** on the new wallet and grant only what you need
+
+### What VacciChain can and cannot do
+
+- ✅ We can help you understand what is on-chain and what is off-chain
+- ✅ We can guide you through contacting your issuer to reissue records
+- ❌ We cannot recover, reset, or transfer a wallet for you
+- ❌ We cannot delete on-chain records or move them to a different wallet address
+- ❌ We cannot see your recovery phrase or private keys
 
 ---
 
@@ -318,22 +350,16 @@ If the issuing organization has closed, merged, or does not respond:
 ## Frequently Asked Questions
 
 **Q: Is my data private?**  
-A: Yes. Your records are encrypted and only accessible with your wallet. VacciChain cannot access your data.
+A: Partly. The vaccination record itself (token ID, vaccine name, date, issuer) is public on the blockchain. Your name, contact details, consent settings, and verification links are stored off-chain and are only shared according to your consent choices. See [What Is Public and What Is Private](#what-is-public-and-what-is-private) and the [Privacy Policy](./privacy-policy.md).
 
 **Q: Can I lose my records?**  
-A: No. Records are stored on the Stellar blockchain permanently. As long as you have access to your wallet, you have access to your records.
+A: The on-chain record stays on the Stellar blockchain permanently. You can view and share it as long as you can sign in with the wallet that holds it.
 
 **Q: What if I lose my wallet?**  
-A: If you have your recovery phrase, you can restore your wallet on any device. Without it, your records are inaccessible.
+A: If you have your recovery phrase, you can restore your wallet on any device and your records will reappear. Without the recovery phrase, VacciChain cannot recover the wallet — ask your healthcare provider to issue new records to a new wallet. See [Lost or Compromised Wallet](#lost-or-compromised-wallet).
 
 **Q: Can I delete my records?**  
-A: No. Records are permanent on the blockchain and cannot be edited or deleted. However, you can request a correction or revocation from the issuing healthcare provider — see [Correcting or Revoking a Record](#correcting-or-revoking-a-record). A correction is issued as a new record that supersedes the old one, and the old record is marked revoked or superseded.
-
-**Q: Who can approve a correction to my record?**  
-A: Only the organization that issued the original record. You (or a provider acting for you) request the change; the issuer reviews and approves it; the issuer's authorized account executes the revocation or replacement on-chain. VacciChain cannot approve or execute corrections on an issuer's behalf.
-
-**Q: Will anyone know a record was corrected?**  
-A: Yes. Every request, approval, and on-chain action is recorded in an audit trail, and the original record remains visible as revoked or superseded. This is by design — it keeps corrections accountable and prevents silent changes.
+A: No. Records are permanent on the blockchain and cannot be deleted. You can revoke consent to stop sharing off-chain details, and you can ask the issuing healthcare provider to revoke the record on-chain.
 
 **Q: How much does this cost?**  
 A: VacciChain is free. You only pay minimal Stellar network fees (typically <$0.01).
@@ -354,6 +380,6 @@ A: Yes, if your mobile browser supports Freighter (iOS Safari, Android Chrome).
 ## Next Steps
 
 - [View the Issuer Guide](./user-guide-issuer.md) if you're a healthcare provider
-- [Read the Correction & Revocation Policy](./correction-revocation-policy.md) for the full roles and approval rules
+- [Read the Privacy Policy](./privacy-policy.md) for how data is stored and shared
 - [Learn about Stellar](https://developers.stellar.org/learn) for technical details
 - [Verify someone's status](../README.md#verification) using the public verification endpoint

@@ -19,6 +19,7 @@ Thank you for your interest in contributing. This guide covers everything you ne
 - [Pull Request Process](#pull-request-process)
 - [Branch Protection Rules](#branch-protection-rules)
 - [Docker Base Image Pinning](#docker-base-image-pinning)
+- [Database Schema, Migration, and Backup Changes](#database-schema-migration-and-backup-changes)
 
 ---
 
@@ -39,7 +40,7 @@ Unacceptable behavior includes harassment, discrimination, intimidation, offensi
 
 Use the **Bug Report** issue template on GitHub:
 
-1. Go to [Issues → New Issue](../../issues/new/choose)
+1. Go to [Issues → New Issue](https://github.com/ZainabJane/VacciChain/issues/new/choose)
 2. Select **Bug Report**
 3. Fill in the description, steps to reproduce, expected vs. actual behavior, and your environment (OS, Node.js version, Docker version, etc.)
 4. Attach relevant logs or screenshots
@@ -52,7 +53,7 @@ Before opening a new bug report, search existing issues to avoid duplicates. If 
 
 Use the **Feature Request** issue template on GitHub:
 
-1. Go to [Issues → New Issue](../../issues/new/choose)
+1. Go to [Issues → New Issue](https://github.com/ZainabJane/VacciChain/issues/new/choose)
 2. Select **Feature Request**
 3. Describe the problem you are trying to solve, your proposed solution, and any alternatives you considered
 4. Fill in the acceptance criteria so reviewers know when the feature is complete
@@ -248,6 +249,8 @@ Keep the subject line under 72 characters. Use the body to explain *why*, not *w
 - All route handlers must use the shared `validate` middleware (Zod schemas) for input validation.
 - Do not introduce new dependencies without discussion in an issue first.
 
+Documentation links and documented commands are checked in CI (see [docs/docs-ci.md](docs/docs-ci.md)); run `node scripts/docs/check-docs.js` locally before opening a docs PR.
+
 If a linter is configured in the project (`npm run lint`), run it before committing:
 
 ```bash
@@ -337,7 +340,8 @@ E2E tests run against the full Docker stack. They are also run automatically in 
 2. Run all tests for the services you changed (see [Running Tests](#running-tests)).
 3. Run linters and formatters (see [Code Style and Linting](#code-style-and-linting)).
 4. Update documentation if your changes affect user-facing behavior, environment variables, or API contracts.
-5. Ensure no secrets or `.env` values are included in your commits.
+5. If your changes touch the database schema, add or modify migrations, or affect backup/restore behavior, update [docs/database-migration-backup.md](docs/database-migration-backup.md) and [docs/restore_procedure.md](docs/restore_procedure.md) as described in [Database Schema, Migration, and Backup Changes](#database-schema-migration-and-backup-changes).
+6. Ensure no secrets or `.env` values are included in your commits.
 
 ### Submitting
 
@@ -402,6 +406,18 @@ docker inspect node:20-alpine --format '{{index .RepoDigests 0}}'
 ```
 
 [Renovate](renovate.json) runs daily and opens PRs for digest updates automatically. Digest-only updates are auto-merged; version bumps require manual review.
+
+---
+
+## Database Schema, Migration, and Backup Changes
+
+Changes that alter the database schema, add or edit migrations, or affect backup/restore behavior require extra care and documentation:
+
+- **Schema upgrades and migrations** — follow [docs/database-migration-backup.md](docs/database-migration-backup.md). It describes how to safely apply a migration to a copy of the current production schema in staging before it reaches production, including pre-migration backups and rollback steps.
+- **Backup schedules, retention, and recovery objectives** — also documented in [docs/database-migration-backup.md](docs/database-migration-backup.md), covering backup frequency, retention windows, and the tested RPO/RTO targets.
+- **Restore verification** — follow [docs/restore_procedure.md](docs/restore_procedure.md). It records the tested RPO/RTO and the validation procedure to run after a restore.
+
+When opening a PR that includes any of the above, state in the PR description which documents you updated and summarize the staging migration or restore test you performed.
 
 ---
 

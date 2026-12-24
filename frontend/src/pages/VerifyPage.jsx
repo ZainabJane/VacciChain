@@ -5,7 +5,7 @@ import VerificationBadge from '../components/VerificationBadge';
 import NFTCard from '../components/NFTCard';
 import CopyButton from '../components/CopyButton';
 import { useToast } from '../hooks/useToast';
-import { API_BASE_URL, IS_DEMO_ENV } from '../config';
+import { recordState } from '../utils/issuerRecord';
 import { pageContainerNarrow } from '../layout.js';
 
 const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
@@ -28,8 +28,10 @@ function sanitizeMessage(message) {
 
 function deriveStatus(result) {
   if (!result) return 'not-found';
-  if (result.revoked) return 'revoked';
-  if (result.vaccinated) return 'verified';
+  if (result.status === 'superseded') return 'revoked';
+  if (result.status === 'revoked' || result.revoked) return 'revoked';
+  if (Array.isArray(result.records) && result.records.length && result.records.every(r => ['revoked', 'superseded'].includes(recordState(r)))) return 'revoked';
+  if (result.status === 'valid' || result.verified || result.vaccinated) return 'verified';
   return 'not-found';
 }
 
@@ -53,6 +55,40 @@ function safeErrorMessage(e) {
   return GENERIC_ERROR;
 }
 
+// Freshness metadata returned by the verification API. `live` means the result
+// was confirmed against Stellar RPC/Horizon during this request; `cached` and
+// `stale` mean the blockchain could not be reached and the data may be outdated.
+const DATA_SOURCE_COPY = {
+  live: 'Live verification: confirmed against the Stellar network just now.',
+  cached: 'Cached data: the Stellar network could not be reached, so this result may be outdated.',
+  stale: 'Stale data: the Stellar network could not be reached and this result may be outdated.',
+};
+
+function normalizeDataSource(data) {
+  if (data?.freshness?.degraded) return 'stale';
+  if (data?.freshness?.dataSource) return data.freshness.dataSource.toLowerCase();
+  const source = data && typeof data.data_source === 'string' ? data.data_source.toLowerCase() : '';
+  if (source === 'live' || source === 'cached' || source === 'stale') return source;
+  // Fall back to the explicit freshness flag when data_source is absent.
+  if (data && data.fresh === true) return 'live';
+  if (data && data.fresh === false) return 'stale';
+  return 'live';
+}
+
+function formatTimestamp(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString();
+}
+
+const bannerStyles = {
+  base: { marginTop: '1rem', padding: '0.75rem 1rem', borderRadius: 8, border: '1px solid', fontSize: '0.9rem' },
+  degraded: { background: 'rgba(245, 158, 11, 0.12)', borderColor: '#f59e0b', color: 'var(--text)' },
+  unavailable: { background: 'rgba(248, 113, 113, 0.12)', borderColor: '#f87171', color: 'var(--text)' },
+  live: { background: 'rgba(34, 197, 94, 0.12)', borderColor: '#22c55e', color: 'var(--text)' },
+};
+
 export default function VerifyPage() {
   const { t } = useTranslation();
   const toast = useToast();
@@ -63,21 +99,34 @@ export default function VerifyPage() {
   const [resultWallet, setResultWallet] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [lastAddress, setLastAddress] = useState('');
 
+  const requestIdRef = useRef(0);
+  const [validationError, setValidationError] = useState(null);
   const verify = async (address) => {
+    const requestId = ++requestIdRef.current;
     const trimmed = address.trim();
     setLastAddress(trimmed);
     setLoading(true);
     setResult(null);
     setResultWallet(null);
     setError(null);
+    setUnavailable(false);
     setLastAddress(trimmed);
     try {
       const res = await fetch(`/v1/verify/${trimmed}`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 503 || data.degraded === true || data.status === 'unavailable') {
+        if (requestId !== requestIdRef.current) return;
+        setUnavailable(true);
+        const message = 'Verification is temporarily unavailable because the Stellar network cannot be reached. Please try again shortly.';
+        toast(message, 'error');
+        return;
+      }
       if (!res.ok) throw new Error(data.error);
       if (requestId !== requestIdRef.current) return;
+      if (data.records != null && !Array.isArray(data.records)) throw new Error(GENERIC_ERROR);
       setResult(data);
       setResultWallet(address);
     } catch (e) {
@@ -85,7 +134,6 @@ export default function VerifyPage() {
       const message = sanitizeMessage(e.message);
       setError(message);
       toast(message, 'error');
-      announce(`Verification failed: ${message}`, 'error');
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
@@ -103,6 +151,7 @@ export default function VerifyPage() {
       setResult(null);
       setResultWallet(null);
       setError(null);
+      setUnavailable(false);
       setLoading(false);
       return;
     }
@@ -111,6 +160,7 @@ export default function VerifyPage() {
       setResult(null);
       setResultWallet(null);
       setError(null);
+      setUnavailable(false);
       setLoading(false);
       return;
     }
@@ -127,6 +177,7 @@ export default function VerifyPage() {
     setResult(null);
     setResultWallet(null);
     setError(null);
+    setUnavailable(false);
     setLoading(false);
     const trimmed = value.trim();
     if (trimmed) {
@@ -145,6 +196,7 @@ export default function VerifyPage() {
       setResult(null);
       setResultWallet(null);
       setError(null);
+      setUnavailable(false);
       setLoading(false);
       return;
     }
@@ -156,9 +208,12 @@ export default function VerifyPage() {
     }
   };
 
+  const token = searchParams.get('token');
+  const selected = result?.records?.find(r => r.token_id != null && String(r.token_id) === token);
   const showResult = result && resultWallet && resultWallet === urlWallet;
-  const isDemoResult = Boolean(result && (result.demo === true || result.environment === 'demo' || result.network === 'testnet'));
-  const showDemoNotice = IS_DEMO_ENV || isDemoResult;
+  const dataSource = result ? normalizeDataSource(result) : null;
+  const isDegraded = dataSource === 'cached' || dataSource === 'stale';
+  const lastVerifiedAt = result ? formatTimestamp(result.last_verified_at || result.lastVerifiedAt) : null;
 
   return (
     <div className="page-container page-section content-medium" style={{ ...pageContainerNarrow, ...styles.page }}>
@@ -214,6 +269,22 @@ export default function VerifyPage() {
             Checking vaccination status…
           </p>
         )}
+        {unavailable && (
+          <div style={{ ...bannerStyles.base, ...bannerStyles.unavailable, marginTop: '1rem' }} role="alert">
+            <p style={{ margin: 0 }}>
+              Verification is temporarily unavailable: the Stellar network (RPC/Horizon) cannot be reached, so
+              vaccination status cannot be verified right now. No result is shown until live verification succeeds.
+            </p>
+            <button
+              type="button"
+              style={styles.btn}
+              onClick={handleRetry}
+              disabled={loading || !lastAddress}
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {error && (
           <div style={{ marginTop: '1rem' }} role="alert">
             <p style={{ color: '#f87171' }}>Error: {error}</p>
@@ -229,35 +300,40 @@ export default function VerifyPage() {
         )}
       </div>
 
-      {!loading && !error && result && (
+      {!loading && !error && !unavailable && showResult && (
         <div style={{ marginTop: '1.5rem' }} aria-live="polite">
-          {isDemoResult && (
-            <p
-              role="status"
-              style={{
-                marginBottom: '0.75rem',
-                padding: '0.5rem 0.75rem',
-                border: '1px dashed #f59e0b',
-                borderRadius: 8,
-                color: 'var(--text)',
-                fontSize: '0.85rem',
-              }}
-            >
-              Simulated testnet result — demo records are resettable and are not production
-              healthcare records.
-            </p>
+          {isDegraded && (
+            <div style={{ ...bannerStyles.base, ...bannerStyles.degraded }} role="status">
+              <p style={{ margin: 0 }}>{DATA_SOURCE_COPY[dataSource]}</p>
+              {lastVerifiedAt && (
+                <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem' }}>
+                  Last verified: {lastVerifiedAt}
+                </p>
+              )}
+            </div>
           )}
-          <VerificationBadge
-            status={deriveStatus(result)}
-            vaccinated={result.vaccinated}
-            recordCount={result.record_count}
-          />
+          {dataSource === 'live' && (
+            <div style={{ ...bannerStyles.base, ...bannerStyles.live }} role="status">
+              <p style={{ margin: 0 }}>{DATA_SOURCE_COPY.live}</p>
+            </div>
+          )}
+          {token !== null ? (
+            <p role="status">{t('recordState.' + (selected ? recordState(selected) : 'unknown'))}</p>
+          ) : result.status === 'superseded' ? (
+            <p role="status">{t('recordState.superseded')}</p>
+          ) : (
+            <VerificationBadge
+              status={deriveStatus(result)}
+              recordCount={result.record_count ?? result.records?.length}
+              freshness={result.freshness}
+            />
+          )}
           <p style={{ color: '#64748b', fontSize: '0.85rem', marginTop: '1rem', wordBreak: 'break-all', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.25rem' }}>
             Wallet: {resultWallet}
             <CopyButton text={resultWallet} label="wallet address" />
           </p>
           <div style={{ marginTop: '1rem' }}>
-            {result.records?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={result.wallet} />)}
+            {(token === null ? result.records : selected ? [selected] : [])?.map((r) => <NFTCard key={r.token_id} record={r} patientWallet={result.wallet} />)}
           </div>
         </div>
       )}

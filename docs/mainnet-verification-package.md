@@ -23,8 +23,12 @@ This document is the canonical verification package for the mainnet deployment o
 | Auditor | Example Security Firm |
 | Audit date | 2025-01-01 |
 | Build toolchain | `rustc 1.XX.X`, `soroban-sdk X.X.X`, `stellar-cli X.X.X` |
+| Security readiness review | [`docs/security-readiness-review.md`](security-readiness-review.md) |
+| Go/no-go decision | ☐ GO ☐ NO-GO (recorded in the readiness review) |
 
 > **Note to maintainers:** Replace every placeholder value above with the real values from the release. The values in this table are the single source of truth referenced by all verification steps below.
+
+> **Deployment gate:** Deployment to mainnet is **blocked** until the security readiness review (Backlog item #220) records a GO decision, all required control evidence is linked, and every named approver has accepted the residual risks listed in that review. See Section 9.
 
 ---
 
@@ -150,9 +154,10 @@ This checklist must be completed by a reviewer **independent of the deployer**. 
 | 10 | Audit report covers pinned commit and WASM hash | Confirmed | ☐ |
 | 11 | No unresolved critical/high audit findings | Confirmed | ☐ |
 | 12 | All artifact hashes in Section 2 match | Equal | ☐ |
-| 13 | Data protection / jurisdictional compliance assessment (Backlog #214) complete: qualified counsel has identified applicable jurisdictions, controller/processor roles, and required controls | Confirmed | ☐ |
-| 14 | Compliance findings and remediation owners are documented | Confirmed | ☐ |
-| 15 | No unsupported compliance claims remain in public documentation | Confirmed | ☐ |
+| 13 | Security readiness review linked and decision is GO | Confirmed | ☐ |
+| 14 | No unresolved critical/high findings across contract, application, cloud, privacy, recovery, and incident response | Confirmed | ☐ |
+| 15 | All required control evidence linked in the readiness review | Confirmed | ☐ |
+| 16 | Named approvers have accepted residual risks | Confirmed | ☐ |
 
 **Reviewer sign-off**
 
@@ -177,11 +182,57 @@ If any verification step fails or any hash does not match, do **not** use the co
 ## 8. References
 
 - Backlog item #100 — Publish a mainnet contract verification package
-- Backlog item #214 — Review data protection and jurisdictional compliance obligations
+- Backlog item #220 — Conduct a pre-mainnet security readiness review
 - Dependency #73 — Reproducible build pipeline
 - Dependency #93 — Security audit report
 - Dependency #94 — Mainnet deployment
-- Dependency #146 — Compliance/privacy prerequisite
-- Dependency #153 — Compliance/privacy prerequisite
+- Dependency #130 — Incident response runbook
+- Dependency #186 — Cloud and infrastructure security controls
+- Dependency #214 — Privacy and data-handling review
 - Stellar CLI documentation: `https://developers.stellar.org/docs/tools/developer-tools/cli`
 - Soroban reproducible builds: `https://github.com/stellar/rs-soroban-env`
+
+---
+
+## 9. Security Readiness Review Gate
+
+This package is one input to the pre-mainnet security readiness review (Backlog item #220). The review consolidates contract, application, cloud, privacy, recovery, and incident-response evidence into a single production go/no-go decision, recorded in [`docs/security-readiness-review.md`](security-readiness-review.md).
+
+### 9.1 Required evidence
+
+The readiness review must link evidence for every required control. Deployment is **blocked** if any of the following is absent or unlinked:
+
+| Domain | Required evidence | Linked in readiness review |
+| --- | --- | --- |
+| Contract | Audit report, reproducible build hash, on-chain verification (Sections 2–4 of this document) | ☐ |
+| Application | Threat model, dependency and secret scanning results, access-control review | ☐ |
+| Cloud | Infrastructure hardening, network segmentation, key-management and IAM review | ☐ |
+| Privacy | Data-flow and data-retention review, PII handling assessment | ☐ |
+| Recovery | Backup, restore, and key-recovery drill results | ☐ |
+| Incident response | Runbook, on-call rota, escalation contacts, tabletop exercise record | ☐ |
+
+### 9.2 Findings status
+
+- No **unresolved critical or high** findings may remain open at the time of the go/no-go decision.
+- Medium and low findings must be either remediated or explicitly accepted as residual risk (Section 9.3).
+- Each finding must link to its tracking issue and its remediation or acceptance record.
+
+### 9.3 Residual risk acceptance
+
+Residual risks must be accepted by **named approvers** before deployment. An approval without a name, role, and date is not valid and does not unblock deployment.
+
+| Residual risk | Severity | Accepted by (name) | Role | Date | Tracking issue |
+| --- | --- | --- | --- | --- | --- |
+| ______________________ | ______ | ______________________ | ______ | ______ | ______________________ |
+| ______________________ | ______ | ______________________ | ______ | ______ | ______________________ |
+
+### 9.4 Go/no-go decision
+
+- Decision: ☐ GO ☐ NO-GO
+- Decision date: ______________________
+- Decision owner (name): ______________________
+- Required evidence complete: ☐ Yes ☐ No
+- Unresolved critical/high findings: ☐ None ☐ Present (deployment blocked)
+- All residual risks accepted by named approvers: ☐ Yes ☐ No
+
+If the decision is NO-GO, or if any required evidence is missing, or if any critical/high finding is unresolved, or if any residual risk lacks a named approver, **deployment must not proceed**.

@@ -16,6 +16,29 @@ external audit engagement can begin.
 > evidence (tests and commits) is recorded per finding and in the resolution log at
 > the end of this document. The external audit can now be scoped against a pinned,
 > compiling revision.
+>
+> **Readiness review link (backlog #220):** These notes are one input to the
+> pre-mainnet security readiness review. The consolidated go/no-go decision, the
+> control-to-evidence index, and the named residual-risk approvers are recorded in
+> [`docs/security/pre-mainnet-readiness-review.md`](./pre-mainnet-readiness-review.md).
+> The resolution log below is the contract evidence referenced by that review; any
+> finding marked resolved here must have its evidence linked in the readiness
+> package before deployment can be approved.
+======
+
+<<<<<<< SEARCH
+**Next step:** Pin the source revision and record the WASM hash in the external audit
+engagement record, then hand off to the independent auditor.
+=======
+**Next step:** Pin the source revision and record the WASM hash in the external audit
+engagement record, then hand off to the independent auditor.
+
+**Readiness review handoff (backlog #220):** The evidence rows above are the contract
+evidence entries in the go/no-go package at
+[`docs/security/pre-mainnet-readiness-review.md`](./pre-mainnet-readiness-review.md).
+Deployment is blocked if any row in this log lacks a linked artifact, test, or commit
+in that package, or if a required approver has not accepted the residual risks listed
+there.
 
 ---
 
