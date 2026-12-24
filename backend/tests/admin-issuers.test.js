@@ -816,6 +816,26 @@ describe('Admin Issuer Endpoints', () => {
 
     beforeAll(() => {
       auditorToken = makeToken('auditor');
+  // ── Credential self-service ───────────────────────────────────────────────
+
+  describe('credential self-service', () => {
+    const auditLogger = require('../src/audit/auditLogger');
+    const CREDENTIAL_ID = 'cred-123';
+
+    function makeOwnerToken(sub) {
+      return jwt.sign(
+        { sub, wallet: sub, role: 'issuer' },
+        process.env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+    }
+
+    let ownerToken;
+    let otherOwnerToken;
+
+    beforeAll(() => {
+      ownerToken = makeOwnerToken('GOWNER');
+      otherOwnerToken = makeOwnerToken('GOTHER');
     });
 
     beforeEach(() => {
@@ -1152,6 +1172,166 @@ describe('Admin Issuer Endpoints', () => {
         expect(res.status).toBe(403);
         expect(auditLogger.verifyAuditChain).not.toHaveBeenCalled();
         expect(securitySignals.emitSecuritySignal).toHaveBeenCalled();
+    });
+
+    describe('GET /v1/credentials/:id', () => {
+      it('returns credential metadata and last-use info to the owner', async () => {
+        const res = await request(app)
+          .get(`/v1/credentials/${CREDENTIAL_ID}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('id', CREDENTIAL_ID);
+        expect(res.body).toHaveProperty('metadata');
+        expect(res.body).toHaveProperty('lastUsedAt');
+      });
+
+      it('never returns the secret material to the owner', async () => {
+        const res = await request(app)
+          .get(`/v1/credentials/${CREDENTIAL_ID}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+
+        expect(res.status).toBe(200);
+        const serialized = JSON.stringify(res.body).toLowerCase();
+        expect(serialized).not.toContain('secret');
+        expect(serialized).not.toContain('privatekey');
+        expect(serialized).not.toContain('private_key');
+        expect(res.body).not.toHaveProperty('secret');
+        expect(res.body).not.toHaveProperty('privateKey');
+      });
+
+      it('rejects unauthenticated requests', async () => {
+        const res = await request(app).get(`/v1/credentials/${CREDENTIAL_ID}`);
+        expect(res.status).toBe(401);
+      });
+
+      it('rejects access by a non-owner credential holder', async () => {
+        const res = await request(app)
+          .get(`/v1/credentials/${CREDENTIAL_ID}`)
+          .set('Authorization', `Bearer ${otherOwnerToken}`);
+
+        expect([403, 404]).toContain(res.status);
+      });
+
+      it('rejects access by a patient role', async () => {
+        const res = await request(app)
+          .get(`/v1/credentials/${CREDENTIAL_ID}`)
+          .set('Authorization', `Bearer ${patientToken}`);
+
+        expect(res.status).toBe(403);
+      });
+    });
+
+    describe('POST /v1/credentials/:id/rotate', () => {
+      it('rotates a credential when the owner confirms', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/rotate`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ confirm: true });
+
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('rotated', true);
+        expect(JSON.stringify(res.body).toLowerCase()).not.toContain('secret');
+      });
+
+      it('requires explicit confirmation before rotating', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/rotate`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({});
+
+        expect(res.status).toBe(400);
+      });
+
+      it('rejects rotation by a non-owner', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/rotate`)
+          .set('Authorization', `Bearer ${otherOwnerToken}`)
+          .send({ confirm: true });
+
+        expect([403, 404]).toContain(res.status);
+      });
+
+      it('rejects unauthenticated rotation', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/rotate`)
+          .send({ confirm: true });
+
+        expect(res.status).toBe(401);
+      });
+
+      it('creates an audit record for a confirmed rotation', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/rotate`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .set('X-Request-Id', 'req-cred-rotate-1')
+          .send({ confirm: true });
+
+        expect(res.status).toBe(200);
+        expect(auditLogger.writeAuditRecord).toHaveBeenCalled();
+        const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+        expect(record).toHaveProperty('actor', 'GOWNER');
+        expect(record).toHaveProperty('requestId', 'req-cred-rotate-1');
+        expect(record).toHaveProperty('action', 'credential.rotate');
+        expect(record).toHaveProperty('outcome', 'success');
+        expect(record).toHaveProperty('timestamp');
+        expect(JSON.stringify(record)).not.toContain(ownerToken);
+      });
+    });
+
+    describe('POST /v1/credentials/:id/revoke', () => {
+      it('revokes a credential when the owner confirms', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/revoke`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ confirm: true });
+
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('revoked', true);
+      });
+
+      it('requires explicit confirmation before revoking', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/revoke`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({});
+
+        expect(res.status).toBe(400);
+      });
+
+      it('rejects revocation by a non-owner', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/revoke`)
+          .set('Authorization', `Bearer ${otherOwnerToken}`)
+          .send({ confirm: true });
+
+        expect([403, 404]).toContain(res.status);
+      });
+
+      it('rejects unauthenticated revocation', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/revoke`)
+          .send({ confirm: true });
+
+        expect(res.status).toBe(401);
+      });
+
+      it('creates an audit record for a confirmed revocation', async () => {
+        const res = await request(app)
+          .post(`/v1/credentials/${CREDENTIAL_ID}/revoke`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .set('X-Request-Id', 'req-cred-revoke-1')
+          .send({ confirm: true });
+
+        expect(res.status).toBe(200);
+        expect(auditLogger.writeAuditRecord).toHaveBeenCalled();
+        const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+        expect(record).toHaveProperty('actor', 'GOWNER');
+        expect(record).toHaveProperty('requestId', 'req-cred-revoke-1');
+        expect(record).toHaveProperty('action', 'credential.revoke');
+        expect(record).toHaveProperty('outcome', 'success');
+        expect(record).toHaveProperty('timestamp');
+        expect(JSON.stringify(record)).not.toContain(ownerToken);
       });
     });
   });

@@ -460,6 +460,146 @@
       "updated": "Report updated.",
       "error": "Could not update the report: {{message}}",
       "noLinkedIssue": "No remediation issue linked"
+  "sandbox": {
+    "title": "Verifier Sandbox",
+    "subtitle": "Evaluate the verification API with synthetic records before requesting production credentials.",
+    "badge": "Sandbox",
+    "notice": "Sandbox data is synthetic and isolated from production. Nothing here affects real vaccination records.",
+    "onboarding": {
+      "title": "Getting started",
+      "step1": "Create a sandbox key from your organization's integration settings.",
+      "step2": "Call the sandbox base URL with the sample requests below.",
+      "step3": "Try each outcome scenario, then reset the sandbox when you are done.",
+      "baseUrlLabel": "Sandbox base URL",
+      "docsLink": "Read the sandbox API guide"
+    },
+    "limits": {
+      "title": "Published limits",
+      "requestsPerMinute": "{{count}} requests per minute",
+      "requestsPerDay": "{{count}} requests per day",
+      "maxRecords": "Up to {{count}} synthetic records",
+      "resetCooldown": "Sandbox can be reset once every {{minutes}} minutes",
+      "note": "Limits apply per sandbox key and are lower than production limits."
+    },
+    "scenarios": {
+      "title": "Test outcomes",
+      "success": {
+        "label": "Success",
+        "description": "Returns a verified synthetic record."
+      },
+      "noRecord": {
+        "label": "No record",
+        "description": "Returns an empty result for an address with no records."
+      },
+      "revoked": {
+        "label": "Revoked",
+        "description": "Returns a record marked as revoked."
+      },
+      "invalid": {
+        "label": "Invalid",
+        "description": "Returns a validation error for a malformed request."
+      },
+      "unavailable": {
+        "label": "Unavailable",
+        "description": "Simulates a temporarily unavailable service."
+      },
+      "tryIt": "Try this scenario",
+      "requestLabel": "Sample request",
+      "responseLabel": "Sample response"
+    },
+    "reset": {
+      "title": "Reset sandbox",
+      "description": "Reset removes all synthetic records and restores the default sample data.",
+      "action": "Reset sandbox",
+      "confirm": "Confirm you want to reset the sandbox. All synthetic records you created will be removed.",
+      "confirmAction": "Confirm reset",
+      "cancel": "Cancel",
+      "resetting": "Resetting…",
+      "success": "Sandbox reset complete.",
+      "error": "Could not reset the sandbox. Please try again.",
+      "cooldown": "You can reset the sandbox again in {{minutes}} minutes."
+    }
+  },
+  "credentials": {
+    "title": "Integration Credentials",
+    "subtitle": "Review credential status and request rotations for your organization.",
+    "accessDenied": "Access denied: credential owner role required.",
+    "loading": "Loading credentials…",
+    "error": "Could not load credentials: {{message}}",
+    "empty": "No credentials found for this organization.",
+    "secretNotice": "Secrets are shown only once at creation. They can never be retrieved again.",
+    "fields": {
+      "label": "Label",
+      "keyId": "Key ID",
+      "environment": "Environment",
+      "status": "Status",
+      "createdAt": "Created",
+      "lastUsedAt": "Last used",
+      "expiresAt": "Expires",
+      "neverUsed": "Never used",
+      "noExpiry": "No expiry"
+    },
+    "status": {
+      "active": "Active",
+      "rotating": "Rotation pending",
+      "revoked": "Revoked",
+      "expired": "Expired"
+    },
+    "environment": {
+      "sandbox": "Sandbox",
+      "production": "Production"
+    },
+    "actions": {
+      "requestRotation": "Request rotation",
+      "revoke": "Revoke credential",
+      "confirmRotation": "Confirm you want to request a rotation. A new secret will be issued and the current one will stop working after the grace period.",
+      "confirmRevoke": "Confirm you want to revoke this credential. Requests using it will be rejected immediately.",
+      "confirm": "Confirm",
+      "cancel": "Cancel",
+      "submitting": "Submitting…",
+      "rotationRequested": "Rotation requested. An audit record has been created.",
+      "revoked": "Credential revoked. An audit record has been created.",
+      "error": "Could not complete the request. Please try again."
+    }
+  },
+  "analytics": {
+    "title": "Analytics",
+    "filters": {
+      "title": "Filters",
+      "region": "Region",
+      "regionAll": "All regions",
+      "timeWindow": "Time window",
+      "timeWindowOptions": {
+        "last7Days": "Last 7 days",
+        "last30Days": "Last 30 days",
+        "last90Days": "Last 90 days",
+        "last12Months": "Last 12 months"
+      },
+      "apply": "Apply filters",
+      "reset": "Reset filters",
+      "invalidRange": "Selected range is outside the allowed bounds.",
+      "maxRange": "Time windows longer than {{days}} days are not available.",
+      "minGroup": "Results with fewer than {{count}} records are hidden to protect privacy."
+    },
+    "freshness": {
+      "label": "Data freshness",
+      "lastUpdated": "Last updated {{time}}",
+      "sourceLabel": "Source status",
+      "source": {
+        "chain": "Chain-derived",
+        "indexed": "Indexed",
+        "delayed": "Delayed"
+      },
+      "status": {
+        "current": "Current",
+        "stale": "Stale",
+        "partial": "Partial",
+        "unavailable": "Unavailable"
+      },
+      "staleNotice": "These metrics are stale and may not reflect recent activity.",
+      "partialNotice": "Some data sources did not respond. Metrics are incomplete.",
+      "unavailableNotice": "Metrics are currently unavailable. Try again later.",
+      "notRealtime": "Metrics are not real-time and may lag behind the chain."
     }
   }
 }

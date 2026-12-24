@@ -20,10 +20,16 @@ const {
   getIssuerApplication,
   listIssuerApplications,
   updateIssuerApplicationStatus,
+  listVerifierCredentials,
+  getVerifierCredential,
+  rotateVerifierCredential,
+  revokeVerifierCredential,
+  resetSandboxDataset,
 } = require('../indexer/db');
 const { applySchema, reviewSchema } = require('./schemas/onboarding.schemas');
 const { createRateLimiter } = require('../middleware/rateLimit');
 const { sendOnboardingNotification } = require('../services/notifications');
+const { SANDBOX_LIMITS, SANDBOX_OUTCOMES } = require('../sandbox/config');
 
 const router = express.Router();
 
@@ -86,6 +92,53 @@ function adminOnly(req, res, next) {
     return res.status(403).json({ error: 'Admin access required' });
   }
   next();
+}
+
+/**
+ * Credential self-service is limited to the organization that owns the
+ * credential. Secrets are never returned by any of these endpoints.
+ */
+function credentialOwnerOnly(req, res, next) {
+  const organizationId = req.user?.organizationId;
+  if (!organizationId) {
+    return res.status(403).json({ error: 'Credential owner access required' });
+  }
+  req.credentialOrganizationId = organizationId;
+  next();
+}
+
+function requireConfirmation(req, res, next) {
+  if (req.body?.confirmed !== true) {
+    return res.status(400).json({ error: 'Explicit confirmation is required' });
+  }
+  next();
+}
+
+const sandboxResetLimiter = createRateLimiter({
+  name: 'sandbox_reset',
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 10,
+});
+
+const credentialMutationLimiter = createRateLimiter({
+  name: 'verifier_credential_mutation',
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20,
+});
+
+function publicCredentialMetadata(credential) {
+  return {
+    id: credential.id,
+    organizationId: credential.organizationId,
+    label: credential.label,
+    environment: credential.environment,
+    status: credential.status,
+    createdAt: credential.createdAt,
+    rotatedAt: credential.rotatedAt ?? null,
+    revokedAt: credential.revokedAt ?? null,
+    lastUsedAt: credential.lastUsedAt ?? null,
+    lastUsedIp: credential.lastUsedIp ?? null,
+  };
 }
 
 /**
@@ -199,5 +252,177 @@ router.post('/applications/:id/review', reviewLimiter, authMiddleware, adminOnly
     reviewed_at: reviewedAt,
   });
 });
+
+/**
+ * GET /onboarding/sandbox/limits
+ * Publicly published sandbox limits and the synthetic outcomes integrators
+ * can exercise without production credentials.
+ */
+router.get('/sandbox/limits', (req, res) => {
+  res.json({
+    environment: 'sandbox',
+    isolated: true,
+    syntheticRecords: true,
+    limits: SANDBOX_LIMITS,
+    outcomes: SANDBOX_OUTCOMES,
+    reset: {
+      method: 'POST',
+      path: '/v1/onboarding/sandbox/reset',
+      description: 'Restores the isolated synthetic dataset to its initial state.',
+    },
+  });
+});
+
+/**
+ * POST /onboarding/sandbox/reset
+ * Restores the isolated synthetic sandbox dataset. Requires authentication
+ * and explicit confirmation; the reset is recorded in the audit log.
+ */
+router.post(
+  '/sandbox/reset',
+  sandboxResetLimiter,
+  authMiddleware,
+  requireConfirmation,
+  async (req, res) => {
+    const organizationId = req.user?.organizationId ?? null;
+    try {
+      const result = await resetSandboxDataset({ organizationId });
+      audit({
+        actor: req.user.wallet,
+        action: 'sandbox.reset',
+        result: 'completed',
+        meta: { organizationId, resetAt: result.resetAt, recordsRestored: result.recordsRestored },
+      });
+      res.json({
+        status: 'reset',
+        environment: 'sandbox',
+        resetAt: result.resetAt,
+        recordsRestored: result.recordsRestored,
+      });
+    } catch (err) {
+      return sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, 'Sandbox reset failed');
+    }
+  },
+);
+
+/**
+ * GET /onboarding/credentials
+ * Credential owner lists metadata and last-use information for their
+ * organization's credentials. Secrets are never returned.
+ */
+router.get('/credentials', authMiddleware, credentialOwnerOnly, (req, res) => {
+  const credentials = listVerifierCredentials({ organizationId: req.credentialOrganizationId });
+  res.json({
+    credentials: credentials.map(publicCredentialMetadata),
+  });
+});
+
+/**
+ * GET /onboarding/credentials/:id
+ * Credential owner views metadata and last-use information for a single
+ * credential. Secrets are never returned.
+ */
+router.get('/credentials/:id', authMiddleware, credentialOwnerOnly, (req, res) => {
+  const credential = getVerifierCredential({
+    id: req.params.id,
+    organizationId: req.credentialOrganizationId,
+  });
+  if (!credential) {
+    return res.status(404).json({ error: 'Credential not found' });
+  }
+  res.json(publicCredentialMetadata(credential));
+});
+
+/**
+ * POST /onboarding/credentials/:id/rotate
+ * Credential owner requests a rotation. Requires explicit confirmation and
+ * writes an audit record. The new secret is never returned by this endpoint.
+ */
+router.post(
+  '/credentials/:id/rotate',
+  credentialMutationLimiter,
+  authMiddleware,
+  credentialOwnerOnly,
+  requireConfirmation,
+  async (req, res) => {
+    const credential = getVerifierCredential({
+      id: req.params.id,
+      organizationId: req.credentialOrganizationId,
+    });
+    if (!credential) {
+      return res.status(404).json({ error: 'Credential not found' });
+    }
+    if (credential.status === 'revoked') {
+      return res.status(409).json({ error: 'Revoked credentials cannot be rotated' });
+    }
+
+    const rotatedAt = new Date().toISOString();
+    const updated = await rotateVerifierCredential({
+      id: credential.id,
+      organizationId: req.credentialOrganizationId,
+      rotatedAt,
+      rotatedBy: req.user.wallet,
+    });
+
+    audit({
+      actor: req.user.wallet,
+      action: 'verifier.credential.rotate',
+      result: 'rotated',
+      meta: {
+        credentialId: credential.id,
+        organizationId: req.credentialOrganizationId,
+        rotatedAt,
+      },
+    });
+
+    res.json(publicCredentialMetadata(updated));
+  },
+);
+
+/**
+ * POST /onboarding/credentials/:id/revoke
+ * Credential owner revokes a credential. Requires explicit confirmation and
+ * writes an audit record.
+ */
+router.post(
+  '/credentials/:id/revoke',
+  credentialMutationLimiter,
+  authMiddleware,
+  credentialOwnerOnly,
+  requireConfirmation,
+  async (req, res) => {
+    const credential = getVerifierCredential({
+      id: req.params.id,
+      organizationId: req.credentialOrganizationId,
+    });
+    if (!credential) {
+      return res.status(404).json({ error: 'Credential not found' });
+    }
+    if (credential.status === 'revoked') {
+      return res.status(409).json({ error: 'Credential is already revoked' });
+    }
+
+    const revokedAt = new Date().toISOString();
+    const updated = await revokeVerifierCredential({
+      id: credential.id,
+      organizationId: req.credentialOrganizationId,
+      revokedAt,
+      revokedBy: req.user.wallet,
+    });
+
+    audit({
+      actor: req.user.wallet,
+      action: 'verifier.credential.revoke',
+      result: 'revoked',
+      meta: {
+        credentialId: credential.id,
+        organizationId: req.credentialOrganizationId,
+        revokedAt,
+      },
+    });
+
+    res.json(publicCredentialMetadata(updated));
+  },
+);
 
 module.exports = router;

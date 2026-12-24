@@ -275,6 +275,16 @@ const schema = z.object({
   // Fail startup when a flag definition is malformed, unowned, or expired.
   // Set to false only to keep a degraded instance serving during an incident.
   FEATURE_FLAGS_STRICT: z.coerce.boolean().default(true),
+  // Verifier onboarding sandbox (#226)
+  // When enabled, integrators can exercise the API against isolated synthetic
+  // records without production credentials.
+  SANDBOX_ENABLED: z.coerce.boolean().default(false),
+  // Maximum number of synthetic records the sandbox may hold at once.
+  SANDBOX_MAX_RECORDS: z.coerce.number().int().positive().default(100),
+  // Requests per minute allowed for sandbox credentials.
+  SANDBOX_RATE_LIMIT: z.coerce.number().int().positive().default(60),
+  // Prefix used to distinguish sandbox credentials from production credentials.
+  SANDBOX_API_KEY_PREFIX: z.string().min(1).default('sbx_'),
 }).superRefine((val, ctx) => {
   if (val.DEMO_RESET_MODE && val.APP_ENV === 'production') {
     ctx.addIssue({
@@ -699,6 +709,8 @@ const MUTUALLY_EXCLUSIVE_ROLES = [
 const SECRET_ENV_TO_ROLE = {
   ADMIN_SECRET_KEY: 'admin',
   SEP10_SERVER_KEY: 'sep10-server',
+  SANDBOX_MAX_RECORDS: [1, 10000],
+  SANDBOX_RATE_LIMIT: [1, 10000],
 };
 
 function hostMatchesNetwork(url, network) {
@@ -1558,6 +1570,29 @@ function isFeatureEnabled(name, context = {}, options = {}) {
   return true;
 }
 
+ * Determine whether a credential belongs to the sandbox rather than production.
+ * Sandbox credentials carry the configured prefix (default `sbx_`).
+ *
+ * @param {string} credential
+ * @param {string} [prefix] Override for config.SANDBOX_API_KEY_PREFIX
+ * @returns {boolean}
+ */
+function isSandboxCredential(credential, prefix = config.SANDBOX_API_KEY_PREFIX) {
+  if (typeof credential !== 'string' || credential.length === 0) return false;
+  if (typeof prefix !== 'string' || prefix.length === 0) return false;
+  return credential.startsWith(prefix);
+}
+
+/**
+ * Sandbox settings exported for routes and middleware.
+ */
+const sandbox = Object.freeze({
+  enabled: config.SANDBOX_ENABLED,
+  maxRecords: config.SANDBOX_MAX_RECORDS,
+  rateLimit: config.SANDBOX_RATE_LIMIT,
+  apiKeyPrefix: config.SANDBOX_API_KEY_PREFIX,
+});
+
 module.exports = config;
 module.exports.validateEnv = validateEnv;
 module.exports.resolveClientIp = resolveClientIp;
@@ -1583,3 +1618,5 @@ module.exports.derivePublicKey = derivePublicKey;
 module.exports.securityAlertThresholds = securityAlertThresholds;
 module.exports.parseFeatureFlags = parseFeatureFlags;
 module.exports.isFeatureEnabled = isFeatureEnabled;
+module.exports.isSandboxCredential = isSandboxCredential;
+module.exports.sandbox = sandbox;

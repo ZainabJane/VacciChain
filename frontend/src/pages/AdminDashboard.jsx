@@ -31,6 +31,15 @@ const s = {
 const FEEDBACK_CATEGORIES = ['general', 'keyboard', 'screen_reader', 'contrast', 'motion', 'other'];
 const FEEDBACK_STATUSES = ['new', 'triaged', 'in_progress', 'resolved', 'closed'];
 =======
+  btnSecondary: { padding: '0.45rem 0.75rem', background: '#334155', color: '#e2e8f0', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: '0.85rem', marginRight: '0.4rem' },
+  notice:  { padding: '0.6rem 0.9rem', background: '#0f172a', border: '1px solid #334155', borderRadius: 6, color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' },
+};
+
+function formatTimestamp(value) {
+  if (!value) return 'Never';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString();
+}
 
 export default function AdminDashboard() {
   const { publicKey, role, apiFetch } = useAuth();
@@ -51,6 +60,11 @@ export default function AdminDashboard() {
   const [feedbackError, setFeedbackError] = useState(null);
   const [feedbackDrafts, setFeedbackDrafts] = useState({});
 =======
+  const [credentials, setCreds]     = useState([]);
+  const [credsState, setCredsState] = useState({ status: 'idle', error: null });
+  const [credActionError, setCredActionError] = useState(null);
+  const [credNotice, setCredNotice] = useState(null);
+  const [credBusyId, setCredBusyId] = useState(null);
 
   const fetchKeys = useCallback(async () => {
     setKeysState({ status: 'loading', error: null });
@@ -101,6 +115,16 @@ export default function AdminDashboard() {
       setFeedbackState({ status: 'success', error: null });
     } catch (err) {
       setFeedbackState({ status: 'error', error: err.message || 'Failed to load accessibility feedback' });
+  const fetchCredentials = useCallback(async () => {
+    setCredsState({ status: 'loading', error: null });
+    try {
+      const res = await apiFetch('/v1/admin/credentials');
+      if (!res.ok) throw new Error(`Failed to load credentials (${res.status})`);
+      const data = await res.json();
+      setCreds(Array.isArray(data) ? data : []);
+      setCredsState({ status: 'success', error: null });
+    } catch (err) {
+      setCredsState({ status: 'error', error: err.message || 'Failed to load credentials' });
     }
   }, [apiFetch]);
 
@@ -115,6 +139,9 @@ export default function AdminDashboard() {
     }
   }, [publicKey, role, fetchKeys, fetchApplications, fetchNotifications, fetchFeedback]);
 =======
+      fetchCredentials();
+    }
+  }, [publicKey, role, fetchKeys, fetchApplications, fetchCredentials]);
 
   if (!publicKey) {
     return (
@@ -157,6 +184,58 @@ export default function AdminDashboard() {
     if (!window.confirm('Revoke this API key? This cannot be undone.')) return;
     await apiFetch(`/v1/admin/api-keys/${id}`, { method: 'DELETE' });
     await fetchKeys();
+  };
+
+  const handleRotateCredential = async (cred) => {
+    const confirmed = window.confirm(
+      `Rotate credential "${cred.label || cred.id}"? The current secret will stop working immediately and the new secret will only be shown once.`
+    );
+    if (!confirmed) return;
+    setCredActionError(null);
+    setCredNotice(null);
+    setCredBusyId(cred.id);
+    try {
+      const res = await apiFetch(`/v1/admin/credentials/${cred.id}/rotate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to rotate credential (${res.status})`);
+      setCredNotice(
+        `Rotation requested for "${cred.label || cred.id}". The new secret is shown once at issuance and cannot be retrieved again.`
+      );
+      await fetchCredentials();
+    } catch (err) {
+      setCredActionError(err.message || 'Failed to rotate credential');
+    } finally {
+      setCredBusyId(null);
+    }
+  };
+
+  const handleRevokeCredential = async (cred) => {
+    const confirmed = window.confirm(
+      `Revoke credential "${cred.label || cred.id}"? This cannot be undone and any client using it will be rejected.`
+    );
+    if (!confirmed) return;
+    setCredActionError(null);
+    setCredNotice(null);
+    setCredBusyId(cred.id);
+    try {
+      const res = await apiFetch(`/v1/admin/credentials/${cred.id}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to revoke credential (${res.status})`);
+      setCredNotice(`Credential "${cred.label || cred.id}" revoked.`);
+      await fetchCredentials();
+    } catch (err) {
+      setCredActionError(err.message || 'Failed to revoke credential');
+    } finally {
+      setCredBusyId(null);
+    }
   };
 
   const handleReview = async (id, decision) => {
@@ -294,6 +373,78 @@ export default function AdminDashboard() {
         </table>
         </>
       )}
+
+      {/* ── Verifier Credentials ── */}
+      <div style={s.section}>
+        <h3 style={s.h3}>Verifier Credentials</h3>
+        <p style={s.notice}>
+          Credential secrets are only shown once at issuance and can never be retrieved again. Rotation and revocation
+          require confirmation and are recorded in the audit log.
+        </p>
+        {credActionError && <p style={{ color: '#f87171', marginBottom: '0.75rem' }} role="alert">{credActionError}</p>}
+        {credNotice && <p style={{ color: '#86efac', marginBottom: '0.75rem' }} role="status">{credNotice}</p>}
+        {credsState.status === 'loading' && credentials.length === 0 ? (
+          <p style={{ color: '#94a3b8' }} role="status">Loading credentials…</p>
+        ) : credsState.status === 'error' ? (
+          <div role="alert" style={{ marginBottom: '1rem' }}>
+            <p style={{ color: '#f87171', marginBottom: '0.5rem' }}>{credsState.error}</p>
+            <button style={s.btn} onClick={fetchCredentials}>Retry</button>
+          </div>
+        ) : credentials.length === 0 ? (
+          <p style={{ color: '#64748b' }}>No verifier credentials yet.</p>
+        ) : (
+          <>
+          {credsState.status === 'loading' && (
+            <p style={{ color: '#94a3b8', marginBottom: '0.5rem' }} role="status">Refreshing credentials…</p>
+          )}
+          <table style={s.table} aria-label="Verifier credentials">
+            <thead>
+              <tr>
+                <th style={s.th}>Label</th>
+                <th style={s.th}>Status</th>
+                <th style={s.th}>Created</th>
+                <th style={s.th}>Last Used</th>
+                <th style={s.th}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {credentials.map((cred) => (
+                <tr key={cred.id}>
+                  <td style={s.td}>{cred.label || cred.id}</td>
+                  <td style={s.td}>
+                    <span style={s.badge(cred.revoked)}>{cred.revoked ? 'Revoked' : 'Active'}</span>
+                  </td>
+                  <td style={s.td}>{formatTimestamp(cred.created_at)}</td>
+                  <td style={s.td}>{formatTimestamp(cred.last_used_at)}</td>
+                  <td style={s.td}>
+                    {!cred.revoked && (
+                      <>
+                        <button
+                          style={s.btnSecondary}
+                          onClick={() => handleRotateCredential(cred)}
+                          disabled={credBusyId === cred.id}
+                          aria-label={`Rotate ${cred.label || cred.id}`}
+                        >
+                          {credBusyId === cred.id ? 'Working…' : 'Rotate'}
+                        </button>
+                        <button
+                          style={s.btnDanger}
+                          onClick={() => handleRevokeCredential(cred)}
+                          disabled={credBusyId === cred.id}
+                          aria-label={`Revoke ${cred.label || cred.id}`}
+                        >
+                          Revoke
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          </>
+        )}
+      </div>
 
       {/* ── Issuer Onboarding Applications ── */}
       <div style={s.section}>

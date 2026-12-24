@@ -18,6 +18,8 @@ const eventsRoutes = require('./routes/events');
 const patientRoutes = require('./routes/patient');
 const consentRoutes = require('./routes/consent');
 const onboardingRoutes = require('./routes/onboarding');
+const sandboxRoutes = require('./routes/sandbox');
+const credentialsRoutes = require('./routes/credentials');
 const analyticsProxyRoutes = require('./routes/analyticsProxy');
 const feedbackRoutes = require('./routes/feedback');
 const apiVersion = require('./middleware/apiVersion');
@@ -30,7 +32,7 @@ const { getLivenessStatus } = require('./health');
 const requestId = require('./middleware/requestId');
 const { sanitizeInputs } = require('./middleware/sanitize');
 const errorHandler = require('./middleware/errorHandler');
-const { onboardingLimiter, batchVerifyLimiter } = require('./middleware/rateLimit');
+const { onboardingLimiter, batchVerifyLimiter, sandboxLimiter, credentialLimiter } = require('./middleware/rateLimit');
 const idempotency = require('./middleware/idempotency');
 const auditLog = require('./middleware/auditLog');
 const auditAccess = require('./middleware/auditAccess');
@@ -225,6 +227,8 @@ v1.use('/patient', patientRoutes);
 v1.use('/patient', consentRoutes);
 v1.use('/events', eventsRoutes);
 v1.use('/onboarding', onboardingLimiter, onboardingRoutes);
+v1.use('/sandbox', sandboxLimiter, sandboxRoutes);
+v1.use('/credentials', credentialLimiter, credentialsRoutes);
 v1.use('/verify/batch', batchVerifyLimiter);
 v1.use('/analytics', analyticsProxyRoutes);
 // Accessibility feedback channel: categorized reports that can be triaged and
@@ -259,6 +263,7 @@ app.use(LEGACY_API_PREFIXES, apiVersion, (req, res) => {
 // mounted here, so both forms always reach the same code. See docs/api-routes.md.
 app.use(
   ['/auth', '/vaccination', '/verify', '/admin', '/patient', '/events', '/onboarding', '/feedback'],
+  ['/auth', '/vaccination', '/verify', '/admin', '/patient', '/events', '/onboarding', '/sandbox', '/credentials'],
   apiVersion,
   (req, res) => {
     const target = `/v1${req.originalUrl}`;

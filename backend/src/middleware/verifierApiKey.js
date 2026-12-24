@@ -1,6 +1,20 @@
 const crypto = require('crypto');
-const { getApiKeyByHash } = require('../indexer/db');
+const { getApiKeyByHash, touchApiKeyLastUsed } = require('../indexer/db');
 const auditLog = require('../auditLog');
+
+const SANDBOX_SCOPE = 'sandbox';
+
+/**
+ * Determine whether a key record is sandbox-scoped. A key is sandbox-scoped
+ * when it carries the 'sandbox' scope or an explicit `sandbox: true` metadata
+ * flag (e.g. record.metadata.sandbox or record.sandbox).
+ */
+function isSandboxKey(record, scopes) {
+  if (scopes.includes(SANDBOX_SCOPE)) return true;
+  if (record.sandbox === true) return true;
+  if (record.metadata && record.metadata.sandbox === true) return true;
+  return false;
+}
 
 /**
  * Middleware: validate X-API-Key header against the api_keys table.

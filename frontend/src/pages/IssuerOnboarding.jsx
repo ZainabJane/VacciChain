@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useFreighter';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
@@ -13,6 +14,7 @@ const s = {
   input:  { padding: '0.5rem 0.75rem', background: '#1e293b', border: '1px solid #334155', borderRadius: 6, color: '#e2e8f0', fontSize: '0.9rem' },
   inputInvalid: { borderColor: '#f87171' },
   btn:    { padding: '0.55rem 1.25rem', background: '#0ea5e9', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: '0.9rem', marginTop: '0.5rem' },
+  btnSecondary: { padding: '0.55rem 1.25rem', background: 'transparent', color: '#e2e8f0', border: '1px solid #334155', borderRadius: 6, cursor: 'pointer', fontSize: '0.9rem', marginTop: '0.5rem' },
   success:{ marginTop: '1rem', padding: '0.75rem 1rem', background: '#14532d', borderRadius: 8, color: '#86efac', fontSize: '0.9rem' },
   error:  { marginTop: '0.5rem', color: '#f87171', fontSize: '0.9rem' },
   fieldError: { color: '#f87171', fontSize: '0.8rem' },
@@ -37,6 +39,27 @@ function describeNotificationStatus(status) {
   const label = NOTIFICATION_STATUS_LABELS[status] || 'Application status updated';
   return label;
 }
+  card:   { marginTop: '2rem', padding: '1rem 1.25rem', background: '#0f172a', border: '1px solid #1e293b', borderRadius: 8 },
+  cardTitle: { color: 'var(--text)', fontSize: '1rem', marginBottom: '0.5rem' },
+  cardText: { color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.75rem' },
+  list:   { margin: '0 0 0.75rem 1.1rem', padding: 0, color: '#cbd5e1', fontSize: '0.85rem', lineHeight: 1.6 },
+  link:   { color: '#38bdf8', textDecoration: 'none', fontSize: '0.85rem' },
+};
+
+const SANDBOX_LIMITS = [
+  { label: 'Requests per minute', value: '60' },
+  { label: 'Requests per day', value: '5,000' },
+  { label: 'Synthetic records', value: '500' },
+  { label: 'Reset cooldown', value: '1 minute' },
+];
+
+const SANDBOX_SCENARIOS = [
+  { key: 'success', text: 'Valid synthetic credential — returns a verified result.' },
+  { key: 'no-record', text: 'Unknown credential identifier — returns a not-found result.' },
+  { key: 'revoked', text: 'Synthetic credential marked revoked — returns a revoked result.' },
+  { key: 'invalid', text: 'Malformed request payload — returns a validation error.' },
+  { key: 'unavailable', text: 'Simulated upstream outage — returns a service-unavailable result.' },
+];
 
 export default function IssuerOnboarding() {
   useDocumentTitle('Apply as Issuer — VacciChain');
@@ -47,6 +70,9 @@ export default function IssuerOnboarding() {
   const [success, setSuccess] = useState(null);
   const [error, setError] = useState(null);
   const [notification, setNotification] = useState(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetMessage, setResetMessage] = useState(null);
+  const [resetError, setResetError] = useState(null);
 
   if (!publicKey) {
     return (
@@ -77,6 +103,23 @@ export default function IssuerOnboarding() {
     if (!form.license_number.trim()) errors.license_number = 'License number is required.';
     if (!form.country.trim()) errors.country = 'Country is required.';
     return errors;
+  };
+
+  const handleSandboxReset = async () => {
+    if (resetting) return;
+    setResetting(true);
+    setResetMessage(null);
+    setResetError(null);
+    try {
+      const res = await apiFetch('/v1/sandbox/reset', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Sandbox reset failed');
+      setResetMessage(data.message || 'Sandbox data has been reset to its initial synthetic state.');
+    } catch (err) {
+      setResetError(err.message);
+    } finally {
+      setResetting(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -226,6 +269,55 @@ export default function IssuerOnboarding() {
             : 'We could not deliver your status notification. Your application is still being processed and an administrator has been alerted.'}
         </div>
       )}
+
+      <section style={s.card} aria-labelledby="sandbox-heading">
+        <h3 id="sandbox-heading" style={s.cardTitle}>Sandbox Environment</h3>
+        <p style={s.cardText}>
+          Evaluate the API with isolated synthetic records before requesting production credentials.
+          No production data is ever exposed in the sandbox.
+        </p>
+
+        <h4 style={{ ...s.cardTitle, fontSize: '0.9rem' }}>Published limits</h4>
+        <ul style={s.list}>
+          {SANDBOX_LIMITS.map((limit) => (
+            <li key={limit.label}>
+              {limit.label}: <strong>{limit.value}</strong>
+            </li>
+          ))}
+        </ul>
+
+        <h4 style={{ ...s.cardTitle, fontSize: '0.9rem' }}>Test scenarios</h4>
+        <ul style={s.list}>
+          {SANDBOX_SCENARIOS.map((scenario) => (
+            <li key={scenario.key}>
+              <code>{scenario.key}</code> — {scenario.text}
+            </li>
+          ))}
+        </ul>
+
+        <button
+          type="button"
+          style={s.btnSecondary}
+          onClick={handleSandboxReset}
+          disabled={resetting}
+          aria-disabled={resetting}
+        >
+          {resetting ? 'Resetting…' : 'Reset Sandbox Data'}
+        </button>
+        {resetError && <p style={s.error} role="alert">{resetError}</p>}
+        {resetMessage && (
+          <div style={s.success} role="status" aria-live="polite">{resetMessage}</div>
+        )}
+      </section>
+
+      <section style={s.card} aria-labelledby="credentials-heading">
+        <h3 id="credentials-heading" style={s.cardTitle}>Credential Self-Service</h3>
+        <p style={s.cardText}>
+          Review credential metadata and last-use information, or request a rotation or revocation.
+          Secrets are shown only once at creation and can never be retrieved again.
+        </p>
+        <Link to="/issuer/credentials" style={s.link}>View credential status →</Link>
+      </section>
     </div>
   );
 }

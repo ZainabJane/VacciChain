@@ -252,6 +252,10 @@ AUDIT_PROTECTED_ACTIONS.add('access.review');
  *   - 'indexer.reconcile'   - a reconciliation run and/or repair was performed
  *   - 'anomaly_alert.dismiss'  - a reviewer dismissed an issuer anomaly alert
  *   - 'anomaly_alert.escalate' - a reviewer escalated an issuer anomaly alert
+ *   - 'verifier_key.provision' - a verifier API key was provisioned
+ *   - 'verifier_key.rotate'    - a verifier API key rotation was requested/completed
+ *   - 'verifier_key.revoke'    - a verifier API key was revoked
+ *   - 'sandbox.reset'          - the verifier sandbox was reset
  *
  * Operational actions (indexer.*) are expected to populate:
  *   - actor:  privileged operator wallet (or 'system' for automated runs)
@@ -266,6 +270,19 @@ AUDIT_PROTECTED_ACTIONS.add('access.review');
  *   - target:    the anomaly alert identifier
  *   - result:    'success' | 'failure'
  *   - meta:      { reason, priorStatus, newStatus, timestamp, ... }
+ * Credential self-service actions (verifier_key.*) are expected to populate:
+ *   - actor:  the credential owner (organization/wallet) performing the action
+ *   - action: one of the verifier_key.* actions above
+ *   - target: the key identifier (never the secret itself)
+ *   - result: 'success' | 'failure'
+ *   - meta:   safe context only, e.g. { scopes, reason, keyId, lastUsedAt }
+ *
+ * Sandbox actions (sandbox.*) are expected to populate:
+ *   - actor:  the integrator/organization performing the reset
+ *   - action: 'sandbox.reset'
+ *   - target: the sandbox identifier
+ *   - result: 'success' | 'failure'
+ *   - meta:   safe context only, e.g. { recordsRemoved, reason }
  */
 const ACCEPTED_ACTIONS = Object.freeze([
   'vaccination.issue',
@@ -284,6 +301,10 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'admin.revocation.lift',
   'admin.mutation',
   'record.access',
+  'verifier_key.provision',
+  'verifier_key.rotate',
+  'verifier_key.revoke',
+  'sandbox.reset',
 ]);
 
 // Stable action names for the issuer anomaly review workflow.
@@ -684,6 +705,23 @@ function auditSigningAuthorization({
       provider,
       reason,
     },
+ * Record a sandbox reset event.
+ *
+ * @param {object} opts
+ * @param {string} opts.actor    - Integrator/organization performing the reset
+ * @param {string} [opts.target] - Sandbox identifier
+ * @param {string} opts.result   - 'success' | 'failure'
+ * @param {number} [opts.recordsRemoved] - Number of synthetic records removed
+ * @param {string} [opts.reason] - Human-readable reason for the reset
+ * @param {object} [opts.meta]   - Any extra safe context
+ */
+function auditSandboxReset({ actor, target = null, result, recordsRemoved = 0, reason = null, meta = {} }) {
+  audit({
+    actor,
+    action: 'sandbox.reset',
+    target,
+    result,
+    meta: { ...meta, recordsRemoved, reason },
   });
 }
 
@@ -923,6 +961,8 @@ module.exports = {
   auditAdminTx,
   auditAccess,
   writeAuditEntryTx,
+  auditVerifierKey,
+  auditSandboxReset,
   queryAuditLog,
   queryAdminAuditLog,
   purgeAuditLog,
@@ -936,6 +976,8 @@ module.exports = {
   canWriteAudit,
   emitAuditAccessDenied,
   AUDIT_ACCESS_ROLES,
+  redactSensitive,
+  ACCEPTED_ACTIONS,
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
   ACCEPTED_ACTIONS,

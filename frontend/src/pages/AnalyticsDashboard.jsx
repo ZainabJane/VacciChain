@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../hooks/useFreighter';
 import { pageContainerWide } from '../layout.js';
 
@@ -24,6 +24,32 @@ const STALE_THRESHOLD_MS = 5 * 60_000;
 // Analytics is reached through the backend proxy (#37) so the internal
 // analytics service is never called directly from the browser.
 const ANALYTICS_PREFIX = '/v1/analytics';
+
+// Bounded filter ranges. These mirror the server-side validation so the UI
+// can never request a range the API would reject.
+const REGIONS = [
+  { value: 'all', label: 'All regions' },
+  { value: 'africa', label: 'Africa' },
+  { value: 'americas', label: 'Americas' },
+  { value: 'asia', label: 'Asia' },
+  { value: 'europe', label: 'Europe' },
+  { value: 'oceania', label: 'Oceania' },
+];
+const REGION_VALUES = new Set(REGIONS.map((r) => r.value));
+
+const TIME_WINDOWS = [
+  { value: '24h', label: 'Last 24 hours', days: 1 },
+  { value: '7d', label: 'Last 7 days', days: 7 },
+  { value: '30d', label: 'Last 30 days', days: 30 },
+  { value: '90d', label: 'Last 90 days', days: 90 },
+];
+const TIME_WINDOW_VALUES = new Set(TIME_WINDOWS.map((w) => w.value));
+
+const DEFAULT_FILTERS = { region: 'all', window: '7d' };
+
+// Privacy review (#235): aggregates below this threshold are suppressed so
+// small groups cannot be re-identified.
+const MIN_AGGREGATE_COUNT = 5;
 
 const s = {
   header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.5rem' },
@@ -55,7 +81,25 @@ const s = {
   statusDelayed: { color: '#f59e0b', fontSize: '0.85rem', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' },
   statusEmpty: { color: '#94a3b8', fontSize: '0.85rem', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' },
   statusZero: { color: '#93c5fd', fontSize: '0.85rem', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' },
+  statusPartial: { color: '#fcd34d', fontSize: '0.85rem', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' },
   summaryWrap: { marginTop: '0.75rem', fontSize: '0.85rem', color: '#94a3b8' },
+  filters: { display: 'flex', flexWrap: 'wrap', gap: '1rem', alignItems: 'flex-end', marginBottom: '1.25rem', padding: '1rem', background: '#0f172a', border: '1px solid #1e293b', borderRadius: 10 },
+  field: { display: 'flex', flexDirection: 'column', gap: '0.35rem' },
+  label: { color: '#94a3b8', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' },
+  select: { background: '#1e293b', color: '#e2e8f0', border: '1px solid #334155', borderRadius: 6, padding: '0.45rem 0.6rem', fontSize: '0.85rem' },
+  provenance: { display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', marginBottom: '1rem', fontSize: '0.8rem', color: '#94a3b8' },
+  provenancePill: (tone) => ({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.35rem',
+    padding: '0.2rem 0.6rem',
+    borderRadius: 999,
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    background: tone === 'ok' ? '#14532d' : tone === 'warn' ? '#78350f' : tone === 'bad' ? '#7f1d1d' : '#1e293b',
+    color: tone === 'ok' ? '#86efac' : tone === 'warn' ? '#fcd34d' : tone === 'bad' ? '#fca5a5' : '#94a3b8',
+  }),
+  suppressed: { color: '#94a3b8', fontStyle: 'italic' },
 };
 
 // The service returns { rates: { name: count } }; arrays are accepted too.
@@ -109,8 +153,9 @@ function StatusBanner({ kind, label }) {
     delayed: s.statusDelayed,
     empty: s.statusEmpty,
     zero: s.statusZero,
+    partial: s.statusPartial,
   };
-  const icons = { missing: '⚠️', delayed: '⏳', empty: '📭', zero: '0️⃣' };
+  const icons = { missing: '⚠️', delayed: '⏳', empty: '📭', zero: '0️⃣', partial: '◐' };
   return (
     <p style={styles[kind]} role="status" aria-label={label}>
       {icons[kind]} {label}
@@ -297,24 +342,123 @@ function Section({ id, title, source, empty, children }) {
   );
 }
 
+// Clamp filter values to the bounded ranges the API accepts.
+function sanitizeFilters(filters) {
+  const region = REGION_VALUES.has(filters.region) ? filters.region : DEFAULT_FILTERS.region;
+  const window = TIME_WINDOW_VALUES.has(filters.window) ? filters.window : DEFAULT_FILTERS.window;
+  return { region, window };
+}
+
+function buildQuery(filters) {
+  const { region, window } = sanitizeFilters(filters);
+  const params = new URLSearchParams();
+  params.set('region', region);
+  params.set('window', window);
+  return params.toString();
+}
+
+function FilterControls({ filters, onChange, disabled }) {
+  return (
+    <div style={s.filters} role="group" aria-label="Analytics filters">
+      <div style={s.field}>
+        <label htmlFor="analytics-region" style={s.label}>Region</label>
+        <select
+          id="analytics-region"
+          style={s.select}
+          value={filters.region}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...filters, region: e.target.value })}
+        >
+          {REGIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+        </select>
+      </div>
+      <div style={s.field}>
+        <label htmlFor="analytics-window" style={s.label}>Time window</label>
+        <select
+          id="analytics-window"
+          style={s.select}
+          value={filters.window}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...filters, window: e.target.value })}
+        >
+          {TIME_WINDOWS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+        </select>
+      </div>
+      <span style={s.refreshInfo}>
+        Aggregates below {MIN_AGGREGATE_COUNT} are suppressed to protect privacy.
+      </span>
+    </div>
+  );
+}
+
+function ProvenanceBar({ sourceStatus, lastUpdated, partial }) {
+  const tone = sourceStatus === 'ok' ? 'ok' : sourceStatus === 'partial' ? 'warn' : sourceStatus === 'unavailable' ? 'bad' : 'neutral';
+  const label = sourceStatus === 'ok'
+    ? 'Source: live chain index'
+    : sourceStatus === 'partial'
+      ? 'Source: partial — some data delayed'
+      : sourceStatus === 'unavailable'
+        ? 'Source: unavailable'
+        : 'Source: unknown';
+  return (
+    <div style={s.provenance} role="status" aria-live="polite">
+      <span style={s.provenancePill(tone)}>{label}</span>
+      <span style={s.provenancePill('neutral')}>
+        Last updated: {lastUpdated ? lastUpdated.toLocaleString() : 'Not reported'}
+      </span>
+      {partial && <span style={s.provenancePill('warn')}>Partial data</span>}
+    </div>
+  );
+}
+
+export default function AnalyticsDashboard() {
+  const { role, apiFetch } = useAuth();
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [sources, setSources] = useState({
+    rates: { data: null, failed: false, updatedAt: null },
+    issuers: { data: null, failed: false, updatedAt: null },
+    anomalies: { data: null, failed: false, updatedAt: null },
+  });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [lastRefresh, setLastRefresh] = useState(null);
+  const timerRef = useRef(null);
+
   const fetchAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const query = buildQuery(filters);
     try {
-      const [ratesData, issuersData, anomaliesData] = await Promise.all(
-        ['rates', 'issuers', 'anomalies'].map(async (name) => readJson(await apiFetch(`/analytics/${name}`)))
+      const results = await Promise.all(
+        ['rates', 'issuers', 'anomalies'].map(async (name) => {
+          try {
+            const res = await apiFetch(`${ANALYTICS_PREFIX}/${name}?${query}`);
+            const body = await readJson(res);
+            const parsed = SOURCES[name](body);
+            return { name, ok: true, data: parsed, updatedAt: new Date() };
+          } catch (e) {
+            return { name, ok: false, error: e.message || 'Failed to load.' };
+          }
+        })
       );
-
-      setRates(normalizeRates(ratesData));
-      setIssuers((issuersData.issuers ?? []).map(normalizeIssuer));
-      setAnomalies((anomaliesData.flagged_issuers ?? anomaliesData.anomalies ?? []).map(normalizeIssuer));
+      setSources((prev) => {
+        const next = { ...prev };
+        results.forEach((r) => {
+          if (r.ok) {
+            next[r.name] = { data: r.data, failed: false, updatedAt: r.updatedAt };
+          } else {
+            next[r.name] = { ...prev[r.name], failed: true };
+          }
+        });
+        return next;
+      });
       setLastRefresh(new Date());
     } catch (e) {
       setError(e.message || 'Failed to load analytics data.');
     } finally {
       setLoading(false);
     }
-  }, [apiFetch]);
+  }, [apiFetch, filters]);
 
   useEffect(() => {
     if (role !== 'issuer') return undefined;
@@ -323,14 +467,28 @@ function Section({ id, title, source, empty, children }) {
     return () => clearInterval(timerRef.current);
   }, [fetchAll, role]);
 
-  const rates = sections.rates.data;
-  const issuers = sections.issuers.data;
-  const anomalies = sections.anomalies.data;
-  const loading = sections.rates.status === 'loading' || sections.issuers.status === 'loading' || sections.anomalies.status === 'loading';
+  const rates = sources.rates.data;
+  const issuers = sources.issuers.data;
+  const anomalies = sources.anomalies.data;
 
   const ratesStatus = loading && rates === null ? 'loading' : dataStatus(rates, lastRefresh);
   const issuersStatus = loading && issuers === null ? 'loading' : dataStatus(issuers, lastRefresh);
   const anomaliesStatus = loading && anomalies === null ? 'loading' : dataStatus(anomalies, lastRefresh);
+
+  const all = Object.values(sources);
+  const anyFailed = all.some((x) => x.failed);
+  const times = all.map((x) => x.updatedAt).filter(Boolean);
+  // The oldest section decides how fresh the page as a whole is.
+  const oldest = times.length ? new Date(Math.min(...times)) : null;
+
+  const sourceStatus = useMemo(() => {
+    if (all.every((x) => x.failed)) return 'unavailable';
+    if (anyFailed) return 'partial';
+    if (times.length) return 'ok';
+    return 'unknown';
+  }, [all, anyFailed, times.length]);
+
+  const partial = anyFailed && times.length > 0;
 
   if (role !== 'issuer') {
     return (
@@ -340,16 +498,6 @@ function Section({ id, title, source, empty, children }) {
     );
   }
 
-  const all = Object.values(sources);
-  const anyFailed = all.some((x) => x.failed);
-  const times = all.map((x) => x.updatedAt).filter(Boolean);
-  // The oldest section decides how fresh the page as a whole is.
-  const oldest = times.length ? new Date(Math.min(...times)) : null;
-
-  const ratesStatus = dataStatus(sources.rates.data, sources.rates.updatedAt);
-  const issuersStatus = dataStatus(sources.issuers.data, sources.issuers.updatedAt);
-  const anomaliesStatus = dataStatus(sources.anomalies.data, sources.anomalies.updatedAt);
-
   return (
     <div style={{ ...pageContainerWide, marginTop: '2rem', marginBottom: '2rem' }}>
       <div style={s.header}>
@@ -358,8 +506,17 @@ function Section({ id, title, source, empty, children }) {
           {oldest ? `Last updated: ${oldest.toLocaleTimeString()} · auto-refreshes every 60s` : 'No data loaded yet'}
         </span>
       </div>
-      <p style={s.refreshInfo}>Time range: the 500 most recent indexed mints.</p>
 
+      <FilterControls filters={filters} onChange={setFilters} disabled={loading} />
+
+      <ProvenanceBar sourceStatus={sourceStatus} lastUpdated={oldest} partial={partial} />
+
+      <p style={s.refreshInfo}>
+        Time range: {TIME_WINDOWS.find((w) => w.value === filters.window)?.label ?? filters.window}
+        {' · '}Region: {REGIONS.find((r) => r.value === filters.region)?.label ?? filters.region}
+      </p>
+
+      {error && <p style={s.error} role="alert">{error}</p>}
       {anyFailed && <p style={s.error} role="alert">⚠️ Some analytics data could not be loaded.</p>}
 
       <Section id="rates-title" title="Vaccination Rates by Vaccine Type" source={sources.rates} empty="No vaccinations recorded in this range.">

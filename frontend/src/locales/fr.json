@@ -531,5 +531,153 @@
       "saveSuccess": "Signalement mis à jour.",
       "saveError": "Impossible de mettre à jour le signalement."
     }
+  "sandbox": {
+    "title": "Bac à sable d'intégration",
+    "description": "Évaluez l'intégration de l'API en toute sécurité avec des données synthétiques avant de demander des identifiants de production.",
+    "banner": "Vous utilisez le bac à sable. Les enregistrements sont synthétiques et ne contiennent aucune donnée réelle.",
+    "isolatedNotice": "Les enregistrements du bac à sable sont isolés des données de production.",
+    "limitsTitle": "Limites publiées",
+    "limits": {
+      "requestsPerMinute": "Requêtes par minute : {{count}}",
+      "requestsPerDay": "Requêtes par jour : {{count}}",
+      "syntheticRecords": "Enregistrements synthétiques : {{count}}",
+      "resetInterval": "Réinitialisation automatique : {{interval}}"
+    },
+    "reset": {
+      "title": "Réinitialiser le bac à sable",
+      "description": "Supprime tous les enregistrements synthétiques et rétablit l'état initial du bac à sable.",
+      "action": "Réinitialiser le bac à sable",
+      "confirm": "Confirmer la réinitialisation",
+      "cancel": "Annuler",
+      "inProgress": "Réinitialisation en cours…",
+      "success": "Le bac à sable a été réinitialisé.",
+      "error": "Impossible de réinitialiser le bac à sable. Veuillez réessayer."
+    },
+    "scenarios": {
+      "title": "Scénarios de test",
+      "description": "Testez chaque résultat sans accès à la production.",
+      "success": {
+        "label": "Succès",
+        "description": "Renvoie un dossier synthétique valide."
+      },
+      "noRecord": {
+        "label": "Aucun dossier",
+        "description": "Renvoie une réponse vide pour une adresse sans dossier."
+      },
+      "revoked": {
+        "label": "Révoqué",
+        "description": "Renvoie un dossier synthétique révoqué."
+      },
+      "invalid": {
+        "label": "Invalide",
+        "description": "Renvoie une erreur de validation pour une requête mal formée."
+      },
+      "unavailable": {
+        "label": "Indisponible",
+        "description": "Simule un service temporairement indisponible."
+      }
+    },
+    "onboarding": {
+      "title": "Premiers pas",
+      "step1": "Obtenez une clé de bac à sable auprès de votre administrateur d'organisation.",
+      "step2": "Exécutez les scénarios de test pour vérifier chaque résultat.",
+      "step3": "Réinitialisez le bac à sable quand vous avez terminé.",
+      "requestProduction": "Demander des identifiants de production"
+    }
+  },
+  "credentials": {
+    "title": "Statut de l'intégration et identifiants",
+    "description": "Consultez l'état de vos identifiants et demandez une rotation en toute sécurité.",
+    "accessDenied": "Accès refusé : autorisation d'organisation requise.",
+    "loading": "Chargement des identifiants…",
+    "error": "Impossible de charger les identifiants : {{message}}",
+    "retry": "Réessayer",
+    "empty": "Aucun identifiant trouvé pour cette organisation.",
+    "fields": {
+      "label": "Libellé",
+      "keyId": "ID de clé",
+      "environment": "Environnement",
+      "status": "Statut",
+      "createdAt": "Créé le",
+      "lastUsedAt": "Dernière utilisation",
+      "expiresAt": "Expire le",
+      "neverUsed": "Jamais utilisé",
+      "secretHidden": "Le secret ne peut plus être affiché après sa création."
+    },
+    "status": {
+      "active": "Actif",
+      "rotating": "Rotation en cours",
+      "revoked": "Révoqué",
+      "expired": "Expiré"
+    },
+    "environment": {
+      "sandbox": "Bac à sable",
+      "production": "Production"
+    },
+    "actions": {
+      "rotate": "Demander une rotation",
+      "revoke": "Révoquer l'identifiant",
+      "cancel": "Annuler",
+      "confirmRotate": "Confirmer la rotation",
+      "confirmRevoke": "Confirmer la révocation"
+    },
+    "confirm": {
+      "rotateTitle": "Confirmer la rotation de l'identifiant",
+      "rotateDescription": "Un nouvel identifiant sera émis et l'identifiant actuel cessera de fonctionner après la période de grâce. Cette action est enregistrée dans l'audit.",
+      "revokeTitle": "Confirmer la révocation de l'identifiant",
+      "revokeDescription": "L'identifiant cessera immédiatement de fonctionner. Cette action est irréversible et enregistrée dans l'audit."
+    },
+    "rotating": "Rotation en cours…",
+    "revoking": "Révocation en cours…",
+    "rotateSuccess": "Rotation demandée. Un nouvel identifiant a été émis.",
+    "revokeSuccess": "Identifiant révoqué.",
+    "actionError": "Impossible de traiter la demande : {{message}}",
+    "auditNotice": "Les rotations et révocations sont enregistrées dans le journal d'audit."
+  },
+  "analytics": {
+    "title": "Analytique",
+    "description": "Taux agrégés et activité des émetteurs pour la planification opérationnelle.",
+    "filters": {
+      "title": "Filtres",
+      "region": "Région",
+      "regionAll": "Toutes les régions",
+      "timeWindow": "Période",
+      "timeWindowOptions": {
+        "last7Days": "7 derniers jours",
+        "last30Days": "30 derniers jours",
+        "last90Days": "90 derniers jours"
+      },
+      "apply": "Appliquer les filtres",
+      "reset": "Réinitialiser les filtres",
+      "invalidRange": "La période sélectionnée est hors des limites autorisées.",
+      "rangeHint": "Les filtres sont limités à des plages bornées pour protéger la confidentialité."
+    },
+    "privacy": {
+      "thresholdNotice": "Les groupes de moins de {{count}} enregistrements sont masqués pour empêcher la divulgation de petits groupes.",
+      "suppressed": "Données masquées (groupe trop petit)"
+    },
+    "freshness": {
+      "label": "Fraîcheur des données",
+      "lastUpdated": "Dernière mise à jour : {{time}}",
+      "source": "Source : {{source}}",
+      "statusLabel": "État de la source",
+      "status": {
+        "current": "À jour",
+        "stale": "Obsolète",
+        "partial": "Partiel",
+        "unavailable": "Indisponible"
+      },
+      "currentDescription": "Les métriques reflètent les données de la chaîne les plus récentes.",
+      "staleDescription": "Les métriques peuvent être obsolètes. Dernière mise à jour : {{time}}.",
+      "partialDescription": "Certaines sources n'ont pas répondu ; les métriques sont incomplètes.",
+      "unavailableDescription": "Les métriques ne sont pas disponibles pour le moment.",
+      "provenance": "Provenance : {{source}}",
+      "chainDerived": "Dérivé de la chaîne",
+      "delayed": "Différé"
+    },
+    "loading": "Chargement de l'analytique…",
+    "error": "Impossible de charger l'analytique : {{message}}",
+    "retry": "Réessayer",
+    "empty": "Aucune donnée analytique pour les filtres sélectionnés."
   }
 }

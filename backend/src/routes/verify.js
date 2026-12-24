@@ -10,6 +10,14 @@ const { toApiRecords } = require('../schemas/vaccinationRecord');
 const { audit } = require('../middleware/auditLog');
 const { AppError } = require('../middleware/errors');
 const consentPolicy = require('../security/consentPolicy');
+const {
+  isSandboxCredential,
+  isSandboxWallet,
+  getSandboxRecords,
+  getSandboxOutcome,
+  SANDBOX_LIMITS,
+  SANDBOX_OUTCOMES,
+} = require('../sandbox/verifierSandbox');
 
 const router = express.Router();
 
@@ -122,6 +130,7 @@ async function enforceConsentForRead(req, wallet) {
 
 const verifyCache = new Map();
 const CACHE_TTL = 60 * 1000; // 60 seconds
+const sandboxCache = new Map();
 
 /**
  * Freshness / data-source semantics (Backlog 246):
@@ -310,6 +319,105 @@ function jwtOrApiKey(req, res, next) {
 }
 
 /**
+ * Sandbox isolation guard (Backlog 226).
+ * - Sandbox credentials may only query sandbox wallets and never touch the
+ *   production cache or RPC.
+ * - Production credentials may never query sandbox wallets.
+ * Returns true when the request was handled (or rejected) and must not continue.
+ */
+function enforceSandboxIsolation(req, res, wallet) {
+  const sandboxCredential = isSandboxCredential(req.verifier);
+  const sandboxWallet = isSandboxWallet(wallet);
+
+  if (sandboxCredential && !sandboxWallet) {
+    res.status(403).json({
+      error: 'sandbox credentials may only query sandbox wallets',
+      requestId: req.id,
+    });
+    return true;
+  }
+  if (!sandboxCredential && sandboxWallet) {
+    res.status(403).json({
+      error: 'sandbox wallets are only accessible with sandbox credentials',
+      requestId: req.id,
+    });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Serve a deterministic sandbox verification response for a sandbox wallet.
+ * Outcomes: success, no-record, revoked, invalid, unavailable.
+ */
+function respondSandbox(req, res, wallet, pagination) {
+  const outcome = getSandboxOutcome(wallet);
+  const actor = req.verifier ? `apikey:${req.verifier.id}` : (req.user?.wallet ?? 'unknown');
+
+  if (outcome === SANDBOX_OUTCOMES.UNAVAILABLE) {
+    audit({
+      actor,
+      action: 'verify.sandbox_lookup',
+      target: wallet,
+      result: 'failure',
+      meta: { outcome },
+    });
+    return res.status(503).json({
+      wallet,
+      sandbox: true,
+      status: VERIFY_STATUS.UNAVAILABLE,
+      verified: false,
+      error: 'sandbox simulated unavailable outcome',
+      limits: SANDBOX_LIMITS,
+      requestId: req.id,
+    });
+  }
+
+  if (outcome === SANDBOX_OUTCOMES.INVALID) {
+    audit({
+      actor,
+      action: 'verify.sandbox_lookup',
+      target: wallet,
+      result: 'failure',
+      meta: { outcome },
+    });
+    return res.status(400).json({
+      wallet,
+      sandbox: true,
+      status: VERIFY_STATUS.ABSENT,
+      verified: false,
+      error: 'sandbox simulated invalid wallet outcome',
+      limits: SANDBOX_LIMITS,
+      requestId: req.id,
+    });
+  }
+
+  const records = getSandboxRecords(wallet);
+  const status = deriveStatus(outcome === SANDBOX_OUTCOMES.SUCCESS, records);
+  const { records: page, meta } = paginateRecords(records, pagination);
+
+  audit({
+    actor,
+    action: 'verify.sandbox_lookup',
+    target: wallet,
+    result: 'success',
+    meta: { outcome, status },
+  });
+
+  return res.json({
+    wallet,
+    sandbox: true,
+    status,
+    vaccinated: status === VERIFY_STATUS.VALID,
+    verified: status === VERIFY_STATUS.VALID,
+    record_count: page.length,
+    records: page,
+    meta,
+    limits: SANDBOX_LIMITS,
+  });
+}
+
+/**
  * Pick the right rate limiter based on how the caller authenticated.
  * API-key callers get verifierKeyLimiter; JWT callers get verifyLimiter.
  */
@@ -460,6 +568,14 @@ router.get(
     const ip = req.rateLimitClientId || req.ip || req.socket?.remoteAddress || 'unknown';
 
     const pagination = parsePagination(req.query);
+    // Sandbox wallets are never served on the public endpoint.
+    if (isSandboxWallet(wallet)) {
+      return res.status(403).json({
+        error: 'sandbox wallets are only accessible with sandbox credentials',
+        requestId: req.id,
+      });
+    }
+
     const now = Date.now();
     const cached = verifyCache.get(wallet);
     if (cached && (now - cached.timestamp < CACHE_TTL)) {
@@ -824,6 +940,14 @@ router.get(
     const actor = req.verifier ? `apikey:${req.verifier.id}` : (req.user?.wallet ?? 'unknown');
     const pagination = parsePagination(req.query);
 
+    // Sandbox isolation: sandbox credentials only see sandbox data and
+    // production credentials never see sandbox data.
+    if (enforceSandboxIsolation(req, res, wallet)) return;
+
+    if (isSandboxCredential(req.verifier)) {
+      return respondSandbox(req, res, wallet, pagination);
+    }
+
     // Object-level authorization (#45): patients may only verify their own wallet;
     // issuers, admins, and verifier API-key callers may verify any wallet.
     if (req.user && req.user.role === 'patient' && req.user.wallet !== wallet) {
@@ -967,4 +1091,6 @@ router.paginateRecords = paginateRecords;
 router.minimizeVerifierResponse = minimizeVerifierResponse;
 router.VERIFIER_ALLOWED_RECORD_FIELDS = VERIFIER_ALLOWED_RECORD_FIELDS;
 router.VERIFIER_ALLOWED_RESPONSE_FIELDS = VERIFIER_ALLOWED_RESPONSE_FIELDS;
+router.sandboxCache = sandboxCache;
+router.SANDBOX_LIMITS = SANDBOX_LIMITS;
 module.exports = router;

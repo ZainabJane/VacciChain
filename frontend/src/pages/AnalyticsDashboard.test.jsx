@@ -178,4 +178,106 @@ describe('AnalyticsDashboard', () => {
     await act(async () => { render(<AnalyticsDashboard />); });
     expect(screen.getByRole('alert')).toHaveTextContent(message);
   });
+
+  describe('region and time-window filters', () => {
+    it('renders region and time-window filter controls for issuers', async () => {
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      expect(screen.getByLabelText(/Region/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Time window/i)).toBeInTheDocument();
+    });
+
+    it('sends the selected region and time window to the analytics endpoints', async () => {
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+
+      await act(async () => { fireEvent.change(screen.getByLabelText(/Region/i), { target: { value: 'EU' } }); });
+      await act(async () => { fireEvent.change(screen.getByLabelText(/Time window/i), { target: { value: '30' } }); });
+
+      const urls = global.fetch.mock.calls.map(([url]) => url);
+      expect(urls.some((url) => url.includes('region=EU'))).toBe(true);
+      expect(urls.some((url) => url.includes('window=30'))).toBe(true);
+    });
+
+    it('rejects an out-of-range time window and does not refetch', async () => {
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      const callsBefore = global.fetch.mock.calls.length;
+
+      await act(async () => { fireEvent.change(screen.getByLabelText(/Time window/i), { target: { value: '9999' } }); });
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/time window/i);
+      expect(global.fetch.mock.calls.length).toBe(callsBefore);
+    });
+
+    it('rejects an unknown region and does not refetch', async () => {
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      const callsBefore = global.fetch.mock.calls.length;
+
+      await act(async () => { fireEvent.change(screen.getByLabelText(/Region/i), { target: { value: 'NOT_A_REGION' } }); });
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/region/i);
+      expect(global.fetch.mock.calls.length).toBe(callsBefore);
+    });
+  });
+
+  describe('freshness and provenance indicators', () => {
+    it('shows last-updated time and source status when provided', async () => {
+      global.fetch = jest.fn().mockImplementation((url) => {
+        const body = url.includes('/analytics/rates')
+          ? { ...mockRates, last_updated: '2024-01-15T10:00:00Z', source_status: 'ok' }
+          : url.includes('/analytics/issuers')
+            ? { ...mockIssuers, last_updated: '2024-01-15T10:00:00Z', source_status: 'ok' }
+            : { ...mockAnomalies, last_updated: '2024-01-15T10:00:00Z', source_status: 'ok' };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+      });
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      expect(screen.getByText(/Last updated/i)).toBeInTheDocument();
+      expect(screen.getByText(/Source status/i)).toBeInTheDocument();
+    });
+
+    it('marks metrics as stale when the source reports stale data', async () => {
+      global.fetch = jest.fn().mockImplementation((url) => {
+        const body = url.includes('/analytics/rates')
+          ? { ...mockRates, last_updated: '2024-01-15T10:00:00Z', source_status: 'stale' }
+          : url.includes('/analytics/issuers')
+            ? { ...mockIssuers, last_updated: '2024-01-15T10:00:00Z', source_status: 'stale' }
+            : { ...mockAnomalies, last_updated: '2024-01-15T10:00:00Z', source_status: 'stale' };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+      });
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      expect(screen.getByText(/Stale/i)).toBeInTheDocument();
+    });
+
+    it('marks metrics as partial when the source reports partial data', async () => {
+      global.fetch = jest.fn().mockImplementation((url) => {
+        const body = url.includes('/analytics/rates')
+          ? { ...mockRates, last_updated: '2024-01-15T10:00:00Z', source_status: 'partial' }
+          : url.includes('/analytics/issuers')
+            ? { ...mockIssuers, last_updated: '2024-01-15T10:00:00Z', source_status: 'partial' }
+            : { ...mockAnomalies, last_updated: '2024-01-15T10:00:00Z', source_status: 'partial' };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+      });
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      expect(screen.getByText(/Partial/i)).toBeInTheDocument();
+    });
+
+    it('marks metrics as unavailable when the source reports unavailable data', async () => {
+      global.fetch = jest.fn().mockImplementation((url) => {
+        const body = url.includes('/analytics/rates')
+          ? { ...mockRates, last_updated: '2024-01-15T10:00:00Z', source_status: 'unavailable' }
+          : url.includes('/analytics/issuers')
+            ? { ...mockIssuers, last_updated: '2024-01-15T10:00:00Z', source_status: 'unavailable' }
+            : { ...mockAnomalies, last_updated: '2024-01-15T10:00:00Z', source_status: 'unavailable' };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+      });
+      useAuth.mockReturnValue({ role: 'issuer', apiFetch: global.fetch });
+      await act(async () => { render(<AnalyticsDashboard />); });
+      expect(screen.getByText(/Unavailable/i)).toBeInTheDocument();
+    });
+  });
 });

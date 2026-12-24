@@ -79,8 +79,93 @@ const listApplicationsQuerySchema = z.object({
     .describe('Number of results to skip'),
 });
 
+/**
+ * Sandbox reset request schema.
+ * Strict object: only an optional reason may be supplied; unknown
+ * fields are rejected so callers cannot smuggle extra state.
+ */
+const sandboxResetSchema = z.object({
+  reason: boundedString({
+    max: 200,
+    message: 'reason must not exceed 200 characters',
+  })
+    .optional()
+    .describe('Optional reason for resetting the sandbox'),
+}).strict();
+
+/**
+ * Query schema for credential status lookups.
+ * Bounds the optional organization filter and pagination values.
+ */
+const credentialStatusQuerySchema = z.object({
+  organization_id: boundedString({
+    min: 1,
+    max: 64,
+    message: 'organization_id must be between 1 and 64 characters',
+  })
+    .optional()
+    .describe('Filter credential status by organization id'),
+  limit: z.coerce.number()
+    .int('limit must be an integer')
+    .min(1, 'limit must be at least 1')
+    .max(100, 'limit must not exceed 100')
+    .optional()
+    .describe('Maximum number of results to return'),
+  offset: z.coerce.number()
+    .int('offset must be an integer')
+    .min(0, 'offset must be at least 0')
+    .max(100000, 'offset must not exceed 100000')
+    .optional()
+    .describe('Number of results to skip'),
+}).strict();
+
+/**
+ * Credential rotation confirmation payload.
+ * Requires an explicit confirmation flag and a bounded reason.
+ */
+const credentialRotationSchema = z.object({
+  credential_id: boundedString({
+    min: 1,
+    max: 64,
+    message: 'credential_id must be between 1 and 64 characters',
+  }).describe('Identifier of the credential to rotate'),
+  confirm: z.literal(true, {
+    errorMap: () => ({ message: 'confirm must be true to rotate a credential' }),
+  }).describe('Explicit confirmation of the rotation'),
+  reason: boundedString({
+    min: 3,
+    max: 200,
+    message: 'reason must be between 3 and 200 characters',
+  }).describe('Reason for requesting rotation'),
+}).strict();
+
+/**
+ * Credential revocation confirmation payload.
+ * Requires an explicit confirmation flag and a bounded reason.
+ */
+const credentialRevocationSchema = z.object({
+  credential_id: boundedString({
+    min: 1,
+    max: 64,
+    message: 'credential_id must be between 1 and 64 characters',
+  }).describe('Identifier of the credential to revoke'),
+  confirm: z.literal(true, {
+    errorMap: () => ({ message: 'confirm must be true to revoke a credential' }),
+  }).describe('Explicit confirmation of the revocation'),
+  reason: boundedString({
+    min: 3,
+    max: 200,
+    message: 'reason must be between 3 and 200 characters',
+  }).describe('Reason for revoking the credential'),
+}).strict();
+
 module.exports = {
   boundedString,
   applySchema,
   reviewSchema,
+  listApplicationsQuerySchema,
+  sandboxResetSchema,
+  credentialStatusQuerySchema,
+  credentialRotationSchema,
+  credentialRevocationSchema,
 };
