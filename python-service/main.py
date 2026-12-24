@@ -14,8 +14,10 @@ from slowapi.util import get_remote_address
 
 from routes.analytics import router as analytics_router
 from routes.batch import router as batch_router
+from routes.review import router as review_router
 from scheduler import start_scheduler, stop_scheduler
 from schemas import HealthResponse
+from services.anomaly_review import get_review_config, init_review_audit
 
 REQUEST_ID_HEADER = "X-Request-ID"
 # Accept only safe, bounded identifiers from clients; anything else is replaced.
@@ -57,6 +59,13 @@ logger = structlog.get_logger(service="python-service")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    review_config = get_review_config()
+    init_review_audit(review_config)
+    logger.info(
+        "anomaly_review_initialized",
+        environment=review_config.environment,
+        thresholds=review_config.thresholds.as_dict(),
+    )
     start_scheduler()
     yield
     stop_scheduler()
@@ -69,6 +78,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.include_router(analytics_router, prefix="/analytics")
+app.include_router(review_router, prefix="/analytics/review")
 app.include_router(batch_router, prefix="/batch")
 
 
