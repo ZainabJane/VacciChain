@@ -39,7 +39,6 @@ Before the Mandatory Mainnet Release Gate can be signed off, the consolidated [P
 - Any required control lacks a linked evidence artifact.
 - Any required approver has not recorded acceptance of residual risks.
 - The readiness review decision is anything other than **Go**.
-=======
 
 ### Expected Contract and Network Identifiers
 

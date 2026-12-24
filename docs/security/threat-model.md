@@ -1,6 +1,6 @@
 # VacciChain Threat Model
 
-**Version:** 1.0  
+**Version:** 1.3  
 **Date:** 2026-04-28  
 **Status:** Active — must be reviewed and updated before mainnet launch  
 **Scope:** Soroban smart contract, Node.js backend API, React frontend, Python analytics service
@@ -235,6 +235,27 @@ Every public argument and stored collection has a documented maximum, enforced *
 
 Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-limit inputs fail with a validation error **without mutating storage or emitting events**.
 
+### 4.8 Data Protection and Jurisdictional Compliance Review (issue #214)
+
+**Status: Not yet complete — no compliance or certification claims are supported until counsel sign-off is recorded below.**
+
+VacciChain stores vaccination (health) data and pseudonymous wallet identifiers, so health-data and privacy obligations may apply in every jurisdiction where patients, issuers, or verifiers operate. This section tracks the assessment required before any production compliance claim is made.
+
+**Required assessment (qualified counsel):**
+
+| Item | Status | Owner | Notes |
+|---|---|---|---|
+| Identify applicable jurisdictions (patient, issuer, verifier, operator locations) | Open | Security / Legal | Must cover all launch markets and any market where the service is reachable |
+| Classify data under each jurisdiction's health-data and privacy regime (e.g., GDPR/UK GDPR, HIPAA where applicable, state health-privacy laws) | Open | Security / Legal | On-chain immutability (§4.6) and pseudonymous wallet linkability must be assessed explicitly |
+| Determine controller / processor / joint-controller roles for the operator, issuers, verifiers, and infrastructure providers | Open | Security / Legal | Roles drive lawful basis, DPA requirements, and data-subject request handling |
+| Identify required controls (consent and notice, data-subject rights, retention and erasure limits given on-chain immutability, breach notification, cross-border transfer, DPIA where required) | Open | Security / Legal | Map each control to an engineering owner and a tracking issue |
+| Document findings and remediation owners | Open | Security / Legal | Findings recorded in this section with an owner and target date per item |
+| Remove or qualify unsupported compliance claims | Open | Security / Legal + Docs | Audit README, docs, UI copy, and marketing material; delete or qualify any claim not backed by counsel sign-off |
+
+**Claim policy:** until counsel sign-off is recorded in this section, no document, UI string, or public statement may assert that VacciChain is "compliant", "certified", or "approved" under any privacy or health-data regulation. Descriptive statements of implemented controls (e.g., "records are stored on-chain and are publicly verifiable") are permitted; regulatory conclusions are not.
+
+**Counsel sign-off:** _Pending._ Record counsel name/firm, date, jurisdictions covered, and the scope of the opinion here before making any production compliance claim.
+
 ---
 
 ## 5. Open Risks (Prioritized)
@@ -283,6 +304,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] OR-16: Production access roles are time-bounded, least-privilege, protected by strong authentication, and periodically reviewed with recorded evidence
 - [ ] OR-17: Break-glass use is logged to the append-only sink, alerted to security on-call, revoked after the incident, and reviewed post-incident with evidence stored
 - [ ] Threat model reviewed and signed off by security reviewer
+- [ ] OR-16: Qualified counsel has identified applicable jurisdictions, controller/processor roles, and required controls; findings and remediation owners documented in §4.8
+- [ ] OR-17: All unsupported compliance/certification claims removed or qualified pending counsel sign-off
 
 ---
 

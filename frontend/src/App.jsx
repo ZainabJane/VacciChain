@@ -18,9 +18,20 @@ const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const IssuerOnboarding = lazy(() => import('./pages/IssuerOnboarding'));
 const AnalyticsDashboard = lazy(() => import('./pages/AnalyticsDashboard'));
 
-export default function App() {
+function isDemoMode() {
+  const flag = String(import.meta.env.VITE_DEMO_MODE ?? '').toLowerCase();
+  const network = String(import.meta.env.VITE_STELLAR_NETWORK ?? 'testnet').toLowerCase();
+  const demoRequested = flag === 'true' || flag === '1' || flag === 'yes';
+  // Demo mode is only ever valid on a non-mainnet network; never allow it to
+  // point at mainnet by default or by misconfiguration.
+  return demoRequested && network !== 'mainnet' && network !== 'public';
+}
+
+function AppShell() {
   const [dark, setDark] = useDarkMode();
   const { pathname } = useLocation();
+  const demoMode = isDemoMode();
+=======
 
   useEffect(() => {
     const root = document.documentElement;
@@ -34,7 +45,7 @@ export default function App() {
   return (
     <>
       <SkipToContent />
-      <DemoBanner/>
+      {demoMode && <DemoBanner />}
       <NavBar dark={dark} onToggleDark={() => setDark(d => !d)} />
       <FreighterBanner />
       <main id="main-content" tabIndex={-1} style={{ outline: 'none' }}>

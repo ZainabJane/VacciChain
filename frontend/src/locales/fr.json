@@ -333,5 +333,29 @@
     "number": "{{value, number}}",
     "invalidDate": "Date non disponible",
     "missingDate": "Date non renseignée"
+  },
+  "demo": {
+    "banner": {
+      "title": "Environnement de démonstration — réseau de test",
+      "description": "Cet environnement utilise le réseau de test Stellar. Toutes les données sont des enregistrements de démonstration et peuvent être réinitialisées à tout moment. Il ne s'agit pas de dossiers médicaux de production.",
+      "network": "Réseau : {{network}}",
+      "resetNotice": "Les données de démonstration sont réinitialisées périodiquement et peuvent être effacées sans préavis.",
+      "ariaLabel": "Avertissement : environnement de démonstration sur le réseau de test, données réinitialisables"
+    },
+    "confirm": {
+      "title": "Confirmer l'action de démonstration",
+      "description": "Vous êtes sur le réseau de test de démonstration. Les enregistrements créés ici ne sont pas des dossiers médicaux réels et peuvent être réinitialisés.",
+      "networkLabel": "Réseau cible",
+      "resetWarning": "Les données de démonstration peuvent être réinitialisées à tout moment.",
+      "confirm": "Je comprends, continuer",
+      "cancel": "Annuler"
+    },
+    "setup": {
+      "title": "Configuration de la démonstration",
+      "description": "La démonstration utilise des identifiants de test isolés et ne peut pas pointer vers le réseau principal par défaut.",
+      "testCredentials": "Identifiants de test isolés",
+      "mainnetBlocked": "Le réseau principal est bloqué par défaut dans l'environnement de démonstration.",
+      "network": "Réseau de démonstration : {{network}}"
+    }
   }
 }

@@ -1,13 +1,15 @@
 # VacciChain Privacy Policy & Data Retention
 
-> **Status:** Draft — must be reviewed by a qualified legal/compliance advisor before mainnet launch.
+> **Status:** Draft — **not yet reviewed or approved by qualified counsel.** No compliance claim in this document should be relied upon until the assessment in [`docs/compliance-assessment.md`](./compliance-assessment.md) is completed and signed off.
 > **Last updated:** 2026-04-28
 
 ---
 
 ## 1. Overview
 
-VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchain. This document describes what data is collected, where it is stored, how long it is retained, and how data subjects can exercise their rights under GDPR, HIPAA, and equivalent regulations.
+VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchain. This document describes what data is collected, where it is stored, how long it is retained, and the intended approach to data-subject rights.
+
+**Compliance status:** The applicable jurisdictions, controller/processor roles, lawful bases, and required controls are being assessed under backlog item #214 (see [`docs/compliance-assessment.md`](./compliance-assessment.md)). Until that assessment is signed off by qualified counsel, this document is a **design intent**, not a statement of legal compliance. References to GDPR, HIPAA, or other regimes below describe the requirements the design is intended to accommodate, not a determination that VacciChain is compliant with them.
 
 ---
 
@@ -121,7 +123,7 @@ node backend/scripts/purge_audit_log.mjs --older-than 730
 
 Implementation: `backend/scripts/purge_audit_log.mjs` (referenced by this policy but not yet present in the repository, see `backend/scripts/`).
 
-**GDPR / HIPAA:** Audit logs may contain IP addresses (personal data under GDPR). Logs must be stored with access controls (read: security team only). Logs must not be shared with third parties without a lawful basis.
+**Privacy note (pending counsel review):** Audit logs may contain IP addresses, which are generally treated as personal data under EU data-protection law. Logs must be stored with access controls (read: security team only) and must not be shared with third parties without a lawful basis. Whether the 2-year retention period is appropriate for each deployment jurisdiction is an open finding in [`docs/compliance-assessment.md`](./compliance-assessment.md).
 
 ---
 
@@ -184,7 +186,7 @@ Public verification deliberately omits fields that are not required to prove a v
 
 Only the pseudonymous patient address, `vaccine_name`, `date_administered`, issuer key, and record status (valid/revoked) are exposed.
 
-**Recommendation:** Issuers should maintain their own consent records for a minimum of 6 years (HIPAA) or as required by local law, in addition to the on-chain allowlist state.
+**Recommendation (pending counsel review):** Issuers should maintain their own consent records for the period required by the law applicable to them, in addition to the on-chain allowlist state. A 6-year period is commonly cited for US healthcare records, but the correct period depends on jurisdiction and record type and must be confirmed in [`docs/compliance-assessment.md`](./compliance-assessment.md).
 
 ---
 
@@ -213,10 +215,10 @@ The following table summarises every off-chain data class, its retention period,
 | Audit logs | `AUDIT_LOG_PATH` (NDJSON, append-only) | 2 years from entry date | Purged only by `purge_audit_log.mjs`. Entries flagged as **compliance/recovery records** (see 3.2) are exempt and never purged. |
 | Indexed records | SQLite indexer DB (`DATABASE_PATH`) | Cache — retained indefinitely, rebuildable | May be wiped/rebuilt at any time; per-subject rows deleted via `purge_indexer.mjs`. Wiping never affects on-chain data. |
 | Operational data | Backend runtime (nonces, JWT state, temp files) | Ephemeral (≤ 1 hour; nonces 5 min) | Expires automatically; no manual purge required. |
-| Compliance audit trail | Separate compliance log (outside main audit log) | 6 years (HIPAA-aligned) | **Never** deleted by automated jobs; manual, approved deletion only. |
+| Compliance audit trail | Separate compliance log (outside main audit log) | 6 years (provisional — pending counsel confirmation) | **Never** deleted by automated jobs; manual, approved deletion only. |
 | Recovery records | Backups / restore snapshots | 90 days rolling | **Never** deleted by automated retention jobs; expired only via the approved backup-rotation process. |
 
-**Approval:** This retention schedule must be reviewed and approved by the legal/compliance advisor (see section 7) before mainnet. Any change to a retention period requires re-approval.
+**Approval:** This retention schedule is provisional. It must be reviewed and approved by qualified counsel (see section 8 and [`docs/compliance-assessment.md`](./compliance-assessment.md)) before mainnet. Any change to a retention period requires re-approval. Retention periods listed here are design defaults, not legal determinations.
 
 ### 3.1 Automated Retention Jobs
 
@@ -243,7 +245,7 @@ A legal hold flag overrides all retention periods until cleared by the complianc
 ## 4. Off-Chain Data Purge Mechanism
 =======
 
-For data subject deletion requests (GDPR Article 17 "right to erasure"):
+For data subject deletion requests (the intended workflow for erasure-style requests; the legal applicability of any right to erasure is subject to the counsel assessment in [`docs/compliance-assessment.md`](./compliance-assessment.md)):
 
 1. **Audit logs** — run `purge_audit_log.mjs` targeting the subject's public key:
    ```bash
@@ -262,11 +264,15 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 
 ## 5. Data Controller & Processor Responsibilities
 
-| Role | Party | Obligations |
+> **Provisional.** The role allocation below is the current design assumption and is **not** a legal determination. Controller/processor roles, joint-controllership questions, and sub-processor obligations are being assessed by qualified counsel under backlog item #214; see [`docs/compliance-assessment.md`](./compliance-assessment.md). This section will be updated to match counsel's findings.
+
+| Role | Party | Obligations (provisional) |
 |---|---|---|
 | Data Controller | Healthcare provider / issuer | Obtains patient consent, determines purpose of processing |
 | Data Processor | VacciChain platform operator | Processes data on behalf of the controller per this policy |
 | Sub-processor | Stellar Foundation (Horizon API) | Provides public blockchain infrastructure |
+
+**Open questions for counsel:** whether the platform operator is a controller, processor, or joint controller for on-chain writes; whether public-ledger publication constitutes a disclosure to third parties; and whether a data-processing agreement is required between issuers and the operator.
 
 ---
 
@@ -280,22 +286,26 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 
 ---
 
-## 7. Legal Basis for Processing (GDPR)
+## 7. Intended Legal Bases for Processing (provisional — not legal advice)
 
-| Processing activity | Legal basis |
+> ⚠️ The table below records the **intended** legal bases for the design. It has **not** been validated by qualified counsel and must not be presented to users or regulators as a compliance position. The authoritative analysis will live in [`docs/compliance-assessment.md`](./compliance-assessment.md).
+
+| Processing activity | Intended legal basis (to be confirmed) |
 |---|---|
-| Issuing vaccination records | Vital interests (Art. 9(2)(c)) or explicit consent (Art. 9(2)(a)) |
-| Patient allowlisting / consent grant & revoke | Explicit consent (Art. 9(2)(a)) |
-| Audit logging | Legitimate interests — security and fraud prevention (Art. 6(1)(f)) |
-| On-chain verification | Public interest / official authority (Art. 6(1)(e)) |
+| Issuing vaccination records | Vital interests or explicit consent |
+| Patient allowlisting / consent grant & revoke | Explicit consent |
+| Audit logging | Legitimate interests — security and fraud prevention |
+| On-chain verification | Public interest / official authority |
 
-**Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain must be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure. Consent obtained without this disclosure is not sufficient for on-chain issuance.
+**Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain is intended to be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure. Consent obtained without this disclosure is not sufficient for on-chain issuance. Whether explicit consent can validly ground an irreversible public disclosure is an open question for counsel.
 
 ---
 
 ## 8. Compliance Review Requirement
 
-> ⚠️ **This policy must be reviewed and approved by a qualified legal/compliance advisor before mainnet deployment.** The review should cover GDPR (EU), HIPAA (US), and any jurisdiction-specific health data regulations applicable to the deployment region.
+> ⚠️ **This policy must be reviewed and approved by qualified counsel before mainnet deployment.** The review must identify the applicable jurisdictions, controller/processor roles, required controls, and any remediation owners and due dates. Findings are recorded in [`docs/compliance-assessment.md`](./compliance-assessment.md).
+
+**Unsupported claims:** Any statement in this repository, UI, or marketing material asserting GDPR, HIPAA, or other regulatory compliance must be removed or qualified until the assessment is signed off. Compliance claims are tracked and remediated in the assessment document.
 
 ---
 

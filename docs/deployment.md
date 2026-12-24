@@ -43,6 +43,7 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 Complete these steps before touching any infrastructure.
 
 - [ ] External security audit completed and all critical findings resolved
+- [ ] Data protection and jurisdictional compliance assessment completed by qualified counsel, with remediation owners documented and unsupported compliance claims removed (see [section 20](#20-data-protection-and-jurisdictional-compliance-gate)) — production deployment is blocked otherwise
 - [ ] All tests passing: `npm test` (backend), `cargo test` (contracts), `pytest` (python-service)
 - [ ] Staging smoke tests passing (`npm run smoke:staging` against staging) — production promotion is blocked otherwise
 - [ ] Latest restore drill succeeded and is within the freshness window, with measured RTO/RPO recorded (see [section 20](#20-backup-restore-validation-gate)) — production promotion is blocked otherwise
@@ -1742,6 +1743,7 @@ A non-zero exit code blocks the deployment. Fix the configuration (set credentia
 - [Configuration Reference](./configuration.md) — All environment variables
 - [TLS Setup](./tls-setup.md) — HTTPS and certificate configuration
 - [Contract Release Checklist](./contract-release-checklist.md) — Mandatory go/no-go gates for every contract release
+- [Compliance Assessment](./compliance-assessment.md) — Counsel-reviewed data protection and jurisdictional compliance findings
 - [Mainnet Launch Checklist](./mainnet-launch.md) — Pre-launch sign-off checklist
 - [Contract Upgrade Guide](./contract-upgrade.md) — Upgrading the Soroban contract
 - [Persistence Migration](./persistence-migration.md) — Moving the event index to PostgreSQL

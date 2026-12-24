@@ -367,7 +367,25 @@ router.post(
   issuerMiddleware,
   validate(revokeSchema),
   async (req, res) => {
-    const { token_id } = req.body;
+    const { token_id, reason } = req.body;
+
+    // Records are immutable: revocation is the only supported corrective
+    // action on an existing record, and it cannot edit record contents.
+    const attemptedEdits = rejectImmutableEdit(req.body);
+    if (attemptedEdits.length > 0) {
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.revoke',
+        target: String(token_id),
+        result: 'failure',
+        meta: { token_id, error: 'record_immutable', attempted_fields: attemptedEdits, requestId: req.requestId },
+      });
+      return res.status(400).json({
+        error: 'Vaccination records are immutable and cannot be edited. Revoke the record and issue a corrected one instead.',
+        code: ERROR_CODES.RECORD_IMMUTABLE,
+        attempted_fields: attemptedEdits,
+      });
+    }
 
     try {
       const args = [
@@ -401,7 +419,7 @@ router.post(
         action: 'vaccination.revoke',
         target: String(token_id),
         result: 'success',
-        meta: { token_id, scope: 'record', irreversible: true },
+        meta: { token_id, scope: 'record', irreversible: true, reason: reason || null, requestId: req.requestId },
       });
 
       res.json({
@@ -420,7 +438,245 @@ router.post(
         action: 'vaccination.revoke',
         target: String(token_id),
         result: 'failure',
-        meta: { token_id, error: errorMessage, requestId: req.requestId },
+        meta: { token_id, error: errorMessage, reason: reason || null, requestId: req.requestId },
+      });
+      const { status, body } = toStableErrorResponse(err);
+      res.status(status).json(body);
+    }
+  }
+);
+
+/**
+ * @swagger
+ * /vaccination/correct:
+ *   post:
+ *     summary: Correct a mistaken or incomplete vaccination record (issuer only)
+ *     description: >
+ *       Records are immutable and cannot be edited in place. A correction
+ *       revokes the incorrect record and issues a new, corrected record.
+ *       The correction must be approved by an authorized approver (issuer or
+ *       admin) who is not the requester (separation of duties). Both the
+ *       revocation and the re-issue are recorded in the audit log with the
+ *       approver, executor, and reason so the full history is traceable.
+ *     tags:
+ *       - Vaccination
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               token_id:
+ *                 type: string
+ *                 description: Token ID of the incorrect record to revoke
+ *               reason:
+ *                 type: string
+ *                 description: Why the record is being corrected (required for auditability)
+ *               approved_by:
+ *                 type: string
+ *                 description: Stellar address of the approver (issuer or admin, not the requester)
+ *               patient_address:
+ *                 type: string
+ *               vaccine_name:
+ *                 type: string
+ *               date_administered:
+ *                 type: string
+ *                 format: date-time
+ *               dose_number:
+ *                 type: integer
+ *               dose_series:
+ *                 type: string
+ *             required:
+ *               - token_id
+ *               - reason
+ *               - approved_by
+ *               - patient_address
+ *               - vaccine_name
+ *               - date_administered
+ *     responses:
+ *       200:
+ *         description: Incorrect record revoked and corrected record issued
+ *       400:
+ *         description: Invalid correction request
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Forbidden - issuer role required, or approval missing/invalid
+ *       409:
+ *         description: Duplicate corrected record
+ *       500:
+ *         description: Contract invocation failed
+ */
+// POST /vaccination/correct — revoke an incorrect record and issue a corrected one (issuer only)
+router.post(
+  '/correct',
+  authMiddleware,
+  issuerMiddleware,
+  idempotency,
+  validateStellarPublicKey('body', 'patient_address'),
+  validate(issueSchema),
+  async (req, res) => {
+    const {
+      token_id,
+      reason,
+      approved_by,
+      patient_address,
+      vaccine_name,
+      date_administered,
+      dose_number,
+      dose_series,
+    } = req.body;
+
+    // Correction requires an explicit, auditable reason.
+    if (typeof reason !== 'string' || reason.trim().length === 0) {
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.correct',
+        target: String(token_id),
+        result: 'failure',
+        meta: { token_id, error: 'reason_required', requestId: req.requestId },
+      });
+      return res.status(400).json({
+        error: 'A non-empty reason is required to correct a vaccination record.',
+        code: ERROR_CODES.CORRECTION_APPROVAL_REQUIRED,
+      });
+    }
+
+    // Correction requires approval by an authorized approver who is not the
+    // requester (separation of duties); self-approval is rejected.
+    if (
+      typeof approved_by !== 'string' ||
+      !StellarSdk.StrKey.isValidEd25519PublicKey(approved_by) ||
+      approved_by === req.user.publicKey
+    ) {
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.correct',
+        target: String(token_id),
+        result: 'failure',
+        meta: { token_id, error: 'approval_required', approved_by: approved_by || null, requestId: req.requestId },
+      });
+      return res.status(403).json({
+        error: 'Correction requires approval by an authorized approver (issuer or admin) other than the requester.',
+        code: ERROR_CODES.CORRECTION_APPROVAL_REQUIRED,
+      });
+    }
+
+    // Enforce patient allowlisting and consent before issuing the corrected record.
+    if (!isAllowlisted(patient_address)) {
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.correct',
+        target: patient_address,
+        result: 'failure',
+        meta: { token_id, error: 'patient_not_allowlisted', requestId: req.requestId },
+      });
+      return res.status(403).json({
+        error: 'Patient is not allowlisted for issuance.',
+        code: ERROR_CODES.PATIENT_NOT_ALLOWLISTED,
+      });
+    }
+
+    if (process.env.REQUIRE_PATIENT_CONSENT !== 'false' && !hasConsented(patient_address)) {
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.correct',
+        target: patient_address,
+        result: 'failure',
+        meta: { token_id, error: 'consent_required', requestId: req.requestId },
+      });
+      return res.status(403).json({
+        error: 'Patient has not provided consent. They must consent before a record can be issued.',
+        code: ERROR_CODES.CONSENT_REQUIRED,
+      });
+    }
+
+    let normalizedVaccineName;
+    let normalizedDate;
+    try {
+      normalizedVaccineName = normalizeVaccineName(vaccine_name);
+      normalizedDate = normalizeDateAdministered(date_administered);
+    } catch (err) {
+      return res.status(400).json({ error: 'date_administered must be a valid ISO-8601 date-time' });
+    }
+
+    try {
+      // Step 1: revoke the incorrect record (irreversible, record-level).
+      const revokeArgs = [
+        StellarSdk.xdr.ScVal.scvU64(StellarSdk.xdr.Uint64.fromString(String(token_id))),
+        StellarSdk.Address.fromString(req.user.publicKey).toScVal(),
+      ];
+      await invokeContract(process.env.ISSUER_SECRET_KEY, 'revoke_vaccination', revokeArgs, {
+        requestId: req.requestId,
+      });
+
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.revoke',
+        target: String(token_id),
+        result: 'success',
+        meta: {
+          token_id,
+          scope: 'record',
+          irreversible: true,
+          reason,
+          approved_by,
+          correction: true,
+          requestId: req.requestId,
+        },
+      });
+
+      // Step 2: issue the corrected record.
+      const result = await mintVaccination(
+        patient_address,
+        normalizedVaccineName,
+        normalizedDate,
+        process.env.ISSUER_SECRET_KEY,
+        { doseNumber: dose_number, doseSeries: dose_series, requestId: req.requestId }
+      );
+      const timestamp = new Date().toISOString();
+
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.correct',
+        target: patient_address,
+        result: 'success',
+        meta: {
+          revoked_token_id: token_id,
+          token_id: result.tokenId,
+          vaccine_name: normalizedVaccineName,
+          date_administered: normalizedDate,
+          dose_number,
+          dose_series,
+          reason,
+          approved_by,
+          requestId: req.requestId,
+        },
+      });
+
+      res.json({
+        success: true,
+        revoked_token_id: token_id,
+        tokenId: result.tokenId,
+        transactionHash: result.hash,
+        ledger: result.ledger,
+        timestamp,
+        revoked: false,
+        scope: 'record',
+        irreversible_revocation: true,
+      });
+    } catch (err) {
+      if (err instanceof SorobanTimeoutError) return sendRpcTimeout(res);
+      const errorMessage = resolveContractErrorMessage(err);
+      audit({
+        actor: req.user.publicKey,
+        action: 'vaccination.correct',
+        target: String(token_id),
+        result: 'failure',
+        meta: { token_id, error: errorMessage, reason, approved_by, requestId: req.requestId },
       });
       const { status, body } = toStableErrorResponse(err);
       res.status(status).json(body);

@@ -106,6 +106,217 @@ values are specified in the [Data Dictionary](./data-dictionary.md#revocation).
 
 ---
 
+## Correction and revocation workflow
+
+Mistaken or incomplete records are corrected through an accountable, auditable
+request → approve → execute workflow. Records are immutable: an executed
+correction never edits a record in place. Instead, the original record is
+revoked and a new record is minted with a new `token_id`; the audit trail links
+the two.
+
+### Roles
+
+| Role | May request | May approve | May execute |
+|------|-------------|-------------|-------------|
+| Patient (wallet holder) | Yes | No | No |
+| Issuer that minted the record | Yes | Yes (own requests only) | Yes (own requests only) |
+| Second issuer (independent reviewer) | No | Yes (requests from another issuer) | No |
+| Administrator | Yes | Yes | Yes |
+
+- A request must be approved by a party other than the requester (separation of
+  duties). Self-approval is rejected with `403`.
+- Execution is performed by the issuer that minted the original record, or by an
+  administrator acting on its behalf.
+- Patients may request a correction or revocation of their own records but
+  cannot approve or execute it.
+
+### Audit fields
+
+Every request, approval, rejection, cancellation, and execution emits an audit
+event with the following fields:
+
+```json
+{
+  "event": "correction.executed",
+  "request_id": "corr_01H...",
+  "token_id": "abc123",
+  "action": "correct",
+  "actor": "G...",
+  "actor_role": "issuer",
+  "reason": "incorrect batch number",
+  "timestamp": "2026-05-01T12:34:56Z",
+  "replacement_token_id": "def456"
+}
+```
+
+- `event`: one of `correction.requested`, `correction.approved`,
+  `correction.rejected`, `correction.cancelled`, `correction.executed`.
+- `actor` and `actor_role`: the authenticated party performing the action.
+- `reason`: free-text justification supplied by the requester (required).
+- `replacement_token_id`: present only on `correction.executed` for `correct`
+  actions; `null` for `revoke` actions.
+- Audit events are append-only and retained for the lifetime of the record.
+
+### Limits of editing immutable records
+
+- The original record's on-chain data is never modified. A correction revokes
+  the original `token_id` and mints a replacement; both remain visible in the
+  audit trail.
+- A revoked `token_id` cannot be un-revoked or reused (see Revocation semantics).
+- Requests expire after a configured window (default 7 days) and cannot be
+  executed after expiry.
+- Executed or cancelled requests cannot be replayed; repeating an execution
+  returns `409`.
+
+### Endpoints
+
+#### POST /vaccination/corrections
+
+Create a correction or revocation request. Patient or issuer action.
+
+Headers:
+- `Authorization: Bearer <jwt>`
+
+Request:
+```json
+{
+  "token_id": "abc123",
+  "action": "correct",
+  "reason": "incorrect batch number",
+  "replacement": {
+    "vaccine": "COVID-19",
+    "date": "2026-05-01",
+    "batch": "BATCH-124"
+  }
+}
+```
+
+- `action`: `correct` or `revoke`. `replacement` is required for `correct` and
+  must be omitted for `revoke`.
+- `reason` is required and must be non-empty.
+
+Response (201):
+```json
+{
+  "request_id": "corr_01H...",
+  "status": "pending",
+  "token_id": "abc123",
+  "action": "correct",
+  "requested_by": "G...",
+  "created_at": "2026-05-01T12:34:56Z",
+  "expires_at": "2026-05-08T12:34:56Z"
+}
+```
+
+Errors:
+- 400: validation error (missing `reason`, invalid `action`, missing or unexpected `replacement`)
+- 403: caller is not the record's patient or issuer
+- 404: `token_id` not found
+- 409: a pending request already exists for this `token_id`
+
+#### POST /vaccination/corrections/:request_id/approve
+
+Approve a pending request. Issuer (other than the requester) or administrator.
+
+Headers:
+- `Authorization: Bearer <jwt>`
+
+Response (200):
+```json
+{
+  "request_id": "corr_01H...",
+  "status": "approved",
+  "approved_by": "G...",
+  "approved_at": "2026-05-01T13:00:00Z"
+}
+```
+
+Errors:
+- 403: caller is not permitted to approve, or is the requester
+- 404: request not found
+- 409: request is not `pending` or has expired
+
+#### POST /vaccination/corrections/:request_id/reject
+
+Reject a pending request. Same authorization as approve.
+
+Response (200):
+```json
+{
+  "request_id": "corr_01H...",
+  "status": "rejected",
+  "rejected_by": "G...",
+  "rejected_at": "2026-05-01T13:00:00Z"
+}
+```
+
+Errors:
+- 403: caller is not permitted to reject, or is the requester
+- 404: request not found
+- 409: request is not `pending` or has expired
+
+#### POST /vaccination/corrections/:request_id/cancel
+
+Cancel a pending request. The requester or an administrator.
+
+Response (200):
+```json
+{
+  "request_id": "corr_01H...",
+  "status": "cancelled",
+  "cancelled_by": "G...",
+  "cancelled_at": "2026-05-01T13:00:00Z"
+}
+```
+
+Errors:
+- 403: caller is neither the requester nor an administrator
+- 404: request not found
+- 409: request is not `pending`
+
+#### POST /vaccination/corrections/:request_id/execute
+
+Execute an approved request. Issuer that minted the original record, or
+administrator.
+
+Headers:
+- `Authorization: Bearer <jwt>`
+- `Idempotency-Key: <opaque-client-key>` (optional but strongly recommended)
+
+Response (200) — `correct`:
+```json
+{
+  "request_id": "corr_01H...",
+  "status": "executed",
+  "token_id": "abc123",
+  "revoked": true,
+  "replacement_token_id": "def456",
+  "executed_by": "G...",
+  "executed_at": "2026-05-01T13:30:00Z"
+}
+```
+
+Response (200) — `revoke`:
+```json
+{
+  "request_id": "corr_01H...",
+  "status": "executed",
+  "token_id": "abc123",
+  "revoked": true,
+  "replacement_token_id": null,
+  "executed_by": "G...",
+  "executed_at": "2026-05-01T13:30:00Z"
+}
+```
+
+Errors:
+- 403: caller is not permitted to execute
+- 404: request not found
+- 409: request is not `approved`, has expired, or was already executed
+- 422: replacement record fails validation or is a duplicate (see Duplicate-record detection)
+
+---
+
 ## Duplicate-record detection
 
 The duplicate key is defined as the normalized tuple `(patient_wallet, vaccine, date, batch)`:
@@ -533,6 +744,45 @@ Each result carries the same `status` enum as `GET /verify/:wallet` (`valid`, `r
 
 Errors:
 - 429: rate limited (see Rate limiting)
+
+---
+
+## Interoperability export and mapping
+
+Interoperability support is **under evaluation**. No target health credential
+format is currently claimed as supported, and no endpoint in this document
+should be read as a standards-conformance claim. This section records the
+requirements any future export or mapping implementation must satisfy.
+
+### Target standards and required fields
+
+Stakeholders must select target standards and document, for each one:
+
+- the required and optional fields, and how each maps to VacciChain record fields;
+- the trust model (who signs, who verifies, and how issuer trust is established);
+- conformance tests that demonstrate the mapping before any support claim is made.
+
+Until a standard has been selected and its conformance tests pass, responses
+must not advertise support for it.
+
+### Data minimization defaults
+
+Any export or mapping implementation must preserve data minimization:
+
+- Private identifiers (e.g. `patient_wallet`, `batch`, `metadata`, internal
+  `contract_tx` hashes, and storage keys) are **not** exposed by default.
+- Exports include only the fields required by the selected standard; anything
+  beyond that requires explicit, per-export opt-in by the patient.
+- Exports are scoped to a single wallet and a single request; there is no bulk
+  export of other patients' data.
+- Every export is audited with the requesting party, scope, and timestamp.
+
+### Status
+
+- **Current status:** research — no export endpoint is generally available.
+- Any future endpoint will be documented here with its selected standard,
+  required fields, trust model, and conformance test results before being
+  marked stable.
 
 ---
 

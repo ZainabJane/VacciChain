@@ -218,6 +218,26 @@ export default function VerifyPage() {
   return (
     <div className="page-container page-section content-medium" style={{ ...pageContainerNarrow, ...styles.page }}>
       <h2 style={{ marginBottom: '1.5rem', color: 'var(--text)' }}>Verify Vaccination Status</h2>
+      {showDemoNotice && (
+        <div
+          role="note"
+          aria-label="Demo environment notice"
+          style={{
+            marginBottom: '1.25rem',
+            padding: '0.75rem 1rem',
+            border: '1px solid #f59e0b',
+            borderRadius: 8,
+            background: 'rgba(245, 158, 11, 0.12)',
+            color: 'var(--text)',
+            fontSize: '0.9rem',
+            lineHeight: 1.4,
+          }}
+        >
+          <strong>Demo / Testnet environment.</strong> These verification results are simulated
+          test-network records, not production healthcare records. Demo data can be reset at any
+          time and must not be used for real vaccination decisions.
+        </div>
+      )}
       <form onSubmit={handleVerify} noValidate>
         <label htmlFor="wallet-input" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0,0,0,0)' }}>
           Stellar wallet address

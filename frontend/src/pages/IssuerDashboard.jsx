@@ -22,6 +22,7 @@ const styles = {
   authorized: { background: '#065f46', color: '#10b981', border: '1px solid #10b981' },
   unauthorized: { background: '#7f1d1d', color: '#f87171', border: '1px solid #f87171' },
   warning: { background: '#78350f', color: '#f59e0b', padding: '0.75rem', borderRadius: 8, marginBottom: '1rem', fontSize: '0.9rem' },
+  demoBanner: { background: '#1e3a5f', color: '#bae6fd', border: '1px solid #0ea5e9', padding: '0.75rem', borderRadius: 8, marginBottom: '1rem', fontSize: '0.9rem' },
 };
 
 const today = () => new Date().toISOString().split('T')[0];
@@ -340,6 +341,9 @@ export default function IssuerDashboard() {
             <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '0.25rem', display: 'flex', alignItems: 'center' }}>
               Token ID: {mintResult.tokenId}
               <CopyButton text={String(mintResult.tokenId)} label="token ID" />
+            </p>
+            <p style={{ fontSize: '0.8rem', color: '#bae6fd', marginTop: '0.25rem' }}>
+              Demo testnet record — simulated data, subject to reset.
             </p>
             {(() => {
               const explorerUrl = getExplorerUrl(mintResult.network, mintResult.transactionHash);

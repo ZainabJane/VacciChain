@@ -11,6 +11,7 @@ import EmptyState from '../components/EmptyState';
 import CopyButton from '../components/CopyButton';
 import QRCodeModal from '../components/QRCodeModal';
 import ConsentScreen from '../components/ConsentScreen';
+import DemoBanner from '../components/DemoBanner';
 import { pageContainer, section } from '../layout.js';
 
 const styles = {
@@ -98,6 +99,7 @@ export default function PatientDashboard() {
 
   return (
     <div style={{ ...pageContainer, marginTop: '2rem', marginBottom: '2rem' }}>
+      <DemoBanner />
       <div style={styles.header}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem', marginBottom: '0.25rem' }}>
           <h2 style={{ color: '#e2e8f0', margin: 0 }}>{t('patient.title')}</h2>

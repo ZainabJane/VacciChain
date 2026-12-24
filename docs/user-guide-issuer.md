@@ -95,8 +95,11 @@ As an issuer, you have:
 
 - ✅ **Issue Records** — Create vaccination NFTs for patients
 - ✅ **Revoke Records** — Remove records if needed (e.g., data correction)
+- ✅ **Request Corrections** — Submit a correction request for a record you issued
+- ✅ **Execute Approved Corrections** — Revoke and re-issue once a correction is approved
 - ✅ **View History** — See all records you've issued
 - ❌ **Modify Records** — Cannot change issued records (must revoke and re-issue)
+- ❌ **Approve Your Own Corrections** — Approval must come from a VacciChain administrator
 - ❌ **Access Patient Data** — Cannot see other patients' records
 
 **Screenshot**: Issuer dashboard showing authorization status
@@ -806,7 +809,16 @@ For more error-by-error guidance, see [Troubleshooting](./troubleshooting.md) an
 ## Frequently Asked Questions
 
 **Q: Can I modify a record after issuing?**  
-A: No. Records are immutable on the blockchain. You must revoke and re-issue if changes are needed.
+A: No. Records are immutable on the blockchain. You must revoke and re-issue if changes are needed. See [Corrections and Revocations](#corrections-and-revocations) for the full workflow.
+
+**Q: Who approves a correction or revocation?**  
+A: A VacciChain administrator. You can request and execute the change for records you issued, but you cannot approve your own request.
+
+**Q: Can I revoke a record issued by another provider?**  
+A: No. Only the provider who issued the record can revoke it. Ask the patient to contact that provider, or escalate to an administrator.
+
+**Q: Will patients see that a record was revoked?**  
+A: Yes. Revoked records remain in the on-chain history marked as revoked, along with the reason and timestamp. This is intentional for auditability.
 
 **Q: How long does it take to issue a record?**  
 A: Usually 5-10 seconds. The blockchain confirms the transaction automatically.
@@ -848,7 +860,8 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 ### Record Retention
 
 - Records are permanent on the blockchain
-- You cannot delete records (only revoke)
+- You cannot delete or edit records (only revoke and re-issue)
+- Correction and revocation requests, approvals, and executions are retained in the audit log
 - Maintain local backups for your records
 
 ### Reporting
@@ -872,6 +885,6 @@ A: You cannot issue records while rejected. Contact your VacciChain administrato
 
 ## Next Steps
 
-- [View the Patient Guide](./user-guide-patient.md) to understand the patient experience
+- [View the Patient Guide](./user-guide-patient.md) to understand the patient experience, including how patients request corrections
 - [Learn about Stellar](https://developers.stellar.org/learn) for technical details
 - [Review the API Documentation](../README.md#backend-api) for integration details

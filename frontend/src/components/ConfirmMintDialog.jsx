@@ -9,6 +9,8 @@ const btnRow = { display: 'flex', gap: '0.75rem', marginTop: '1.5rem' };
 const btnConfirm = { flex: 1, padding: '0.7rem', background: '#0ea5e9', color: '#fff', border: 'none', borderRadius: 8, fontSize: '1rem', cursor: 'pointer' };
 const btnCancel = { flex: 1, padding: '0.7rem', background: 'transparent', color: '#94a3b8', border: '1px solid #334155', borderRadius: 8, fontSize: '1rem', cursor: 'pointer' };
 const mismatchBox = { marginTop: '1rem', padding: '0.75rem 1rem', background: '#451a03', border: '1px solid #b45309', borderRadius: 8, color: '#fcd34d', fontSize: '0.85rem' };
+const demoBox = { marginTop: '1rem', padding: '0.75rem 1rem', background: '#1e1b4b', border: '1px solid #6366f1', borderRadius: 8, color: '#c7d2fe', fontSize: '0.85rem' };
+const ackRow = { display: 'flex', alignItems: 'flex-start', gap: '0.5rem', marginTop: '0.75rem', fontSize: '0.85rem', color: '#e0e7ff' };
 
 function getFocusableElements(root) {
   if (!root) return [];
@@ -23,6 +25,8 @@ export default function ConfirmMintDialog({ record, onConfirm, onCancel, isSubmi
   const boxRef = useRef(null);
   const previousActive = useRef(null);
   const submittingRef = useRef(isSubmitting);
+  const [demoAcknowledged, setDemoAcknowledged] = useState(false);
+  const confirmDisabled = isSubmitting || (isDemo && !demoAcknowledged);
 
   useEffect(() => {
     submittingRef.current = isSubmitting;
@@ -81,6 +85,11 @@ export default function ConfirmMintDialog({ record, onConfirm, onCancel, isSubmi
         <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' }}>
           {t('issuer.canonical')}
         </p>
+        {isDemo && (
+          <div style={demoBox} role="note" aria-label="Demo environment notice">
+            <strong>Demo / testnet only.</strong> This record is simulated test data, not a production healthcare record. Demo data may be reset or deleted without notice.
+          </div>
+        )}
         <div style={{ background: '#0f172a', borderRadius: 8, padding: '0.75rem 1rem' }}>
           <div style={row}><span style={{ color: '#64748b' }}>{t('issuer.patientAddress', 'Patient')}</span><span style={{ wordBreak: 'break-all', maxWidth: '60%', textAlign: 'right' }}>{record.patient_address}</span></div>
           <div style={row}><span style={{ color: '#64748b' }}>{t('issuer.vaccineName', 'Vaccine')}</span><span>{record.vaccine_name}</span></div>
@@ -93,10 +102,21 @@ export default function ConfirmMintDialog({ record, onConfirm, onCancel, isSubmi
             <strong>Network mismatch.</strong> Your wallet is on {walletNetwork || 'an unknown network'}, but this app is configured for {configuredNetwork || 'a different network'}. Switch your wallet to {configuredNetwork || 'the configured network'} and try again.
           </div>
         )}
+        {isDemo && (
+          <label style={ackRow}>
+            <input
+              type="checkbox"
+              checked={demoAcknowledged}
+              onChange={(e) => setDemoAcknowledged(e.target.checked)}
+              disabled={isSubmitting}
+            />
+            <span>I understand this is simulated testnet demo data that can be reset.</span>
+          </label>
+        )}
         <div style={btnRow}>
           <button style={btnCancel} onClick={onCancel} disabled={isSubmitting}>{t('issuer.cancel', 'Cancel')}</button>
           <button
-            style={{ ...btnConfirm, opacity: isSubmitting ? 0.6 : 1, cursor: isSubmitting ? 'not-allowed' : 'pointer' }}
+            style={{ ...btnConfirm, opacity: confirmDisabled ? 0.6 : 1, cursor: confirmDisabled ? 'not-allowed' : 'pointer' }}
             onClick={handleConfirm}
             disabled={isSubmitting || networkMismatch}
             aria-busy={isSubmitting}
