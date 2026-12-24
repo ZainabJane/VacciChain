@@ -19,14 +19,31 @@ const BACKEND = path.resolve(__dirname, '..');
 const APP_FILE = path.join(BACKEND, 'src', 'app.js');
 const ROUTES_DIR = path.join(BACKEND, 'src', 'routes');
 
-// Normalize a path so `:param` and `{param}` are treated identically and
-// trailing slashes are dropped.
+// Normalize a path so `:param` and `{param}` are treated identically,
+// trailing slashes are dropped, and the version prefix is stripped so that
+// `/v1/foo` and `/foo` compare equal (the spec may document either form).
 function normalize(p) {
   return p
     .replace(/:([A-Za-z0-9_]+)/g, '{$1}')
     .replace(/\/+$/, '')
-    .toLowerCase();
+    .replace(/^\/v\d+(?=\/|$)/i, '')
+    .toLowerCase() || '/';
 }
+
+// HTTP methods that are valid OpenAPI operation keys. Anything else in a
+// path item (parameters, summary, description, servers, $ref, x-* extensions)
+// is not an operation and must be ignored.
+const OPERATION_METHODS = new Set([
+  'get',
+  'put',
+  'post',
+  'delete',
+  'options',
+  'head',
+  'patch',
+  'trace',
+]);
+=======
 
 // Build mount prefix -> route file mapping by parsing app.js:
 //   const authRoutes = require('./routes/auth');
@@ -111,12 +128,14 @@ function main() {
     if (!methods || typeof methods !== 'object') continue;
     const pathNorm = normalize(rawPath);
     for (const [method] of Object.entries(methods)) {
-      if (method.startsWith('x-') || method.startsWith('_')) continue;
-      documented.add(`${pathNorm} ${method.toUpperCase()}`);
+      const lower = method.toLowerCase();
+      if (!OPERATION_METHODS.has(lower)) continue;
+      documented.add(`${pathNorm} ${lower.toUpperCase()}`);
     }
   }
 
   const missing = [...actual].filter((entry) => !documented.has(entry)).sort();
+  const stale = [...documented].filter((entry) => !actual.has(entry)).sort();
 
   console.log(`check-swagger-coverage: ${actual.size} mounted routes, ${documented.size} documented`);
   if (missing.length) {
@@ -124,10 +143,18 @@ function main() {
     for (const entry of missing) {
       console.error(`  - ${entry}`);
     }
+  }
+  if (stale.length) {
+    console.error('check-swagger-coverage: FAIL — the following documented operations are not mounted:');
+    for (const entry of stale) {
+      console.error(`  - ${entry}`);
+    }
+  }
+  if (missing.length || stale.length) {
     process.exit(1);
   }
 
-  console.log('check-swagger-coverage: OK — all mounted routes are documented in swagger');
+  console.log('check-swagger-coverage: OK — swagger spec matches mounted routes');
 }
 
 main();

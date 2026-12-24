@@ -17,16 +17,36 @@ Every error from the backend uses one shape (`backend/src/errors.js`):
 | `requestId` | Same value as the `X-Request-ID` response header. Quote it when reporting a problem so it can be found in the logs. |
 | `details` | Optional field-level validation details. 4xx only. |
 
+## Rate limiting (429)
+
+A rate-limited request returns `429` with the same envelope plus a `retryAfter` field (seconds until the next request is allowed):
+
+```json
+{
+  "error": "Too many requests",
+  "code": "RATE_LIMITED",
+  "requestId": "b6f1c3e2-…",
+  "retryAfter": 30
+}
+```
+
+The response also carries `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and `Retry-After` headers. `Retry-After` matches `retryAfter`; clients should honour it before retrying.
+
 ## Codes
 
 | Code | HTTP | When |
 | --- | --- | --- |
 | `VALIDATION_FAILED` | 400 | Request body, params or query failed validation (also malformed JSON). |
-| `UNAUTHENTICATED` | 401 | No `Authorization: Bearer …` header. |
+| `UNAUTHENTICATED` | 401 | No `Authorization: Bearer …` header, or the header is not a bearer token. |
 | `TOKEN_INVALID` | 401 | Bad signature, expired, wrong `iss`/`aud`/`alg`, retired key, missing claims, or `sub` ≠ `wallet`. |
+| `API_KEY_MISSING` | 401 | A verifier/issuer endpoint was called without a valid `X-API-Key` header. |
+| `API_KEY_INVALID` | 403 | The `X-API-Key` header was present but does not match an active key. |
 | `FORBIDDEN` | 403 | Authenticated, but not allowed, e.g. a patient reading another wallet's records, or an issuer revoked on-chain. |
+| `ISSUER_NOT_ALLOWLISTED` | 403 | The issuer's wallet is not on the on-chain allowlist (or was revoked). |
 | `NOT_FOUND` | 404 | Resource doesn't exist. |
-| `RATE_LIMITED` | 429 | Too many requests. |
+| `CONSENT_REQUIRED` | 422 | The patient has not granted (or has revoked) consent for the requested access. |
+| `CONSENT_INVALID` | 422 | The consent record is malformed, expired, or does not cover the requested scope. |
+| `RATE_LIMITED` | 429 | Too many requests. See the 429 body and headers above. |
 | `RPC_ERROR` | 502 | An upstream Stellar/Soroban dependency failed or couldn't be reached. |
 | `RPC_DEGRADED` | 503 | Stellar RPC or Horizon is unreachable and the request needs a live call that cannot be served from cache. Reads that can be served from cache succeed instead and are marked `stale` (see below). |
 | `TX_UNCONFIRMED` | 202 | A write was accepted and submitted, but its on-chain status could not be verified yet. The transaction is **not** confirmed; clients must poll the returned status rather than treating this as success. |
@@ -42,10 +62,13 @@ The authentication and object-authorization middleware (`middleware/auth.js`) re
 | Caller | `GET /v1/vaccination/{wallet}` and `GET /v1/patient/consent/{wallet}` |
 | --- | --- |
 | Unauthenticated | 401 `UNAUTHENTICATED` |
+| Invalid or expired token | 401 `TOKEN_INVALID` |
 | Patient, own wallet | 200 |
 | Patient, another wallet | 403 `FORBIDDEN` |
-| Issuer (re-verified on the on-chain allowlist on every request) | 200, or 403 if revoked, or 502 `RPC_ERROR` if the allowlist can't be checked |
+| Issuer (re-verified on the on-chain allowlist on every request) | 200, or 403 `ISSUER_NOT_ALLOWLISTED` if revoked, or 502 `RPC_ERROR` if the allowlist can't be checked |
 | Admin | 200 |
+
+Consent endpoints additionally return `422 CONSENT_REQUIRED` when no active consent exists for the caller, and `422 CONSENT_INVALID` when the consent record does not cover the requested scope. Verifier endpoints that authenticate with an API key return `401 API_KEY_MISSING` when `X-API-Key` is absent and `403 API_KEY_INVALID` when it is not recognised.
 
 `GET /v1/patient/consent/{wallet}` previously needed no authentication; it now requires a JWT under these rules. The caller's wallet always comes from the verified token, never from the request.
 

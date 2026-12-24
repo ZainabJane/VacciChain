@@ -31,10 +31,35 @@ const SUNSET_VERSIONS = {
 /**
  * Legacy (unversioned) routes mapped to their successor versioned routes.
  * Keyed by the request path prefix.
+ *
+ * Every unversioned prefix mounted in app.js is listed here so that the
+ * middleware emits Deprecation, Sunset and Link headers consistently. The
+ * deprecation behaviour is driven entirely by this configuration; no route
+ * hard-codes its own headers.
+ *
+ * Sunset dates are chosen to satisfy MIGRATION_WINDOW_DAYS (180 days) from the
+ * deprecation announcement date documented in docs/api-lifecycle.md.
  */
-const LEGACY_ROUTES = {
-  // Example: '/api/users': { sunset: '2025-01-01T00:00:00Z', successor: '/api/v1/users' }
-};
+const LEGACY_ROUTE_SUNSET = '2026-06-30T00:00:00Z';
+
+const LEGACY_ROUTE_PREFIXES = [
+  '/auth',
+  '/vaccination',
+  '/verify',
+  '/admin',
+  '/patient',
+  '/events',
+  '/onboarding',
+  '/analytics',
+];
+
+const LEGACY_ROUTES = LEGACY_ROUTE_PREFIXES.reduce((routes, prefix) => {
+  routes[prefix] = {
+    sunset: LEGACY_ROUTE_SUNSET,
+    successor: `/v1${prefix}`,
+  };
+  return routes;
+}, {});
 
 function toHttpDate(isoDate) {
   const date = new Date(isoDate);
@@ -100,6 +125,8 @@ function apiVersion(req, res, next) {
 apiVersion.CURRENT_VERSION = CURRENT_VERSION;
 apiVersion.SUNSET_VERSIONS = SUNSET_VERSIONS;
 apiVersion.LEGACY_ROUTES = LEGACY_ROUTES;
+apiVersion.LEGACY_ROUTE_PREFIXES = LEGACY_ROUTE_PREFIXES;
+apiVersion.LEGACY_ROUTE_SUNSET = LEGACY_ROUTE_SUNSET;
 apiVersion.MIGRATION_WINDOW_DAYS = MIGRATION_WINDOW_DAYS;
 
 module.exports = apiVersion;
