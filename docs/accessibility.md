@@ -220,3 +220,70 @@ Example entry shape:
 - `VerificationBadge` colors (`#4ade80`/`#14532d` and `#f87171`/`#450a0a`) both pass without changes.
 - Verification statuses are color-independent: each has a textual label, icon, and
   accessible name (see "Verification Status Cues" above).
+
+---
+
+## Usability Testing Accessibility Accommodations (#223)
+
+Usability testing sessions with patients and issuers are run against the
+accommodations recorded in the research plan (`docs/research/usability-testing-plan.md`).
+The research plan references this section as the source of truth for accessibility
+support; any change to accommodations must be reflected in both documents.
+
+### Assistive technology support
+
+- Sessions are run on the participant's own device and assistive technology where
+  possible (screen reader, screen magnifier, switch access, voice control, or
+  high-contrast/zoom settings).
+- A facilitator and a note-taker are assigned per session so the participant is never
+  asked to describe their AT setup while also completing a task.
+- Test builds are checked beforehand with a screen reader (NVDA/VoiceOver) and keyboard-only
+  navigation to confirm the core workflows are operable before a participant sees them.
+- Participants may use the app's `prefers-reduced-motion` behavior and the
+  color-independent verification status cues described above; facilitators do not
+  override these settings during a session.
+
+### Captions and session recordings
+
+- Remote sessions are held on a platform with live captions enabled by default, and
+  transcripts are produced for every recorded session.
+- Recordings are only made with explicit consent; participants may decline recording
+  and still take part with notes-only capture.
+- Any session materials shown on screen (prototypes, task cards) are described aloud
+  by the facilitator for participants who cannot see the shared screen.
+
+### Plain-language materials
+
+- Consent forms, task scripts, and debrief questions are written in plain language
+  (short sentences, no internal jargon or acronyms) and reviewed for readability
+  before use.
+- Materials are provided in advance in an accessible format (screen-reader-friendly
+  document, large-print option) so participants can review them before the session.
+- Task prompts avoid relying on color, position, or visual-only cues to describe
+  what the participant should do.
+
+### Flexible scheduling and session format
+
+- Sessions are offered across multiple time zones and outside standard working hours,
+  with shorter session options (e.g., 30 minutes) available on request.
+- Participants may choose remote or in-person sessions, take breaks at any time, and
+  reschedule without penalty.
+- A support contact is provided ahead of the session for requesting accommodations;
+  requests are confirmed before the session date.
+
+### Non-production synthetic data
+
+- All testing uses synthetic, non-production data (synthetic patient records,
+  vaccine entries, and issuer accounts) on a staging environment — never real
+  patient or issuer data.
+- Synthetic records are clearly labeled as test data in the UI and in session
+  materials so participants do not mistake them for their own records.
+
+### Verification
+
+- [ ] Each session's consent record notes the accommodations requested and provided.
+- [ ] Live captions and transcripts are confirmed present for every recorded session.
+- [ ] Task materials are reviewed for plain language and non-visual-only instructions.
+- [ ] Synthetic-data-only staging environment is confirmed before the first session.
+- [ ] Findings are prioritized by severity and mapped to owned backlog items in the
+      research plan's findings section.

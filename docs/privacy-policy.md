@@ -212,6 +212,54 @@ JWTs are stateless and short-lived (1 hour). No session store is maintained serv
 
 ---
 
+### 2.8 Recovery Identity Proofing Records
+
+When a patient loses access to their wallet, VacciChain may operate a **wallet recovery** process. Recovery restores the patient's ability to control their wallet and to grant or revoke consent for *future* issuance. It never alters, deletes, or re-assigns records already written to the chain (see §2.8.3).
+
+#### 2.8.1 What recovery is and is not
+
+| Recovery **is** | Recovery **is not** |
+|---|---|
+| Re-issuing access to a wallet the patient already controls, after identity proofing | Transferring ownership of an existing on-chain record to a different public key |
+| A process that requires evidence of identity before any recovery action | A self-service reset based on an email address or phone number alone |
+| Recorded in the compliance audit trail (§3) | A change to immutable chain state |
+
+#### 2.8.2 Identity proofing evidence collected
+
+Recovery requires identity proofing before any recovery action is taken. Only the minimum evidence needed to establish that the requester is the same person who enrolled is collected:
+
+| Evidence | Purpose | Storage |
+|---|---|---|
+| Proof-of-identity document reference (e.g. issuer-verified attestation or in-person verification reference) | Confirms the requester matches the enrolled patient | Compliance audit trail only; the document image itself is **not** retained by VacciChain |
+| Recovery request metadata (request ID, timestamp, channel/source, outcome) | Auditability and dispute resolution | Compliance audit trail |
+| Contact channel used to notify the patient of the request | Prevent silent takeover; allow the patient to object | Compliance audit trail |
+| Operator/approver identifier (role, not personal name where avoidable) | Accountability for the approval decision | Compliance audit trail |
+
+**Not collected for recovery:** government identifiers beyond what the issuer already holds, biometric templates, or any clinical data. Recovery evidence is never written on-chain and never included in contract calldata or events.
+
+#### 2.8.3 Relationship to immutable chain records
+
+Wallet recovery and changing chain records are distinct operations and must not be conflated in product documentation or patient communications:
+
+- **Wallet recovery** restores the patient's ability to *act* with their wallet (grant/revoke consent, authorise future issuance). It does not modify any existing on-chain record.
+- **Chain records are immutable.** A record's `patient_address`, `vaccine_name`, `date_administered`, and `issuer` cannot be changed by recovery, by the platform operator, or by the issuer.
+- **Revocation is not recovery.** Revoking a record changes its validity status only; the pseudonymous record remains on-chain permanently (§2.1).
+- If a patient's wallet is permanently lost and cannot be recovered, previously issued records remain bound to the lost address. New records may be issued to a new address after fresh consent and identity proofing; the old records are not re-pointed.
+
+#### 2.8.4 Lawful basis, retention and deletion
+
+| Processing activity | Lawful basis | Retention |
+|---|---|---|
+| Identity proofing for wallet recovery | Legitimate interests — preventing unauthorised ownership takeover (Art. 6(1)(f)); explicit consent where the issuer is the controller | Compliance audit trail: 6 years (HIPAA-aligned), then deleted |
+| Recovery request metadata and outcome | Legitimate interests — security, audit and dispute resolution | Compliance audit trail: 6 years |
+| Recovery notifications to the patient | Legitimate interests — account security | Same as the recovery record |
+
+**Deletion:** Recovery records are held in the compliance audit trail and are **never** removed by automated retention jobs (§3.2). They are deleted only by an approved manual deletion after the retention period, or earlier where a valid erasure request applies and no legal hold or open incident prevents it. Deletion of recovery records never affects on-chain data.
+
+**Threat model approval:** The recovery threat model and the supported identity proofing process must be reviewed and approved by the security and legal/compliance advisors before implementation (backlog #225). Any change to the proofing evidence collected requires re-approval.
+
+---
+
 ## 3. Off-Chain Data Classes, Retention & Deletion Constraints
 
 The following table summarises every off-chain data class, its retention period, and the constraints that govern deletion. It is the authoritative reference for the automated retention jobs described in section 3.1.
@@ -222,6 +270,9 @@ The following table summarises every off-chain data class, its retention period,
 | Indexed records | SQLite indexer DB (`DATABASE_PATH`) | Cache — retained indefinitely, rebuildable | May be wiped/rebuilt at any time; per-subject rows deleted via `purge_indexer.mjs`. Wiping never affects on-chain data. |
 | Operational data | Backend runtime (nonces, JWT state, temp files) | Ephemeral (≤ 1 hour; nonces 5 min) | Expires automatically; no manual purge required. |
 | Compliance audit trail | Separate compliance log (outside main audit log) | 6 years (provisional — pending counsel confirmation) | **Never** deleted by automated jobs; manual, approved deletion only. |
+| Compliance audit trail | Separate compliance log (outside main audit log) | 6 years (HIPAA-aligned) | **Never** deleted by automated jobs; manual, approved deletion only. |
+| Recovery identity proofing records | Compliance audit trail (see §2.8) | 6 years (HIPAA-aligned) | **Never** deleted by automated jobs; manual, approved deletion only. Never affects on-chain data. |
+| Off-chain data access history | Backend access-history store (see §2.9) | 2 years from event date | Purged by the same retention job as audit logs; contains no clinical content. |
 | Recovery records | Backups / restore snapshots | 90 days rolling | **Never** deleted by automated retention jobs; expired only via the approved backup-rotation process. |
 
 **Approval:** This retention schedule is provisional. It must be reviewed and approved by qualified counsel (see section 8 and [`docs/compliance-assessment.md`](./compliance-assessment.md)) before mainnet. Any change to a retention period requires re-approval. Retention periods listed here are design defaults, not legal determinations.
@@ -261,6 +312,34 @@ The following records are explicitly excluded from all automated retention/purge
 - Recovery/backup snapshots within the 90-day window.
 
 A legal hold flag overrides all retention periods until cleared by the compliance advisor.
+
+---
+
+### 2.9 Patient Data Access History
+
+Where technically recorded, VacciChain maintains an access history so that patients can see meaningful information about authorised access to their **off-chain** record data (backlog #232). Access history is shown to the patient in their account view and is limited to the fields below.
+
+#### 2.9.1 Events recorded
+
+| Field | Content |
+|---|---|
+| `purpose` | Why the data was accessed, from a fixed enumeration (e.g. `verification`, `care_delivery`, `patient_request`, `support`, `audit`) |
+| `actor_category` | Category of the actor, not their identity where avoidable (e.g. `issuer`, `verifier`, `platform_operator`, `patient`) |
+| `timestamp` | ISO-8601 UTC time of the access |
+| `source` | Originating service or endpoint (e.g. `api:/verify/:id`, `indexer`) |
+| `record_ref` | Pseudonymous reference to the record accessed (token ID or public key) |
+
+Events never include unrelated patient data, clinical content, free-text notes, or the identity of individual verifiers beyond the actor category.
+
+#### 2.9.2 How patients view their access history
+
+Patients can view their own access history from their authenticated account view. The view is scoped to the patient's own public key and requires authentication; it is never exposed through the unauthenticated public verification endpoint (§2.5.3).
+
+#### 2.9.3 Limitations
+
+- **Public on-chain queries cannot be attributed to an individual verifier.** Anyone can read the Stellar/Soroban ledger directly, so reads of on-chain data are not recorded and cannot be attributed to a specific person or organisation. The access history covers off-chain record data only.
+- Access history is recorded only where technically recorded; gaps may exist for direct chain reads or for services that do not route through the backend.
+- Access history is a transparency measure, not a complete audit of every read of public data.
 
 ---
 
@@ -318,6 +397,12 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 | Patient allowlisting / consent grant & revoke | Explicit consent |
 | Audit logging | Legitimate interests — security and fraud prevention |
 | On-chain verification | Public interest / official authority |
+| Issuing vaccination records | Vital interests (Art. 9(2)(c)) or explicit consent (Art. 9(2)(a)) |
+| Patient allowlisting / consent grant & revoke | Explicit consent (Art. 9(2)(a)) |
+| Audit logging | Legitimate interests — security and fraud prevention (Art. 6(1)(f)) |
+| Wallet recovery identity proofing | Legitimate interests — preventing unauthorised ownership takeover (Art. 6(1)(f)); explicit consent where the issuer is the controller |
+| Patient data access history | Legitimate interests — transparency and accountability (Art. 6(1)(f)) |
+| On-chain verification | Public interest / official authority (Art. 6(1)(e)) |
 
 **Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain is intended to be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure. Consent obtained without this disclosure is not sufficient for on-chain issuance. Whether explicit consent can validly ground an irreversible public disclosure is an open question for counsel.
 **Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain must be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure, including the linkability of the patient's wallet address to their vaccination records. Consent obtained without this disclosure is not sufficient for on-chain issuance. The consent and mitigation requirements are detailed in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).

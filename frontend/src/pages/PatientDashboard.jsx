@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useFreighter';
 import { useVaccination } from '../hooks/useVaccination';
 import { useConsent } from '../hooks/useConsent';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { apiFetch } from '../api';
 import NFTCard from '../components/NFTCard';
 import RoleBadge from '../components/RoleBadge';
 import NFTCardSkeleton from '../components/NFTCardSkeleton';
@@ -25,6 +26,14 @@ const styles = {
   statusValue: { color: '#e2e8f0', fontWeight: 600 },
   scopeList: { margin: '0.25rem 0 0', paddingLeft: '1.25rem', color: '#94a3b8', fontSize: '0.9rem' },
   confirmation: { color: '#4ade80', fontSize: '0.9rem', marginTop: '0.5rem' },
+  accessSection: { border: '1px solid #1e293b', borderRadius: 10, padding: '1rem 1.25rem', marginTop: '1.5rem', background: '#0f172a' },
+  accessTitle: { color: '#e2e8f0', margin: '0 0 0.5rem', fontSize: '1.05rem' },
+  accessNotice: { color: '#94a3b8', fontSize: '0.85rem', margin: '0 0 0.75rem', lineHeight: 1.5 },
+  accessTable: { width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' },
+  accessTh: { textAlign: 'left', color: '#94a3b8', fontWeight: 600, padding: '0.5rem 0.75rem 0.5rem 0', borderBottom: '1px solid #1e293b' },
+  accessTd: { color: '#e2e8f0', padding: '0.5rem 0.75rem 0.5rem 0', borderBottom: '1px solid #1e293b', verticalAlign: 'top' },
+  accessEmpty: { color: '#94a3b8', fontSize: '0.9rem', margin: '0.5rem 0 0' },
+  accessError: { color: '#f87171', fontSize: '0.9rem', margin: '0.5rem 0 0' },
 };
 
 export default function PatientDashboard() {
@@ -35,12 +44,38 @@ export default function PatientDashboard() {
   const [qrRecord, setQrRecord] = useState(null);
   const [showConsentSettings, setShowConsentSettings] = useState(false);
   const [consentConfirmation, setConsentConfirmation] = useState(null);
+  const [accessEvents, setAccessEvents] = useState([]);
+  const [accessLoading, setAccessLoading] = useState(false);
+  const [accessError, setAccessError] = useState(null);
 
   // Clear wallet-specific UI state whenever the active account changes or the
   // wallet disconnects, so the prior account's data is never shown.
   useEffect(() => {
     setQrRecord(null);
+    setAccessEvents([]);
+    setAccessError(null);
   }, [publicKey]);
+
+  const loadAccessHistory = useCallback(async () => {
+    if (!publicKey) return;
+    setAccessLoading(true);
+    setAccessError(null);
+    try {
+      const data = await apiFetch(
+        `/patients/${encodeURIComponent(publicKey)}/access-history`,
+      );
+      const events = Array.isArray(data) ? data : data?.events || [];
+      setAccessEvents(events);
+    } catch (err) {
+      setAccessError(err?.message || t('accessHistory.loadError', 'Unable to load access history.'));
+    } finally {
+      setAccessLoading(false);
+    }
+  }, [publicKey, t]);
+
+  useEffect(() => {
+    loadAccessHistory();
+  }, [loadAccessHistory]);
 
   const handleDeclineConsent = () => {
     setQrRecord(null);
@@ -156,6 +191,69 @@ export default function PatientDashboard() {
           onClose={() => setQrRecord(null)}
         />
       )}
+
+      <section style={styles.accessSection} aria-labelledby="access-history-heading">
+        <h3 id="access-history-heading" style={styles.accessTitle}>
+          {t('accessHistory.title', 'Data access history')}
+        </h3>
+        <p style={styles.accessNotice} role="note">
+          {t(
+            'accessHistory.limitationNotice',
+            'This history lists authorized access to off-chain record data where it is technically recorded. Public blockchain queries cannot be attributed to an individual verifier, so on-chain reads are not shown here.',
+          )}
+        </p>
+
+        {accessLoading && (
+          <p role="status" aria-live="polite" style={styles.accessEmpty}>
+            {t('accessHistory.loading', 'Loading access history…')}
+          </p>
+        )}
+
+        {!accessLoading && accessError && (
+          <div role="alert">
+            <p style={styles.accessError}>⚠️ {accessError}</p>
+            <button style={styles.secondaryBtn} onClick={loadAccessHistory}>
+              {t('accessHistory.retry', 'Retry')}
+            </button>
+          </div>
+        )}
+
+        {!accessLoading && !accessError && accessEvents.length === 0 && (
+          <p style={styles.accessEmpty}>
+            {t('accessHistory.empty', 'No recorded access to your off-chain record data yet.')}
+          </p>
+        )}
+
+        {!accessLoading && !accessError && accessEvents.length > 0 && (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={styles.accessTable}>
+              <caption style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+                {t('accessHistory.tableCaption', 'Recorded access to your off-chain record data')}
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col" style={styles.accessTh}>{t('accessHistory.purpose', 'Purpose')}</th>
+                  <th scope="col" style={styles.accessTh}>{t('accessHistory.actorCategory', 'Actor category')}</th>
+                  <th scope="col" style={styles.accessTh}>{t('accessHistory.time', 'Time')}</th>
+                  <th scope="col" style={styles.accessTh}>{t('accessHistory.source', 'Source')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accessEvents.map((ev, idx) => (
+                  <tr key={ev.id ?? `${ev.timestamp ?? ''}-${idx}`}>
+                    <td style={styles.accessTd}>{ev.purpose || t('accessHistory.unknown', 'Unknown')}</td>
+                    <td style={styles.accessTd}>{ev.actor_category || ev.actorCategory || t('accessHistory.unknown', 'Unknown')}</td>
+                    <td style={styles.accessTd}>
+                      {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : t('accessHistory.unknown', 'Unknown')}
+                    </td>
+                    <td style={styles.accessTd}>{ev.source || t('accessHistory.unknown', 'Unknown')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

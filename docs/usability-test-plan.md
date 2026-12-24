@@ -8,6 +8,39 @@
 
 ---
 
+## 0. Data, Consent, and Accessibility (read before recruiting)
+
+### 0.1 Synthetic data only — no real patient records
+- All sessions run against the **Stellar Testnet** using **non-production synthetic data**. No real patient records, real vaccination histories, or real personal health information are used at any point.
+- Patient wallets are pre-loaded with fabricated records (e.g. "Influenza", "COVID-19") created solely for testing. Participants must not enter their own or anyone else's real health data.
+- Issuer wallets are pre-authorized testnet accounts; no mainnet keys or production credentials are ever shared with participants.
+- If a participant volunteers real health information during a session, the facilitator does not record it and reminds the participant that only synthetic data is needed.
+
+### 0.2 Consent process
+- **Written consent is required before any recording or observation begins.** Send the consent form at least 48 hours before the session and collect a signed copy (electronic signature is acceptable) before the session starts.
+- **Recording consent is separate and explicit.** Participants choose whether to consent to screen + audio recording. Declining recording does not exclude them — the facilitator takes written notes instead.
+- The consent form states, in plain language:
+  - the purpose of the study (improving VacciChain before launch);
+  - what is collected (screen recording, audio, facilitator notes, self-reported tech comfort);
+  - that **all data is synthetic** and no real patient records are involved;
+  - **the right to withdraw at any time**, without giving a reason and without any consequence — including withdrawing consent for recordings already made;
+  - how recordings and notes are stored, who can access them, and when they are deleted.
+- **Data handling of recordings:** recordings are stored in a restricted-access folder visible only to the research facilitator and the frontend team leads; they are not shared publicly or committed to the repository. Recordings are deleted within 90 days of the findings review, or immediately on request if a participant withdraws. Observation sheets are anonymized (participant IDs only, no names) before consolidation into `docs/usability-findings.md`.
+- At the start of each session, the facilitator re-confirms consent verbally on the recording: *"You've signed the consent form — is it still okay if I record your screen and audio? You can ask me to stop at any time."*
+
+### 0.3 Accessibility accommodations
+Accessibility is a first-class requirement of this study, not an afterthought. Follow the product accessibility guidance in [`docs/accessibility.md`](./accessibility.md) when preparing materials and running sessions.
+
+- **Screen-reader compatible materials:** the consent form, scenario prompts, and observation sheet are provided as accessible documents (proper heading structure, alt text, no text embedded in images). Scenario prompts are also read aloud by the facilitator.
+- **Captions and transcripts:** remote sessions use a platform with live captions enabled; recorded sessions are captioned before review. Participants may request a written transcript.
+- **Plain-language prompts:** scenario prompts and consent language are written at a plain-language level and reviewed for jargon before use. Facilitators rephrase on request without changing the task.
+- **Flexible scheduling:** offer sessions across multiple time zones and outside standard working hours; allow shorter sessions (split into two 30-minute parts) or breaks on request.
+- **Assistive-technology support:** participants may use their own assistive technology (screen reader, magnification, switch access, voice control). The test environment is verified with at least one screen reader (NVDA or VoiceOver) and keyboard-only navigation before the first session, and any accessibility barrier encountered is logged as a finding with severity.
+- **Environment accommodations:** quiet space, camera-optional participation, and the option to have a support person present.
+- **Recruitment:** the screener explicitly invites participants who use assistive technology; accessibility needs are asked for at scheduling time and accommodated without requiring disclosure of a diagnosis.
+
+---
+
 ## 1. Goals
 
 1. Identify friction in the wallet connection and SEP-10 auth flow for first-time users.
@@ -51,13 +84,17 @@ Recruit at least 5 participants across two profiles. Aim for 3 patients and 2 he
 | Freighter setup | Pre-configured testnet wallet loaded for each participant |
 | Patient wallet | Funded testnet account with 0–2 existing vaccination records |
 | Issuer wallet | Pre-authorized testnet issuer account |
-| Screen recording | Participant consent required; record screen + audio only |
+| Screen recording | Explicit participant consent required (see §0.2); record screen + audio only |
 | Facilitator tools | This guide + observation sheet (one per participant) |
+| Data | Synthetic testnet data only — no real patient records (see §0.1) |
+| Accessibility | Screen-reader check, captions, plain-language prompts (see §0.3 and `docs/accessibility.md`) |
 
 **Before each session:**
+- Confirm the signed consent form is on file and re-confirm recording consent verbally.
 - Clear browser localStorage (`vaccichain_wallet` key) to simulate a fresh visit.
 - Confirm Freighter is set to **Testnet** and the correct account is loaded.
 - Have the patient wallet address ready to paste for the issuer scenario.
+- Confirm any requested accessibility accommodations are in place (captions on, assistive technology tested, plain-language prompts to hand).
 
 ---
 
@@ -240,6 +277,7 @@ POST-SESSION NOTES
 
 ## 8. After Sessions
 
-1. Consolidate observation sheets into `docs/usability-findings.md`.
-2. File a GitHub issue for every High-severity finding with label `usability` and milestone `v1.0`.
+1. Consolidate observation sheets into `docs/usability-findings.md`, prioritized by severity (High → Medium → Low).
+2. Map every finding to an owned, actionable backlog item: file a GitHub issue for every High-severity finding with label `usability` and milestone `v1.0`, assign an owner, and link the issue back to the finding. Medium and Low findings are logged with an owner and target iteration.
 3. Review findings with the frontend team before the mainnet launch gate.
+4. Delete recordings within 90 days of the review (or immediately on participant withdrawal) and confirm deletion in the findings doc.

@@ -613,6 +613,71 @@ Sensitive-data controls apply to **all** telemetry, not only application logs. T
 **Pseudonymization key management:** the keyed hash used for wallet correlation in metrics and traces is derived from a dedicated secret (`TELEMETRY_HASH_KEY`) held in the secrets manager, rotated on the same schedule as other secrets, and never emitted to telemetry. Rotating the key breaks correlation across the rotation boundary, which is an accepted trade-off.
 
 **Residual risk:** redaction is deny-by-allowlist on known fields, so a new endpoint or telemetry emitter that bypasses the shared serializers could leak data (see OR-14). Mitigation: redaction tests are extended whenever a new endpoint or emitter is added, and serializers are reviewed in code review.
+### 4.8 Patient Account and Lost-Wallet Recovery (issue #225)
+
+**Status:** Policy defined below; **not yet approved**. No recovery implementation may be built, merged, or enabled until the approval gate in §4.8.5 is satisfied.
+
+#### 4.8.1 Scope and non-goals
+
+Recovery covers a patient who has lost access to their Stellar wallet (lost device, lost secret key, lost recovery phrase) and therefore can no longer sign `register_patient` or authenticate via SEP-10.
+
+**Recovery restores access to the patient's account and control of a wallet key. It never alters, transfers, revokes, or deletes any on-chain vaccination record.** Specifically:
+
+- Soulbound records remain bound to the original wallet address forever (§4.5). Recovery does not and cannot move a record to a new wallet.
+- `revoke_vaccination` is the only lifecycle change to a record, is issuer-only, and is out of scope for recovery.
+- If a patient needs records associated with a new wallet, the only supported path is for an authorized issuer to mint new records to that wallet under the normal issuance rules (duplicate detection per C-T4 applies). The original records stay on the original wallet and remain publicly verifiable.
+- Product documentation must state this distinction in plain language: **"Wallet recovery restores your access. It does not change your vaccination records."**
+
+#### 4.8.2 Assets and trust boundaries for recovery
+
+| Asset | Location | Sensitivity |
+|---|---|---|
+| Recovery request record (patient identifier, proofing outcome, timestamps) | Backend DB (proposed) | High — contains identity data; must be minimized and retained per policy |
+| Identity-proofing evidence (documents, liveness results) | Third-party identity provider (proposed) | High — PII; must not be stored on-chain or in the audit log |
+| Recovery approval token / proof | Backend, short-lived | High — replayable if leaked |
+| Support-agent credentials | Support tooling | High — enables social-engineering abuse if over-privileged |
+| New wallet address supplied by patient | Backend | Medium — must be verified as patient-controlled before any action |
+
+Recovery introduces a new trust boundary: **the identity-proofing provider and support staff are semi-trusted**. A compromise or insider misuse on that side must not be sufficient to take over an account. Therefore recovery requires **two independent factors**: (1) a successful identity-proofing result from the provider, and (2) a patient-controlled cryptographic proof (signature from the new wallet over a server-issued, single-use challenge). Neither factor alone authorizes recovery.
+
+#### 4.8.3 Recovery threats
+
+| ID | STRIDE | Threat | Mitigation | Residual Risk |
+|---|---|---|---|---|
+| R-S1 | Spoofing | Attacker initiates recovery for a victim's account to take over access | Identity proofing must bind the claimant to the registered patient identity; recovery never grants control of the original wallet key and never changes on-chain ownership | Medium — depends on proofing provider strength |
+| R-S2 | Spoofing | Social engineering of support staff to approve a fraudulent recovery | Support staff cannot approve recovery unilaterally; approval requires provider proofing result **and** a signature from the patient's new wallet over a single-use challenge; all recovery actions are logged and reviewed | Medium — training and dual control required |
+| R-T1 | Tampering | Replay of a captured recovery proof or approval token | Recovery challenges and approval tokens are single-use, bound to the requesting account and new wallet address, and expire (target: ≤ 15 minutes); consumed tokens are rejected | Low |
+| R-T2 | Tampering | Attacker substitutes their own new wallet address into an in-flight recovery | New wallet address is bound into the signed challenge and the proofing result; any mismatch rejects the request | Low |
+| R-R1 | Repudiation | Patient or agent denies initiating or approving a recovery | Every recovery request, proofing outcome, approval, rejection, and completion emits an audit log entry with actor, timestamp, and request id | Low |
+| R-I1 | Information Disclosure | Identity documents or proofing evidence leak via logs or API responses | Proofing evidence stays with the provider; backend stores only a provider reference and outcome; log redaction (§4.2 B-I1) extended to recovery fields | Medium — provider data-handling review required |
+| R-I2 | Information Disclosure | Recovery endpoint used to enumerate registered patients | Uniform responses and rate limiting on recovery initiation; no indication of whether an account exists | Low |
+| R-D1 | Denial of Service | Flood of recovery requests exhausts support or provider quota | Rate limiting per IP and per account; queue with backoff; provider quota alerts | Medium |
+| R-E1 | Elevation of Privilege | Recovery flow used to obtain issuer or admin privileges | Recovery applies to patient accounts only; issuer/admin keys are out of scope and use the separate rotation path (C-R2) | Low |
+| R-E2 | Elevation of Privilege | Insider (support or provider staff) abuses recovery to take over an account | Dual control (provider result + patient signature), least-privilege support tooling, separation of duties, and audit review of all completed recoveries | Medium — insider threat cannot be fully eliminated; detection via audit review |
+| R-E3 | Elevation of Privilege | Recovery used to attempt modification of on-chain records | No recovery code path can call `mint_vaccination`, `revoke_vaccination`, or any admin function; recovery has no on-chain write capability | None |
+
+#### 4.8.4 Supported identity-proofing process (proposed)
+
+The supported process, to be approved before implementation, is:
+
+1. **Initiation** — patient requests recovery through the official channel; a recovery request id is created and rate limits applied.
+2. **Identity proofing** — the patient completes verification with the approved identity-proofing provider (government-issued ID plus liveness check). The backend receives only a signed outcome and provider reference, never raw documents.
+3. **New-wallet proof** — the backend issues a single-use, short-lived challenge bound to the request id and the patient's new wallet address; the patient signs it with the new wallet (Freighter or equivalent).
+4. **Dual approval** — recovery proceeds only if both the proofing outcome is positive and the wallet signature verifies. Support staff may assist but cannot override either check.
+5. **Completion** — the account is linked to the new wallet for off-chain access (SEP-10 login, patient views). On-chain records are untouched; the patient is shown an explicit notice that existing records remain on the original wallet.
+6. **Audit** — the full sequence is recorded in the audit log and reviewed periodically for anomalies.
+
+#### 4.8.5 Approval gate
+
+Before any recovery implementation begins, the following must be completed and recorded in this document:
+
+- [ ] Threat model section §4.8 reviewed and approved by security and product owners
+- [ ] Identity-proofing provider selected and its assurance level documented
+- [ ] Product documentation updated to distinguish wallet recovery from immutable chain records (§4.8.1 wording)
+- [ ] Data-retention and privacy review of recovery records completed (§4.6 principles apply)
+- [ ] Support-staff procedure and dual-control requirements documented and trained
+
+Until every box is checked, recovery remains a documented policy only; no endpoints, UI, or support tooling for recovery may be shipped.
 
 ---
 
@@ -673,6 +738,7 @@ Due dates are targets for remediation to be merged and verified; any finding not
 | OR-16 | No published vulnerability disclosure process — researchers have no secure channel to report findings, and triage/disclosure/remediation timelines are undefined | **High** | Security | Publish security contact and disclosure policy in repository metadata and documentation; run a simulated report triage to confirm no sensitive patient data or unnecessary exploit detail is requested (issue #213, see `SECURITY.md`) |
 | OR-17 | Privacy impact of linking wallet addresses to vaccination data on a public ledger has not been formally assessed and approved | **Critical** | Product + Legal | Complete the privacy impact assessment covering linkability, retention, consent, erasure limits, and mitigations; obtain product and legal sign-off on whether the current public-chain model is acceptable (issue #215, see `docs/security/privacy-impact-assessment.md`) |
 | OR-18 | Telemetry redaction covers logs only — metrics labels, trace attributes, and crash reports may leak wallet addresses, tokens, or vaccination fields | **High** | Backend / Observability | Apply the deny-by-allowlist redaction policy in §4.8 to metrics, traces, and crash reports; add automated tests inspecting representative telemetry payloads (issue #216) |
+| OR-16 | Lost-wallet recovery policy (§4.8) is defined but not approved; no recovery path exists for patients who lose wallet access | **High** | Product + Security | Complete the §4.8.5 approval gate before implementing any recovery flow; keep recovery strictly off-chain and never record-modifying |
 
 ---
 
@@ -713,6 +779,7 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
 - [ ] OR-16: Production access roles are time-bounded, least-privilege, protected by strong authentication, and periodically reviewed with recorded evidence
 - [ ] OR-17: Break-glass use is logged to the append-only sink, alerted to security on-call, revoked after the incident, and reviewed post-incident with evidence stored
+- [ ] OR-16: Lost-wallet recovery policy (§4.8) approved per §4.8.5 gate; product docs distinguish recovery from immutable chain records
 - [ ] Threat model reviewed and signed off by security reviewer
 - [ ] OR-16: Qualified counsel has identified applicable jurisdictions, controller/processor roles, and required controls; findings and remediation owners documented in §4.8
 - [ ] OR-17: All unsupported compliance/certification claims removed or qualified pending counsel sign-off
@@ -834,3 +901,4 @@ Scheduled reviews with no changes still get a row noting "No changes — reviewe
 - All critical/high findings are fixed and covered by regression tests before production use.
 - Residual medium/low findings are tracked in §5 with an owner and due date.
 | 2026-04-28 | 1.3 | — | Added telemetry redaction controls (§4.8, #216), references to the vulnerability disclosure process (#213) and privacy impact assessment (#215), and risks OR-16–OR-18 |
+| 2026-04-28 | 1.3 | — | Added patient account and lost-wallet recovery policy, threats, identity-proofing process, and approval gate (§4.8, OR-16; issue #225) |

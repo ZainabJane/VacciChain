@@ -324,5 +324,47 @@
     "copyDenied": "Clipboard access was denied. Select the URL above and copy it manually.",
     "close": "Close QR code",
     "urlAriaLabel": "Verification URL"
+    "clipboardDenied": "Clipboard access was denied. Select the URL above and copy it manually."
+  },
+  "accessHistory": {
+    "title": "Access History",
+    "description": "A record of authorized access to your off-chain vaccination data, where technically recorded.",
+    "loading": "Loading access history…",
+    "empty": "No access events have been recorded yet.",
+    "error": "Could not load access history. Please try again.",
+    "retry": "Retry",
+    "columns": {
+      "purpose": "Purpose",
+      "actorCategory": "Actor category",
+      "time": "Time",
+      "source": "Source"
+    },
+    "purpose": {
+      "verification": "Verification",
+      "issuance": "Issuance",
+      "consentUpdate": "Consent update",
+      "other": "Other"
+    },
+    "actorCategory": {
+      "verifier": "Verifier",
+      "issuer": "Issuer",
+      "patient": "Patient",
+      "system": "System",
+      "unknown": "Unknown"
+    },
+    "source": {
+      "offChain": "Off-chain service",
+      "publicChain": "Public chain",
+      "unknown": "Unknown"
+    },
+    "limitationNotice": "Access recorded on the public chain cannot be attributed to an individual verifier. Only the actor category and time are shown for those events."
+  },
+  "vaccineVocabulary": {
+    "vocabularyVersion": "Vocabulary version",
+    "vaccineCode": "Vaccine code",
+    "displayName": "Display name",
+    "codePlaceholder": "e.g. CVX-208",
+    "versionLabel": "Version {{version}}",
+    "unknownCode": "Unrecognized vaccine code"
   }
 }

@@ -70,6 +70,125 @@ function safeTextSchema(fieldName, { min = 1, max = 256, description } = {}) {
     schema = schema.describe(description);
   }
   return schema;
+ * Governed vaccine vocabulary (#233)
+ * ----------------------------------
+ * Vaccine naming is standardized through a versioned controlled list so that
+ * issuers, the API, and the frontend agree on a single canonical identifier
+ * per vaccine. The vocabulary is versioned (`VACCINE_VOCABULARY_VERSION`) and
+ * each entry carries localized display names so clients can render a
+ * human-readable label without inventing their own naming.
+ *
+ * Compatibility strategy (documented before stored records change):
+ *   - `vaccine_code` + `vocabulary_version` are the governed identifiers.
+ *   - `vaccine_name` remains accepted for legacy issuers and is still the
+ *     field used for duplicate detection. When a governed code is supplied,
+ *     the canonical (English) display name is derived from the vocabulary and
+ *     used as the normalized `vaccine_name`, so duplicate detection stays
+ *     consistent with records created before the vocabulary existed.
+ *   - `vaccine_display_name` is an optional localized label for presentation
+ *     only; it never participates in duplicate detection.
+ *   - Unknown codes, unsupported vocabulary versions, and unsupported locales
+ *     are rejected with 400-level validation errors.
+ */
+const VACCINE_VOCABULARY_VERSION = '2024.1';
+
+const SUPPORTED_VACCINE_LOCALES = ['en', 'es', 'fr', 'pt'];
+
+const VACCINE_VOCABULARY = Object.freeze({
+  'COVID-19-mRNA': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'COVID-19 mRNA vaccine',
+      es: 'Vacuna COVID-19 ARNm',
+      fr: 'Vaccin COVID-19 ARNm',
+      pt: 'Vacina COVID-19 mRNA',
+    }),
+  }),
+  'COVID-19-vector': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'COVID-19 viral vector vaccine',
+      es: 'Vacuna COVID-19 de vector viral',
+      fr: 'Vaccin COVID-19 à vecteur viral',
+      pt: 'Vacina COVID-19 de vetor viral',
+    }),
+  }),
+  'MMR': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'Measles, mumps, and rubella vaccine',
+      es: 'Vacuna contra sarampión, paperas y rubéola',
+      fr: 'Vaccin rougeole, oreillons et rubéole',
+      pt: 'Vacina contra sarampo, caxumba e rubéola',
+    }),
+  }),
+  'POLIO-IPV': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'Inactivated polio vaccine',
+      es: 'Vacuna antipoliomielítica inactivada',
+      fr: 'Vaccin antipoliomyélitique inactivé',
+      pt: 'Vacina antipoliomielítica inativada',
+    }),
+  }),
+  'HEP-B': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'Hepatitis B vaccine',
+      es: 'Vacuna contra la hepatitis B',
+      fr: 'Vaccin contre l’hépatite B',
+      pt: 'Vacina contra hepatite B',
+    }),
+  }),
+  'TETANUS-DIPHTHERIA': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'Tetanus and diphtheria vaccine',
+      es: 'Vacuna contra el tétanos y la difteria',
+      fr: 'Vaccin contre le tétanos et la diphtérie',
+      pt: 'Vacina contra tétano e difteria',
+    }),
+  }),
+  'INFLUENZA': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'Influenza vaccine',
+      es: 'Vacuna contra la influenza',
+      fr: 'Vaccin contre la grippe',
+      pt: 'Vacina contra influenza',
+    }),
+  }),
+  'YELLOW-FEVER': Object.freeze({
+    displayNames: Object.freeze({
+      en: 'Yellow fever vaccine',
+      es: 'Vacuna contra la fiebre amarilla',
+      fr: 'Vaccin contre la fièvre jaune',
+      pt: 'Vacina contra febre amarela',
+    }),
+  }),
+});
+
+const SUPPORTED_VACCINE_CODES = Object.freeze(Object.keys(VACCINE_VOCABULARY));
+
+/**
+ * Resolve the canonical (English) display name for a governed vaccine code.
+ * Returns undefined when the code is not part of the supported vocabulary.
+ */
+function getCanonicalVaccineName(code) {
+  const entry = VACCINE_VOCABULARY[code];
+  return entry ? entry.displayNames.en : undefined;
+}
+
+/**
+ * Resolve a localized display name for a governed vaccine code.
+ * Falls back to the canonical English name when the locale is unsupported.
+ */
+function getLocalizedVaccineName(code, locale) {
+  const entry = VACCINE_VOCABULARY[code];
+  if (!entry) return undefined;
+  return entry.displayNames[locale] || entry.displayNames.en;
+}
+
+/**
+ * Normalize a vaccine name for duplicate detection.
+ * Kept identical to the legacy rule (trim + lowercase) so records created
+ * before the governed vocabulary continue to deduplicate correctly.
+ */
+function normalizeVaccineName(name) {
+  return String(name).trim().toLowerCase();
 }
 
 /**
@@ -263,6 +382,54 @@ const isoUtcTimestampSchema = z
     return new Date(val).toISOString();
   });
 
+const vaccineCodeSchema = z
+  .string()
+  .min(1, 'vaccine_code must not be empty')
+  .max(64, 'vaccine_code must not exceed 64 characters')
+  .transform((val) => val.trim())
+  .refine((val) => SUPPORTED_VACCINE_CODES.includes(val), {
+    message:
+      `vaccine_code must be one of the supported controlled-list codes: ` +
+      SUPPORTED_VACCINE_CODES.join(', '),
+  })
+  .describe(
+    'Governed vaccine code from the supported controlled list ' +
+      `(vocabulary version ${VACCINE_VOCABULARY_VERSION}).`
+  );
+
+const vocabularyVersionSchema = z
+  .string()
+  .min(1, 'vocabulary_version must not be empty')
+  .transform((val) => val.trim())
+  .refine((val) => val === VACCINE_VOCABULARY_VERSION, {
+    message:
+      `vocabulary_version must be the supported version ` +
+      `"${VACCINE_VOCABULARY_VERSION}"`,
+  })
+  .describe('Version of the governed vaccine vocabulary used to interpret vaccine_code.');
+
+const vaccineDisplayNameSchema = z
+  .string()
+  .min(1, 'vaccine_display_name must not be empty')
+  .max(256, 'vaccine_display_name must not exceed 256 characters')
+  .transform((val) => val.trim())
+  .describe(
+    'Optional localized display name for presentation only. ' +
+      'Never used for duplicate detection.'
+  );
+
+const vaccineLocaleSchema = z
+  .string()
+  .min(2, 'locale must be a 2-letter language code')
+  .max(5, 'locale must not exceed 5 characters')
+  .transform((val) => val.trim().toLowerCase())
+  .refine((val) => SUPPORTED_VACCINE_LOCALES.includes(val), {
+    message:
+      `locale must be one of the supported locales: ` +
+      SUPPORTED_VACCINE_LOCALES.join(', '),
+  })
+  .describe('Locale used to resolve a localized vaccine display name.');
+
 const issueSchema = z.object({
   patient_address: z.string()
     .min(1, 'patient_address is required')
@@ -296,6 +463,19 @@ const issueSchema = z.object({
       'Unicode is preserved; control characters and markup payloads are rejected.',
   })
     .transform((val) => val.toLowerCase()),
+  vaccine_code: vaccineCodeSchema.optional(),
+  vocabulary_version: vocabularyVersionSchema.optional(),
+  vaccine_display_name: vaccineDisplayNameSchema.optional(),
+  locale: vaccineLocaleSchema.optional(),
+  vaccine_name: z.string()
+    .min(1, 'vaccine_name is required')
+    .max(256, 'vaccine_name must not exceed 256 characters')
+    .transform((val) => val.trim().toLowerCase())
+    .optional()
+    .describe(
+      'Legacy name of the vaccine (trimmed and lowercased; part of duplicate key). ' +
+        'Required when vaccine_code is not supplied.'
+    ),
   date_administered: dateOnlySchema
     .describe(
       'Date-only value (YYYY-MM-DD) of when the vaccine was administered. ' +
@@ -315,10 +495,51 @@ const issueSchema = z.object({
     .max(4294967295, 'dose_series must fit in an unsigned 32-bit integer')
     .optional()
     .describe('Total doses in series'),
-}).refine((r) => r.dose_number === undefined || r.dose_series === undefined || r.dose_number <= r.dose_series, {
-  message: 'dose_number must not exceed dose_series',
-  path: ['dose_number'],
-});
+})
+  .refine(
+    (r) => Boolean(r.vaccine_code) || Boolean(r.vaccine_name),
+    {
+      message: 'either vaccine_code or vaccine_name is required',
+      path: ['vaccine_code'],
+    }
+  )
+  .refine(
+    (r) => !r.vaccine_code || Boolean(r.vocabulary_version),
+    {
+      message: 'vocabulary_version is required when vaccine_code is supplied',
+      path: ['vocabulary_version'],
+    }
+  )
+  .refine(
+    (r) => !r.vocabulary_version || Boolean(r.vaccine_code),
+    {
+      message: 'vaccine_code is required when vocabulary_version is supplied',
+      path: ['vaccine_code'],
+    }
+  )
+  .refine((r) => r.dose_number === undefined || r.dose_series === undefined || r.dose_number <= r.dose_series, {
+    message: 'dose_number must not exceed dose_series',
+    path: ['dose_number'],
+  })
+  .transform((r) => {
+    // Derive the duplicate-detection key from the governed code when present so
+    // records created with the vocabulary deduplicate against legacy records.
+    const canonicalName = r.vaccine_code
+      ? getCanonicalVaccineName(r.vaccine_code)
+      : undefined;
+    const resolvedName = canonicalName || r.vaccine_name;
+    const displayName =
+      r.vaccine_display_name ||
+      (r.vaccine_code
+        ? getLocalizedVaccineName(r.vaccine_code, r.locale || 'en')
+        : undefined);
+
+    return {
+      ...r,
+      vaccine_name: normalizeVaccineName(resolvedName),
+      vaccine_display_name: displayName,
+    };
+  });
 
 const revokeSchema = z.object({
   token_id: z.union([
@@ -504,4 +725,11 @@ module.exports = {
   stableStringify,
   VACCINATION_DEFAULT_PAGE_SIZE,
   VACCINATION_MAX_PAGE_SIZE,
+  VACCINE_VOCABULARY_VERSION,
+  VACCINE_VOCABULARY,
+  SUPPORTED_VACCINE_CODES,
+  SUPPORTED_VACCINE_LOCALES,
+  getCanonicalVaccineName,
+  getLocalizedVaccineName,
+  normalizeVaccineName,
 };

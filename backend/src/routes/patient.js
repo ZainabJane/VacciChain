@@ -7,8 +7,19 @@ const { audit } = require('../middleware/auditLog');
 const validate = require('../middleware/validate');
 const { registerSchema } = require('./schemas/patient.schemas');
 const { requireConsent } = require('../middleware/consent');
+const accessHistory = require('../services/accessHistory');
 
 const router = express.Router();
+
+const DEFAULT_PAGE_LIMIT = 20;
+const MAX_PAGE_LIMIT = 100;
+
+// Public chain queries cannot be attributed to an individual verifier, so the
+// history endpoint always surfaces this limitation alongside recorded events.
+const ACCESS_HISTORY_LIMITATIONS =
+  'Events listed here are limited to off-chain record data access that was technically recorded by this service. ' +
+  'Public chain queries (e.g. direct Soroban contract reads) cannot be attributed to an individual verifier and are not included.';
+=======
 
 /**
  * @swagger
@@ -86,6 +97,78 @@ router.get('/me', authMiddleware, requireConsent('patient.read'), async (req, re
   });
 
   res.json({ success: true, wallet: publicKey });
+/**
+ * @swagger
+ * /v1/patient/access-history:
+ *   get:
+ *     summary: List recorded off-chain record data access events for the authenticated patient
+ *     tags:
+ *       - Patient
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *           default: 20
+ *       - in: query
+ *         name: offset
+ *         schema:
+ *           type: integer
+ *           minimum: 0
+ *           default: 0
+ *     responses:
+ *       200:
+ *         description: Patient-scoped access history
+ *       401:
+ *         description: Unauthorized
+ */
+
+// GET /patient/access-history — patient-scoped access history for #232.
+// Only events for the authenticated patient's wallet are returned; unrelated
+// patient data is redacted before leaving the service.
+router.get('/access-history', authMiddleware, (req, res) => {
+  const { publicKey } = req.user;
+
+  const parsedLimit = Number.parseInt(req.query.limit, 10);
+  const parsedOffset = Number.parseInt(req.query.offset, 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), MAX_PAGE_LIMIT)
+    : DEFAULT_PAGE_LIMIT;
+  const offset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
+
+  const { events, total } = accessHistory.listForPatient(publicKey, { limit, offset });
+
+  const redactedEvents = events.map((event) => ({
+    purpose: event.purpose,
+    actor_category: event.actorCategory,
+    timestamp: event.timestamp,
+    source: event.source,
+  }));
+
+  audit({
+    actor: publicKey,
+    action: 'patient.access_history.read',
+    target: publicKey,
+    result: 'success',
+    meta: { limit, offset, returned: redactedEvents.length },
+  });
+
+  res.json({
+    success: true,
+    wallet: publicKey,
+    events: redactedEvents,
+    pagination: {
+      limit,
+      offset,
+      total,
+      hasMore: offset + redactedEvents.length < total,
+    },
+    limitations: ACCESS_HISTORY_LIMITATIONS,
+  });
 });
 
 module.exports = router;
