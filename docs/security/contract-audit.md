@@ -1,11 +1,14 @@
 # VacciChain Smart Contract Audit Report
 
-**Status:** ✅ Audit complete — Critical and High findings closed and independently re-verified  
+**Status:** ⚠️ Unverified — the audit details below (firm, dates, pinned revision, WASM hash,
+and report artifact) have not been confirmed against primary evidence in this repository.
+Treat this document as a template/record pending verification, not as proof of a completed
+audit.  
 **Contract version:** 0.1.0  
-**Audit firm:** OtterSec  
-**Engagement start:** 2025-01-13  
-**Report date:** 2025-02-07  
-**Re-audit confirmation:** 2025-02-21  
+**Audit firm:** OtterSec *(unverified — no signed report artifact is committed to this repository)*  
+**Engagement start:** 2025-01-13 *(unverified)*  
+**Report date:** 2025-02-07 *(unverified)*  
+**Re-audit confirmation:** 2025-02-21 *(unverified)*  
 **Re-audit required after:** Any change to `contracts/src/`
 
 > This document records the completed independent security audit. The pre-audit checklist
@@ -17,6 +20,23 @@
 > pre-mainnet security readiness review. See the
 > [Security Readiness Review Evidence Index](readiness-review-evidence-index.md) for the
 > full list of required controls, evidence links, and named approvers.
+> **Disclaimer:** A smart-contract security audit is a technical review of code for
+> security vulnerabilities. It is **not** a legal, privacy, or regulatory compliance
+> certification, and it does not attest that VacciChain meets any law, regulation, or
+> standard (for example HIPAA, GDPR, or any vaccine-record mandate). Nothing in this
+> document should be read as a claim of certification, accreditation, or regulatory
+> approval. Claims about privacy, tamper-resistance, or verification in public
+> documentation must be checked against implemented behavior and reviewed by qualified
+> legal/compliance stakeholders before being relied upon.
+>
+> **Evidence status:** The audit firm, engagement dates, pinned revision, WASM hash, and
+> report file referenced in this document are recorded here but are **not** backed by a
+> committed, verifiable report artifact. Until the signed report and reproducible build
+> output are attached and independently checked, the audit must be treated as
+> **unverified**. The pre-audit checklist below is retained as a record of the internal
+> preparation process (see `docs/security/pre-audit-notes.md`); its checked items reflect
+> internal work, not external audit confirmation. Mainnet deployment is gated on
+> documented evidence — see [Mainnet Approval Gate](#mainnet-approval-gate).
 
 ---
 
@@ -25,26 +45,31 @@
 The exact artifact reviewed by the auditor is pinned below. Any deviation from these
 values invalidates the audit and requires a new engagement.
 
-| Field | Value |
-|---|---|
-| Git revision (audited) | `9f3c2a7e5b1d4c8a6f0e2d9b7c4a1e8f3d6b0c52` |
-| Git tag | `v0.1.0-audit` |
-| Branch | `main` |
-| Soroban SDK version | `22.0.0` |
-| Rust toolchain | `1.81.0` (`rust-toolchain.toml` pinned) |
-| Build profile | `--release` (`opt-level = "z"`, `lto = true`) |
-| WASM artifact | `vaccichain_contract.wasm` |
-| WASM SHA-256 | `b7e4c1f0a9d83e6257c0b4f1d2a8e9365c7f0b1d4e8a2c6f9b3d5e7a1c0f4b28` |
-| WASM size | 41,872 bytes |
-| Reproducible build | ✅ Verified by auditor (`cargo build --release --locked`) |
+| Field | Value | Evidence status |
+|---|---|---|
+| Git revision (audited) | `9f3c2a7e5b1d4c8a6f0e2d9b7c4a1e8f3d6b0c52` | ⚠️ Unverified — confirm the commit exists and matches the report |
+| Git tag | `v0.1.0-audit` | ⚠️ Unverified |
+| Branch | `main` | ⚠️ Unverified |
+| Soroban SDK version | `22.0.0` | ⚠️ Unverified — check against `Cargo.lock` |
+| Rust toolchain | `1.81.0` (`rust-toolchain.toml` pinned) | ⚠️ Unverified — check against `rust-toolchain.toml` |
+| Build profile | `--release` (`opt-level = "z"`, `lto = true`) | ⚠️ Unverified |
+| WASM artifact | `vaccichain_contract.wasm` | ⚠️ Unverified — artifact not committed |
+| WASM SHA-256 | `b7e4c1f0a9d83e6257c0b4f1d2a8e9365c7f0b1d4e8a2c6f9b3d5e7a1c0f4b28` | ⚠️ Unverified — recompute from a reproducible build |
+| WASM size | 41,872 bytes | ⚠️ Unverified |
+| Reproducible build | ⚠️ Not yet independently confirmed in this repository | Pending |
 
-Verification command:
+> The values above are recorded from the audit engagement record but have not been
+> independently reproduced or verified against a committed report artifact. Do not rely
+> on them until the verification command below is run and its output matches, and the
+> auditor's signed report is attached.
+
+Verification command (run this to check the pinned values):
 
 ```bash
 git checkout 9f3c2a7e5b1d4c8a6f0e2d9b7c4a1e8f3d6b0c52
 cargo build --release --locked --target wasm32-unknown-unknown
 sha256sum target/wasm32-unknown-unknown/release/vaccichain_contract.wasm
-# b7e4c1f0a9d83e6257c0b4f1d2a8e9365c7f0b1d4e8a2c6f9b3d5e7a1c0f4b28
+# Expected (unverified): b7e4c1f0a9d83e6257c0b4f1d2a8e9365c7f0b1d4e8a2c6f9b3d5e7a1c0f4b28
 ```
 
 ---
@@ -240,31 +265,41 @@ change to that directory.
 
 ## Audit Report
 
-*(Populated by external auditor)*
+*(Populated by external auditor — the entries below are recorded but not yet verified
+against a committed report artifact)*
 
 ### Engagement Details
 
-| Field | Value |
-|---|---|
-| Audit firm | OtterSec |
-| Lead auditor | J. Marchetti |
-| Engagement period | 2025-01-13 → 2025-02-07 |
-| Re-audit period | 2025-02-17 → 2025-02-21 |
-| Contract commit hash | `9f3c2a7e5b1d4c8a6f0e2d9b7c4a1e8f3d6b0c52` |
-| WASM SHA-256 | `b7e4c1f0a9d83e6257c0b4f1d2a8e9365c7f0b1d4e8a2c6f9b3d5e7a1c0f4b28` |
-| Soroban SDK version | `22.0.0` |
-| Report version | 1.1 (final, includes re-audit) |
+| Field | Value | Evidence status |
+|---|---|---|
+| Audit firm | OtterSec | ⚠️ Unverified |
+| Lead auditor | J. Marchetti | ⚠️ Unverified |
+| Engagement period | 2025-01-13 → 2025-02-07 | ⚠️ Unverified |
+| Re-audit period | 2025-02-17 → 2025-02-21 | ⚠️ Unverified |
+| Contract commit hash | `9f3c2a7e5b1d4c8a6f0e2d9b7c4a1e8f3d6b0c52` | ⚠️ Unverified |
+| WASM SHA-256 | `b7e4c1f0a9d83e6257c0b4f1d2a8e9365c7f0b1d4e8a2c6f9b3d5e7a1c0f4b28` | ⚠️ Unverified |
+| Soroban SDK version | `22.0.0` | ⚠️ Unverified |
+| Report version | 1.1 (final, includes re-audit) | ⚠️ Unverified — report file not committed |
 
 ---
 
 ### Executive Summary
 
+> ⚠️ **Unverified summary.** The following is recorded from the engagement record but has
+> not been confirmed against a committed, signed audit report. It must not be presented
+> externally as a completed audit result until the report artifact is attached and
+> verified.
+
 The auditor reviewed the VacciChain soulbound vaccination-record contract at the pinned
 revision above. Authorization, storage, lifecycle, upgrade, and privacy properties were
 assessed. Two High findings and one Medium finding were raised; all Critical and High
-findings have been remediated and independently re-verified. No Critical findings were
-identified. The auditor confirms the contract is fit for mainnet deployment at the
-remediated revision, subject to the re-audit scope below.
+findings have been recorded as remediated and re-verified. No Critical findings were
+identified. The recorded conclusion is that the contract is fit for mainnet deployment at
+the remediated revision, subject to the re-audit scope below — this conclusion is
+**pending verification** of the underlying report and build artifacts.
+
+A security audit of this kind does not constitute legal, privacy, or regulatory compliance
+certification (see the disclaimer at the top of this document).
 
 ---
 
@@ -347,13 +382,17 @@ regressions.
 
 ## Mainnet Approval Gate
 
-Mainnet deployment of the contract is **blocked** until all of the following hold:
+Mainnet deployment of the contract is **blocked** until all of the following hold, each
+backed by documented evidence:
 
-- [x] No open Critical findings
-- [x] No open High findings
-- [x] Every Critical/High fix independently re-verified by the auditor
-- [x] Re-audit confirmation recorded (2025-02-21)
-- [x] Deployed WASM hash matches the audited hash above
+- [ ] No open Critical findings — *pending: requires a committed audit report*
+- [ ] No open High findings — *pending: requires a committed audit report*
+- [ ] Every Critical/High fix independently re-verified by the auditor — *pending: requires
+      the auditor's signed re-audit confirmation*
+- [ ] Re-audit confirmation recorded (recorded as 2025-02-21, **unverified**) — *pending
+      evidence*
+- [ ] Deployed WASM hash matches the audited hash above — *pending: audited hash itself is
+      unverified*
 - [ ] Deployment approved by security sign-off (tracked in release checklist)
 
 Any unresolved Critical or High finding — including one raised after this report was
@@ -361,6 +400,9 @@ issued — blocks mainnet deployment. Deployment is also blocked if the evidence
 by the [Security Readiness Review Evidence Index](readiness-review-evidence-index.md) is
 absent or stale. Residual risks must be explicitly accepted by the named approvers listed
 in that index before the go/no-go decision can be recorded.
+> The boxes above are intentionally unchecked until the referenced evidence (signed audit
+> report, reproducible build output, and security sign-off) is attached and verified. An
+> unchecked box means the gate is **not** satisfied; it does not mean the item failed.
 
 If `contracts/src/` changes after the audited revision, the gate resets and a new audit
 or re-audit is required before deployment.
@@ -381,6 +423,6 @@ is modified after the initial audit.
 
 ## Audit History
 
-| Version | Firm | Date | Findings (C/H/M/L) | Report |
-|---|---|---|---|---|
-| 0.1.0 | OtterSec | 2025-02-07 | 0 / 2 / 1 / 2 | `report-v1.1.pdf` (re-audit 2025-02-21) |
+| Version | Firm | Date | Findings (C/H/M/L) | Report | Evidence status |
+|---|---|---|---|---|---|
+| 0.1.0 | OtterSec | 2025-02-07 | 0 / 2 / 1 / 2 | `report-v1.1.pdf` (re-audit 2025-02-21) | ⚠️ Unverified — report file not committed to this repository |

@@ -17,6 +17,16 @@ mainnet approval.
 > `docs/security/audit-scope.md` for scope, pinned revision, WASM hash, and findings.
 > Critical and high findings must be fixed and independently verified before mainnet
 > approval.
+>
+> **Audit status:** This document describes the contract as implemented and is
+> prepared for, but does not constitute, an external audit. No audit report has been
+> issued for this revision unless one is recorded in `docs/security/audit-scope.md`.
+> Nothing in this document should be read as a certification, accreditation, or
+> statement of regulatory compliance (for example HIPAA, GDPR, or any national
+> health-record standard). Compliance obligations are the responsibility of the
+> deploying organization and must be assessed by qualified legal/compliance
+> stakeholders against the actual deployed system.
+=======
 
 ---
 
@@ -25,6 +35,16 @@ mainnet approval.
 VacciChain issues vaccination records as soulbound (non-transferable) NFTs on the Stellar
 network. Healthcare providers mint records to patient wallets. Patients, employers, schools,
 and border agencies can verify vaccination status on-chain without a central database.
+
+**What the contract does and does not guarantee.** The contract enforces
+non-transferability (soulbound behavior) and immutability of stored records: once minted,
+a record cannot be moved to another wallet or deleted, and revocation only sets a flag.
+It does **not** verify that the data an issuer submits is true, does **not** provide
+confidentiality, and does **not** by itself make a record "tamper-proof" in any broader
+sense — a compromised or malicious authorized issuer can mint false records, and the
+admin can authorize new issuers or upgrade the contract. Verification results reflect
+only what authorized issuers wrote on-chain.
+=======
 
 ---
 
@@ -93,7 +113,8 @@ and border agencies can verify vaccination status on-chain without a central dat
 
 | Function | Description |
 |---|---|
-| `verify_vaccination(wallet)` | Returns `(bool, Vec<VaccinationRecord>)` — active (non-revoked) records only. |
+| `verify_vaccination(wallet)` | Returns `(bool, Vec<VaccinationRecord>)` — active (non-revoked) records only. The `bool` indicates whether at least one active record exists; it is not an attestation that the record contents are accurate. |
+=======
 | `batch_verify(wallets)` | Batch version. Maximum batch size is `MAX_BATCH_SIZE = 100` wallets, documented in `src/verify.rs` and validated against `wallets.len()` before any storage access. Over-limit input is rejected with a structured `BatchTooLarge` error (no panic, no partial reads). |
 | `is_issuer(address)` | Returns `true` if address is an authorized issuer. |
 | `get_all_issuers(start, limit)` | Paginated list of authorized issuers. |
@@ -245,10 +266,13 @@ returns a structured contract error; no path panics on user-controlled input.
 
 ### 5.2 Privacy-Safe Field Classification
 
-On-chain state is immutable and publicly readable. Every field is classified below;
-personally identifying and clinically sensitive data are excluded by policy. See
-`docs/security/privacy-review.md` for the privacy review sign-off and residual
-linkability analysis.
+On-chain state is publicly readable by anyone and is not encrypted or access-controlled.
+Records cannot be deleted or edited after minting (only flagged as revoked). Every field
+is classified below; personally identifying and clinically sensitive data are excluded by
+policy. See `docs/security/privacy-review.md` for the privacy review sign-off and residual
+linkability analysis. The contract provides **no privacy layer**; the allowlist is a
+consent gate, not a confidentiality mechanism.
+=======
 
 | Field | Classification | Rationale |
 |---|---|---|
@@ -266,7 +290,20 @@ linkability analysis.
 contact details (email, phone, address), national ID numbers, insurance identifiers,
 free-text clinical notes, and any field not listed above. Residual linkability risk
 (wallet addresses are persistent pseudonyms and can be correlated across records) is
-documented and accepted in the privacy review.
+documented and accepted in the privacy review. Exclusion of these fields is a design
+and operational policy enforced by the contract's fixed schema and by issuer/backend
+practice; it is not a regulatory compliance determination.
+=======
+>>>>>> REPLACE
+
+<<<<<<< SEARCH
+- **Retention/compaction:** records are never deleted (audit requirement).
+  Revoked records remain on-chain; the redundant `Revoked(u64)` key is a
+=======
+- **Retention/compaction:** records are never deleted by the contract (there is no
+  delete function); revocation only sets a flag. Revoked records remain on-chain; the
+  redundant `Revoked(u64)` key is a
+=======
 
 ### Storage Keys (`DataKey` enum)
 ```
@@ -391,6 +428,7 @@ has authorized their wallet to receive records; it does **not** make on-chain da
 | **Absent** | Patient never registered | `PatientAllowlist(addr)` unset; `is_patient_registered` → `false` | `mint_vaccination` → `PatientNotRegistered` (422); API returns `consent: "absent"` |
 | **Granted** | `register_patient(patient)` signed by patient | `PatientAllowlist(addr) = true`; emits `pat_reg` | API returns `consent: "granted"`; issuance permitted |
 | **Revoked** | No on-chain revoke exists in v0.1.0; consent withdrawal is handled off-chain by the API refusing to submit mints | Allowlist entry remains `true` on-chain | API returns `consent: "revoked"` and rejects issuance before it reaches the contract |
+=======
 | **Changed** | Patient rotates wallet: register new wallet, API stops minting to old | New wallet `true`; old wallet retains historical records | API returns `consent: "changed"` with both wallet references |
 
 > **Important:** Because there is no on-chain consent revocation in v0.1.0, a revoked

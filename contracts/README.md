@@ -2,7 +2,7 @@
 
 ## Overview
 
-VacciChain is a Stellar Soroban smart contract that implements a soulbound NFT system for vaccination records. The contract ensures vaccination records are immutable, non-transferable, and verifiable while maintaining privacy and preventing fraud.
+VacciChain is a Stellar Soroban smart contract that implements a soulbound NFT system for vaccination records. The contract enforces record immutability and non-transferability at the contract level and supports on-chain verification of records it holds. It minimizes on-chain personal data by storing only pseudonymous wallet addresses and a small set of health-adjacent fields; it does **not** provide a privacy layer. All on-chain data is public and may be linkable (see *Privacy-Safe On-Chain Field Policy*). The contract does not by itself prevent fraud or establish the real-world authenticity of a vaccination; those properties depend on the trustworthiness of authorized issuers and on off-chain processes.
 
 ## Architecture Summary
 
@@ -581,7 +581,7 @@ Immutable public contract state must not contain personally identifying or clini
 | Patient name, contact data, address | PII | **No** | Never stored on-chain |
 | Clinical details (dose, lot, reactions) | Sensitive health data | **No** | Kept off-chain; not required for verification |
 
-Residual linkability risks (e.g., correlating a wallet address with off-chain records, or inferring vaccination timing from `timestamp`) are documented and accepted in the privacy review. The minimized schema and residual-risk analysis are recorded alongside the audit materials in [docs/security/contract-audit.md](docs/security/contract-audit.md).
+**Limits of this policy:** The contract has no privacy layer. On-chain state is public and readable by anyone, and pseudonymous wallet addresses can be linked to individuals or to off-chain records through other channels (e.g., issuer logs, wallet usage, or timing). Residual linkability risks (e.g., correlating a wallet address with off-chain records, or inferring vaccination timing from `timestamp`) are documented and accepted in the privacy review. The minimized schema and residual-risk analysis are recorded alongside the audit materials in [docs/security/contract-audit.md](docs/security/contract-audit.md), and must stay consistent with the threat model in [docs/security/threat-model.md](docs/security/threat-model.md) and the project privacy policy.
 
 ## Build & Test Instructions
 
@@ -740,11 +740,13 @@ Smoke tests confirm the deployed contract belongs to the expected network and ar
 - **Upgrade Authorization**: Only the admin can upgrade; artifacts are reviewed and reproducibly built before deployment
 - **Event Stability**: Versioned event schemas let indexers interpret payloads safely across upgrades
 - **Bounded Batch Verification**: Batch size is capped and validated before storage access to bound resource usage
-- **Privacy**: On-chain schema is minimized per the Privacy-Safe On-Chain Field Policy above
+- **Privacy (limited)**: On-chain schema is minimized per the Privacy-Safe On-Chain Field Policy above. This is data minimization only: on-chain data is public and linkable, and the contract provides no privacy layer.
 
 ## Security Audit
 
-An independent security audit covers authorization, storage, lifecycle, upgrade, and privacy properties before production deployment. The audit scope, pinned source revision, WASM hash, and findings are recorded in [docs/security/contract-audit.md](docs/security/contract-audit.md). Critical and high findings must be fixed and independently verified before mainnet approval.
+An independent security audit is intended to cover authorization, storage, lifecycle, upgrade, and privacy properties before production deployment. The audit scope, pinned source revision, WASM hash, and findings are recorded in [docs/security/contract-audit.md](docs/security/contract-audit.md). Critical and high findings must be fixed and independently verified before mainnet approval.
+
+**Compliance disclaimer:** This documentation describes implemented contract behavior only. It does not assert certification, regulatory compliance, or guaranteed tamper-proofness. Immutability and non-transferability are enforced by the contract code; they do not guarantee the accuracy of the underlying vaccination data or the integrity of off-chain systems. Any regulatory or compliance claims require review by qualified legal/compliance stakeholders and supporting evidence.
 
 Related documents:
 - [docs/test-strategy.md](../docs/test-strategy.md) — cross-service test strategy, ownership map, CI-required checks, and locally runnable commands

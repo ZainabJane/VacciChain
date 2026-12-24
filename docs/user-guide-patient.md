@@ -23,10 +23,21 @@ Welcome to VacciChain! This guide will help you view and manage your vaccination
 
 VacciChain stores your vaccination records as **soulbound NFTs** on the Stellar blockchain. This means:
 
-- ✅ **Your records are yours** — Only you can access them
-- ✅ **Tamper-proof** — Records cannot be forged or altered
-- ✅ **Portable** — Your records follow you, not tied to any institution
-- ✅ **Verifiable** — Anyone can verify your status instantly
+- ✅ **Non-transferable** — Records are bound to your wallet address and cannot be transferred to another wallet
+- ✅ **Immutable once issued** — A record cannot be edited or deleted after it is written on-chain; corrections require the issuer to revoke the record and issue a new one
+- ✅ **Portable** — Your records are not tied to any one institution's database
+- ✅ **Verifiable** — Anyone you share your wallet address with can check the record on-chain
+
+### Important Limitations
+
+Please read this before relying on VacciChain:
+
+- **On-chain data is public and pseudonymous.** Your wallet address, the vaccine name, the date, and the issuer are visible to anyone who knows your wallet address. They are not encrypted and not hidden.
+- **"Only you can access them" is not accurate.** Only you can *control* the wallet, but the record data itself is readable by anyone with your address.
+- **A blockchain record proves that a record was issued and has not changed since.** It does not by itself prove that the vaccination happened, or that the issuer was authorised. Check the issuer's credentials separately.
+- **VacciChain is not a certified or accredited system.** It does not hold any regulatory approval, certification, or compliance attestation, and nothing in this guide should be read as a claim of one. Do not assume a VacciChain record satisfies any legal, travel, employment, or health requirement — check with the relevant authority.
+- **This guide is not legal or medical advice.**
+=======
 
 ### What You'll Need
 
@@ -259,20 +270,24 @@ You can share a link that allows others to verify your vaccination status:
 
 When someone verifies your status, they see:
 
-- ✅ Whether you are vaccinated
+- ✅ Your wallet address — this is public on-chain and cannot be hidden
+- ✅ Whether you have vaccination records
 - ✅ Number of vaccination records
-- ✅ Vaccine names and dates (if you allow)
-- ❌ Your wallet address (hidden)
-- ❌ Your personal information
+- ✅ Vaccine names, dates, and issuer — these are stored on-chain and are readable by anyone with your wallet address
+- ❌ Your legal name or other personal details you have not added to the record
+
+**Note:** The privacy settings below control what the VacciChain app *displays* in a shared view. They do **not** hide or encrypt anything on the blockchain. Anyone who looks up your wallet address on a block explorer can still see the on-chain record fields.
 
 ### Privacy Controls
 
 1. Click "Privacy Settings"
-2. Choose what information to share:
+2. Choose what the shared status view displays:
    - [ ] Show vaccine names
    - [ ] Show dates
    - [ ] Show issuer information
 3. Click "Save"
+
+These toggles only affect the app's shared view. They are not a guarantee of confidentiality for on-chain data.
 
 **Screenshot**: Share status dialog with privacy options
 
@@ -573,9 +588,10 @@ If someone else attempts to recover access to your account, or you receive a rec
 
 ### Verify Records
 
-- ✅ **Check the issuer** — Ensure records come from trusted healthcare providers
+- ✅ **Check the issuer** — Ensure records come from trusted healthcare providers; an on-chain record does not prove the issuer is authorised
 - ✅ **Verify dates** — Confirm vaccination dates match your records
-- ✅ **Use blockchain verification** — Click the verification link to confirm on-chain
+- ✅ **Use blockchain verification** — Click the verification link to confirm the record exists on-chain and has not been altered since it was issued
+- ⚠️ **Understand the limit** — On-chain verification confirms a record was issued and is unchanged. It does not confirm the vaccination itself occurred, and it is not a regulatory or certification mark
 
 ---
 
@@ -599,6 +615,16 @@ A: No. Records are permanent on the blockchain and cannot be edited or deleted �
 
 **Q: Can I get a copy of my own data?**  
 A: Yes. Use **Export My Data** on your Patient Dashboard to download a versioned JSON copy of your records. You must confirm the export before anything is downloaded, and the file only ever contains data for the wallet you are connected with.
+A: Partly. Your records are stored on a public blockchain and are pseudonymous rather than private: anyone who knows your wallet address can read the vaccine name, date, and issuer. Your legal name is not stored on-chain unless you or your issuer add it. The app's privacy toggles only change what a shared view displays — they do not hide on-chain data.
+
+**Q: Can I lose my records?**  
+A: Records remain on the Stellar blockchain, but you need access to your wallet to view or share them through VacciChain. If you lose access to your wallet, you may not be able to use the app to present your records.
+
+**Q: What if I lose my wallet?**  
+A: If you have your recovery phrase, you can restore your wallet on any device. Without it, you cannot control the wallet or use VacciChain to share your records.
+
+**Q: Can I delete my records?**  
+A: No. Records written on-chain cannot be deleted. You can ask the issuing healthcare provider to revoke the record, which marks it as revoked on-chain; the original entry remains visible.
 
 **Q: How much does this cost?**  
 A: VacciChain is free. You only pay minimal Stellar network fees (typically <$0.01).
@@ -616,6 +642,8 @@ A: See [Supported Browsers and Wallets](#supported-browsers-and-wallets) above a
 - **Email**: support@vaccichain.example.com
 - **Discord**: [Join our community](https://discord.gg/vaccichain)
 - **GitHub Issues**: [Report a bug](https://github.com/dev-fatima-24/VacciChain/issues)
+
+For questions about whether a VacciChain record is accepted for travel, employment, education, or healthcare purposes, contact the relevant authority or your healthcare provider. VacciChain does not claim certification, accreditation, or regulatory compliance.
 
 ---
 

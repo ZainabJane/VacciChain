@@ -1,9 +1,26 @@
 # VacciChain Privacy Policy & Data Retention
 
 > **Status:** Draft — **not yet reviewed or approved by qualified counsel.** No compliance claim in this document should be relied upon until the assessment in [`docs/compliance-assessment.md`](./compliance-assessment.md) is completed and signed off.
+> **Status:** Draft — **not yet reviewed or approved by a qualified legal/compliance advisor.**
+> This document is a design and engineering description only. It is **not legal advice**, and it must not be relied on as a statement of legal compliance. It must be reviewed and approved by a qualified legal/compliance advisor before any production or mainnet use.
 > **Last updated:** 2026-04-28
 >
 > **Related documents:** [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215). This policy summarises the assessment's findings; where the two differ, the assessment is authoritative for on-chain linkability, retention, consent, and erasure analysis.
+
+---
+
+## 0. Important Notice — Compliance Status
+
+VacciChain does **not** claim certification, accreditation, or achieved compliance with any regulatory framework. In particular:
+
+- **No GDPR compliance is claimed.** References to GDPR in this document describe *design considerations* and *intended alignment* (for example, data minimisation, retention limits, and support for data-subject requests). They are not a determination that VacciChain meets GDPR requirements, and they are subject to review by a qualified legal/compliance advisor.
+- **No HIPAA compliance is claimed.** VacciChain is not represented as a HIPAA-covered entity or business associate, and no HIPAA certification, audit, or attestation has been obtained. References to HIPAA describe *intended alignment* of retention practices and are subject to legal review.
+- **No other regulatory compliance is claimed.** References to "equivalent regulations" are illustrative only. Applicability depends on the deployment jurisdiction, the role of each participating party, and the facts of each deployment.
+- **No security certification is claimed.** No SOC 2, ISO 27001, or similar certification is asserted.
+
+Any statement in this document that describes a control, retention period, or process is a description of *intended or implemented system behaviour*, not a legal conclusion. Where this document and implemented behaviour differ, implemented behaviour governs and this document must be corrected.
+
+**Legal review requirement:** This policy must be reviewed and approved by a qualified legal/compliance advisor before any production or mainnet use (see Section 8).
 
 ---
 
@@ -14,6 +31,9 @@ VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchai
 **Compliance status:** The applicable jurisdictions, controller/processor roles, lawful bases, and required controls are being assessed under backlog item #214 (see [`docs/compliance-assessment.md`](./compliance-assessment.md)). Until that assessment is signed off by qualified counsel, this document is a **design intent**, not a statement of legal compliance. References to GDPR, HIPAA, or other regimes below describe the requirements the design is intended to accommodate, not a determination that VacciChain is compliant with them.
 
 **Companion document:** The end-to-end data-flow and deletion map — covering browser state, APIs, logs, database, backups, and public chain state, with purpose, access, retention, deletion constraints, and data processor recorded for each flow — is maintained in [`docs/privacy-data-flow.md`](./privacy-data-flow.md) (backlog #146). That map is the authoritative inventory; this policy summarises the retention and deletion rules and must be kept consistent with it.
+VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchain. This document describes what data the system is designed to collect, where it is stored, how long it is retained, and what mechanisms exist to support data-subject requests.
+
+The document is written with reference to frameworks such as GDPR, HIPAA, and equivalent regulations as **design considerations**. It does not assert that any of those frameworks apply to a given deployment or that their requirements are met. Determining applicability and compliance is the responsibility of the deploying organisation and its legal/compliance advisors.
 
 ---
 
@@ -29,13 +49,14 @@ For what a public verification lookup reveals and how it maps to these fields, s
 | Issuer registry | Authorized issuer public keys |
 | Contract events | Mint, revoke, issuer-add/remove events |
 
-**Retention:** Permanent by design. Blockchain data is immutable and cannot be deleted.
+**Retention:** Permanent by design. Blockchain data written to the Stellar/Soroban ledger is immutable and **cannot be deleted or erased** by VacciChain or by any participant. This is a hard technical limitation, not a policy choice.
 
-**Compliance note:** Because on-chain data cannot be erased, VacciChain minimises personal data written to the chain. Patient identity is represented only by a Stellar public key (pseudonymous). No names, dates of birth, or contact details are stored on-chain. Issuers must not include additional PII in the `vaccine_name` or other fields.
+**Data minimisation:** Because on-chain data cannot be erased, VacciChain is designed to minimise personal data written to the chain. Patient identity is represented only by a Stellar public key (pseudonymous). No names, dates of birth, or contact details are intended to be stored on-chain. Issuers must not include additional PII in the `vaccine_name` or other fields.
 
-**Public-chain data is not private.** Everything written to the Stellar/Soroban ledger — including the pseudonymous patient address, `vaccine_name`, `date_administered`, issuer key, and all contract events — is publicly readable by anyone, forever. Pseudonymity is not anonymity: a public key can be correlated with other on-chain activity and, once linked to a person, all associated records become linkable. Patients and issuers must treat on-chain records as public disclosures and must not rely on the chain to keep any data confidential.
+**Public-chain data is not private.** Everything written to the Stellar/Soroban ledger — including the pseudonymous patient address, `vaccine_name`, `date_administered`, issuer key, and all contract events — is publicly readable by anyone, permanently. **Pseudonymity is not anonymity:** a public key can be correlated with other on-chain activity and, once linked to a person, all associated records become linkable to that person. Patients and issuers must treat on-chain records as public disclosures and must not rely on the chain to keep any data confidential.
 
 **Data subject requests:** Deletion of on-chain records is technically impossible. Issuers may *revoke* a vaccination record (setting its status to revoked), which removes its clinical validity while the pseudonymous record remains on-chain. Patients should be informed of this limitation at enrolment. The full analysis of erasure limits — including why revocation is not erasure, what remains linkable after revocation, and the mitigations that apply — is set out in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).
+**Data subject requests:** Deletion of on-chain records is technically impossible. Issuers may *revoke* a vaccination record (setting its status to revoked), which removes its clinical validity while the pseudonymous record remains on-chain and publicly readable. Patients must be informed of this limitation before consenting to on-chain issuance.
 
 #### 2.1.1 On-Chain Field Policy (Privacy-Safe Schema)
 
@@ -72,7 +93,7 @@ Every field written to immutable contract state is classified below. The guiding
 - **Free-text fields of any kind** — all string fields must be validated against fixed enumerations or public keys.
 - **IP addresses, device identifiers, or geolocation** in events or calldata.
 
-**Enforcement:** Contract entry points must reject any argument outside the allow-listed schema (unknown enum values, malformed keys, over-length strings). Off-chain services must not pass prohibited data into contract calls. Any schema change requires a new privacy review (Section 7).
+**Enforcement:** Contract entry points must reject any argument outside the allow-listed schema (unknown enum values, malformed keys, over-length strings). Off-chain services must not pass prohibited data into contract calls. Any schema change requires a new privacy review (Section 8).
 
 #### 2.1.2 Residual Linkability Risks
 
@@ -90,17 +111,17 @@ These risks cannot be fully eliminated on a public immutable ledger. They are di
 
 #### 2.1.3 Privacy Review Sign-Off
 
-The minimized on-chain schema in 2.1.1 and the residual risk assessment in 2.1.2 have been reviewed and approved under backlog item #76.
+The minimized on-chain schema in 2.1.1 and the residual risk assessment in 2.1.2 were reviewed internally under backlog item #76.
 
 | Item | Status |
 |---|---|
-| Field classification complete (public-safe / pseudonymous / prohibited) | ✅ Approved |
-| Patient names, contact data, and unnecessary clinical details excluded | ✅ Approved |
-| Residual linkability risks documented | ✅ Approved |
-| Schema minimization approved for implementation | ✅ Approved |
+| Field classification complete (public-safe / pseudonymous / prohibited) | ✅ Internal review complete |
+| Patient names, contact data, and unnecessary clinical details excluded | ✅ Internal review complete |
+| Residual linkability risks documented | ✅ Internal review complete |
+| Schema minimization approved for implementation | ✅ Internal review complete |
 
-> **Reviewer:** Privacy review (backlog #76) · **Date:** 2026-04-28
-> Any addition of a new on-chain field, event payload, or free-text value requires re-review and sign-off before deployment.
+> **Reviewer:** Internal privacy review (backlog #76) · **Date:** 2026-04-28
+> This is an internal engineering/privacy review, **not** a legal or compliance approval. Any addition of a new on-chain field, event payload, or free-text value requires re-review and sign-off before deployment, and the overall policy remains subject to legal/compliance review (Section 8).
 
 **Stakeholder approval of the public-chain model (backlog #215):** The privacy impact assessment for immutable records evaluates whether linking wallet addresses to vaccination data on a public ledger is acceptable. Product and legal stakeholders must record their approval (or rejection) of the current public-chain model in that assessment before mainnet. Until that approval is recorded, the public-chain model is **not** approved for production use, and this policy remains a draft.
 
@@ -130,6 +151,7 @@ node backend/scripts/purge_audit_log.mjs --older-than 730
 Implementation: `backend/scripts/purge_audit_log.mjs` (referenced by this policy but not yet present in the repository, see `backend/scripts/`).
 
 **Privacy note (pending counsel review):** Audit logs may contain IP addresses, which are generally treated as personal data under EU data-protection law. Logs must be stored with access controls (read: security team only) and must not be shared with third parties without a lawful basis. Whether the 2-year retention period is appropriate for each deployment jurisdiction is an open finding in [`docs/compliance-assessment.md`](./compliance-assessment.md).
+**Personal data note:** Audit logs may contain IP addresses, which may be personal data under applicable law. Logs must be stored with access controls (read: security team only). Logs must not be shared with third parties without a lawful basis. Whether and how GDPR, HIPAA, or other rules apply to these logs is a matter for legal review.
 
 ---
 
@@ -160,6 +182,8 @@ The backend indexer caches on-chain events in a local SQLite database to serve f
 ### 2.5 Consent & Allowlist Records
 
 VacciChain does not maintain a separate consent database. Consent is expressed on-chain through the patient **allowlist** and is enforced by the contract at the issuance boundary. Issuers remain responsible for obtaining and recording informed consent in accordance with applicable law before requesting an issuance.
+
+**Consent must disclose public immutable disclosure.** Because issuance writes to a public, permanent ledger, any consent relied on for on-chain issuance must specifically disclose that the record (including the pseudonymous patient address, vaccine code, administration date, issuer key, and status) will be publicly readable forever and cannot be erased. Consent that does not disclose this is not sufficient for on-chain issuance. Whether such consent satisfies any particular legal standard is a question for legal review.
 
 #### 2.5.1 Allowlist / consent state machine
 
@@ -193,6 +217,7 @@ Public verification deliberately omits fields that are not required to prove a v
 Only the pseudonymous patient address, `vaccine_name`, `date_administered`, issuer key, and record status (valid/revoked) are exposed.
 
 **Recommendation (pending counsel review):** Issuers should maintain their own consent records for the period required by the law applicable to them, in addition to the on-chain allowlist state. A 6-year period is commonly cited for US healthcare records, but the correct period depends on jurisdiction and record type and must be confirmed in [`docs/compliance-assessment.md`](./compliance-assessment.md).
+**Recommendation:** Issuers should maintain their own consent records for a period determined by their legal/compliance advisors (for example, HIPAA-aligned retention periods where HIPAA applies, or as required by local law), in addition to the on-chain allowlist state.
 
 ---
 
@@ -335,6 +360,10 @@ The table below is a quick-reference summary of what can and cannot be deleted f
 | Public chain state (Stellar / Soroban) | **No** | Immutable and permanent. Only revocation is possible; pseudonymous records remain publicly readable forever. |
 | Operational data (nonces, JWT state, temp files) | Automatic | Expires within ≤ 1 hour (nonces 5 minutes); no manual purge required. |
 **Approval:** This retention schedule must be reviewed and approved by the legal/compliance advisor (see section 7) before mainnet. Any change to a retention period requires re-approval. On-chain retention is permanent and is outside the scope of this schedule; the mitigations that compensate for it are defined in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).
+| Compliance audit trail | Separate compliance log (outside main audit log) | 6 years (intended HIPAA-aligned period, subject to legal review) | **Never** deleted by automated jobs; manual, approved deletion only. |
+| Recovery records | Backups / restore snapshots | 90 days rolling | **Never** deleted by automated retention jobs; expired only via the approved backup-rotation process. |
+
+**Approval:** This retention schedule must be reviewed and approved by the legal/compliance advisor (see section 8) before mainnet. Any change to a retention period requires re-approval.
 
 ### 3.1 Automated Retention Jobs
 
@@ -444,9 +473,9 @@ All API request/response payloads and UI-rendered payloads were reviewed against
 ---
 
 ## 4. Off-Chain Data Purge Mechanism
-=======
 
 For data subject deletion requests (the intended workflow for erasure-style requests; the legal applicability of any right to erasure is subject to the counsel assessment in [`docs/compliance-assessment.md`](./compliance-assessment.md)):
+For data subject deletion requests (for example, requests framed as a "right to erasure" under GDPR Article 17, where that framework applies):
 
 1. **Audit logs** — run `purge_audit_log.mjs` targeting the subject's public key:
    ```bash
@@ -457,9 +486,12 @@ For data subject deletion requests (the intended workflow for erasure-style requ
    node backend/scripts/purge_indexer.mjs --wallet <STELLAR_PUBLIC_KEY>
    ```
 3. **On-chain records** — cannot be deleted. Inform the data subject that pseudonymous on-chain records are permanent and remain linkable to their wallet address. Offer revocation as an alternative, and explain that revocation removes clinical validity but not the record itself (see the erasure-limits analysis in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md), backlog #215).
+3. **On-chain records** — **cannot be deleted.** Inform the data subject that pseudonymous on-chain records are permanent and publicly readable. Offer revocation as an alternative, and explain that revocation removes clinical validity but does not erase the record.
 4. **Issuer consent records** — handled by the issuing healthcare provider under their own data controller obligations.
 
 All purge operations must be logged in a separate compliance audit trail (outside the main audit log).
+
+**Limitation:** Because on-chain records cannot be erased, VacciChain cannot guarantee full erasure of a data subject's data. This limitation must be communicated to data subjects before they consent to on-chain issuance.
 
 ---
 
@@ -474,6 +506,7 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 | Sub-processor | Stellar Foundation (Horizon API) | Provides public blockchain infrastructure |
 
 **Open questions for counsel:** whether the platform operator is a controller, processor, or joint controller for on-chain writes; whether public-ledger publication constitutes a disclosure to third parties; and whether a data-processing agreement is required between issuers and the operator.
+These role descriptions are a design model. Actual controller/processor/sub-processor classification depends on the deployment and applicable law and must be confirmed by legal review.
 
 ---
 
@@ -485,6 +518,8 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 - TLS required in production (enforced at load balancer / reverse proxy level).
 - Secrets managed via environment variables; never logged.
 
+These are described security measures, not a security certification or guarantee.
+
 ---
 
 ## 7. Intended Legal Bases for Processing (provisional — not legal advice)
@@ -492,6 +527,11 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 > ⚠️ The table below records the **intended** legal bases for the design. It has **not** been validated by qualified counsel and must not be presented to users or regulators as a compliance position. The authoritative analysis will live in [`docs/compliance-assessment.md`](./compliance-assessment.md).
 
 | Processing activity | Intended legal basis (to be confirmed) |
+## 7. Legal Basis for Processing (Design Considerations)
+
+The table below lists *intended* legal bases for consideration where GDPR applies. It is not a legal determination and must be confirmed by a qualified legal/compliance advisor for each deployment.
+
+| Processing activity | Intended legal basis (subject to legal review) |
 |---|---|
 | Issuing vaccination records | Vital interests or explicit consent |
 | Patient allowlisting / consent grant & revoke | Explicit consent |
@@ -534,6 +574,9 @@ The data-flow and deletion map in [`docs/privacy-data-flow.md`](./privacy-data-f
 > ⚠️ **This policy must be reviewed and approved by a qualified legal/compliance advisor before mainnet deployment.** The review should cover GDPR (EU), HIPAA (US), and any jurisdiction-specific health data regulations applicable to the deployment region.
 >
 > The review must also confirm that product and legal stakeholders have approved the current public-chain model in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215). If that approval is withheld or qualified, on-chain issuance must not be enabled until the assessment is updated and re-approved.
+> ⚠️ **This policy must be reviewed and approved by a qualified legal/compliance advisor before any production or mainnet deployment.** The review should cover GDPR (EU), HIPAA (US), and any jurisdiction-specific health data regulations applicable to the deployment region.
+>
+> **This document is not legal advice.** It describes intended system behaviour and design considerations only. It does not state or imply that VacciChain is certified, accredited, or compliant with GDPR, HIPAA, or any other regulatory framework. No such compliance should be claimed or relied upon until a qualified legal/compliance advisor has reviewed the implementation and approved this policy in writing.
 
 ---
 

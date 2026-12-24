@@ -7,15 +7,20 @@
 VacciChain is a reference implementation that lets organizations issue vaccination records as non-transferable NFTs (soulbound tokens) on the Stellar network via Soroban smart contracts. Patients hold records in their Stellar wallets. Third parties can verify status on-chain without a central database.
 
 > **Compliance status:** VacciChain is **not** certified or approved for production healthcare use, and makes no claim of compliance with HIPAA, GDPR, or any other health-data or privacy regulation. A jurisdictional and data-protection assessment is tracked in [docs/compliance-assessment.md](docs/compliance-assessment.md); see also the [Privacy Policy](docs/privacy-policy.md). Do not deploy to mainnet with real patient data until that assessment is complete and signed off by qualified counsel.
+> Blockchain-based vaccination records on Stellar — soulbound, non-transferable, and verifiable on-chain.
+
+VacciChain lets governments and healthcare providers issue vaccination records as non-transferable NFTs (soulbound tokens) on the Stellar network via Soroban smart contracts. Patients hold records in their Stellar wallets. Schools, employers, and border agencies can query vaccination status on-chain without relying on a central database.
+
+Records are immutable once written to the contract and cannot be transferred between wallets. VacciChain does **not** verify the truthfulness of the data an issuer supplies, and the integrity of records depends on the security of issuer and admin keys. See [Limitations and Disclaimers](#️-limitations-and-disclaimers).
 
 ---
 
 ##  Features
 
--  **Issuer-gated minting** — only authorized healthcare providers can issue vaccination NFTs
--  **Soulbound tokens** — all transfer attempts are reverted at the contract level
--  **On-chain verification** — any third party can verify a wallet's vaccination status publicly
--  **SEP-10 authentication** — Stellar Web Auth for secure, replay-protected sessions
+-  **Issuer-gated minting** — only addresses authorized by the contract admin can issue vaccination NFTs
+-  **Soulbound tokens** — transfer attempts are reverted at the contract level
+-  **On-chain verification** — any third party can query the vaccination records associated with a wallet address
+-  **SEP-10 authentication** — Stellar Web Auth challenges with expiry and single-use nonces for replay-resistant sessions
 -  **Analytics service** — vaccination rates, issuer activity, and anomaly detection
 -  **Fully dockerized** — one command to spin up the entire stack
 
@@ -248,6 +253,8 @@ issuer_address   →  bool (authorized)
 - No reentrancy patterns — single-entry invocation model
 - Safe arithmetic throughout
 - All critical actions emit on-chain events
+
+These controls constrain how records are written and transferred. They do not validate whether the vaccine, date, or issuer-supplied details are factually correct, and they do not protect against compromise of an authorized issuer or admin key.
 
 ---
 
@@ -541,8 +548,10 @@ For the cross-service test strategy — what is validated at unit, contract, int
 
 ##  Security Notes
 
-- **Security headers** — Comprehensive CSP, X-Frame-Options, and other headers protect against XSS, clickjacking, and MIME sniffing attacks (see [docs/security-headers.md](docs/security-headers.md))
-- Soulbound enforcement is at the **contract level** — no UI or backend can bypass it
+The following controls are implemented in the current codebase:
+
+- **Security headers** — CSP, X-Frame-Options, and other headers are configured to mitigate XSS, clickjacking, and MIME sniffing (see [docs/security-headers.md](docs/security-headers.md))
+- Soulbound enforcement is at the **contract level** — transfer calls revert in the contract, so no UI or backend can move a token
 - Issuer authorization is **on-chain** — adding/removing issuers requires an admin-signed contract call
 - SEP-10 challenges expire after 5 minutes and are single-use
 - JWTs are short-lived (1 hour) and scoped by role (`patient` | `issuer`)
@@ -563,6 +572,20 @@ For the cross-service test strategy — what is validated at unit, contract, int
 When reporting, share only what is necessary to reproduce and triage the issue — a description of the affected component, the impact, and minimal reproduction steps. **Never include real patient data, vaccination records, wallet secret keys, JWTs, or other credentials.** Use testnet accounts and synthetic data in any proof of concept.
 
 We aim to acknowledge reports within 2 business days, complete initial triage within 5 business days, and coordinate disclosure within 90 days of the report (sooner once a fix is released). See [SECURITY.md](SECURITY.md) for the full process.
+- Contract events are emitted for critical actions and can be indexed for audit trails
+
+These controls reduce specific classes of misuse but are not a guarantee of overall system security. In particular, anyone holding an authorized issuer or admin secret key can mint or revoke records, and the contract cannot detect incorrect data supplied by an authorized issuer.
+
+---
+
+## 🛡️ Limitations and Disclaimers
+
+- **Not certified or regulator-approved.** VacciChain is not certified, accredited, or approved by any regulator or public health authority. Nothing in this repository or its documentation should be read as a claim of regulatory compliance (for example HIPAA, GDPR, or national immunization registry requirements).
+- **Data truthfulness is not verified.** The contract records what an authorized issuer submits. It does not confirm that a vaccination occurred, that the vaccine or date is accurate, or that the issuer followed clinical or legal requirements.
+- **Key security is the trust anchor.** Record integrity depends on the operational security of issuer and admin keys. A compromised authorized key can issue or revoke records.
+- **On-chain data is public and pseudonymous.** Wallet addresses and vaccination metadata written to the contract are visible to anyone. They are pseudonymous, not anonymous, and may be linkable to individuals through other data.
+- **Legal and compliance review is required.** Deploying VacciChain for real-world use requires review by qualified legal and compliance stakeholders in each jurisdiction, including data protection, medical record, and accessibility obligations.
+- **Testnet and demo environments are not production.** Demo and staging environments run on Stellar Testnet and are reset periodically; do not store real patient data in them.
 
 ---
 
@@ -579,5 +602,6 @@ MIT © VacciChain Contributors
 | v0.1 — Testnet MVP | 2026-06-30 | Core contract, backend, frontend, CI |
 | v0.2 — Security Hardening | 2026-09-30 | Auth hardening, audit, onboarding |
 | v1.0 — Mainnet Launch | 2026-12-31 | Production deployment (gated on completed compliance assessment — see [docs/compliance-assessment.md](docs/compliance-assessment.md)) |
+| v1.0 — Mainnet Launch | 2026-12-31 | Production deployment, legal and compliance review |
 
 See [docs/roadmap.md](docs/roadmap.md) for full milestone details, success criteria, and issue triage.

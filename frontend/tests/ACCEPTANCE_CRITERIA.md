@@ -254,6 +254,8 @@ test('should not execute script tags from API response in vaccine name', async (
 
 **Status**: IMPLEMENTED ✅
 
+**Note**: These tests verify rendering behavior for the listed payloads in real browsers. They are an engineering check and do not constitute a security audit, certification, or compliance attestation.
+
 **Technology**: Playwright
 
 **Configuration**: `playwright.config.js`
@@ -385,6 +387,8 @@ Tests automatically run via GitHub Actions:
 
 ## XSS Attack Vectors Tested
 
+The vectors below are the ones exercised by this suite. Coverage of these vectors does not imply protection against other or future attack techniques.
+
 ### Script-based Attacks
 - ✅ `<script>alert("XSS")</script>`
 - ✅ `<script src="http://evil.com/xss.js"></script>`
@@ -415,23 +419,25 @@ Tests automatically run via GitHub Actions:
 
 ---
 
-## Security Best Practices Verified
+## Security Behaviors Observed in the Tested Scenarios
 
-1. ✅ **React's Default Escaping**: All tests confirm React's built-in XSS protection works
-2. ✅ **No dangerouslySetInnerHTML**: Verified no unsafe HTML rendering
-3. ✅ **Text Content Only**: All user data rendered as text nodes
-4. ✅ **Input Validation**: Forms accept but don't execute malicious input
-5. ✅ **API Response Handling**: Server responses safely rendered
-6. ✅ **URL Parameter Sanitization**: Query strings properly escaped
-7. ✅ **Event Handler Prevention**: No inline event handlers executed
+The following behaviors were observed for the specific payloads and scenarios covered by this suite. They describe tested behavior only and are not a guarantee against all possible XSS attacks or other vulnerabilities.
+
+1. ✅ **React's Default Escaping**: In the tested scenarios, React's built-in escaping rendered user data as text
+2. ✅ **No dangerouslySetInnerHTML**: Verified in the tested components that no unsafe HTML rendering is used
+3. ✅ **Text Content Only**: Tested user data was rendered as text nodes
+4. ✅ **Input Validation**: Tested forms accepted but did not execute the malicious input used in the tests
+5. ✅ **API Response Handling**: Tested API responses were rendered as text
+6. ✅ **URL Parameter Sanitization**: Tested query strings were escaped
+7. ✅ **Event Handler Prevention**: Tested inline event handlers were not executed
 
 ---
 
 ## Conclusion
 
-✅ **ALL ACCEPTANCE CRITERIA MET**
+✅ **ALL ACCEPTANCE CRITERIA MET (for the tested scenarios)**
 
-The XSS security test suite comprehensively verifies that:
+The XSS security test suite verifies, for the payloads and scenarios listed above, that:
 1. ✅ Vaccine names with `<script>` tags are rendered as text
 2. ✅ Wallet addresses with HTML entities are properly escaped
 3. ✅ NFTCard does not use dangerouslySetInnerHTML
@@ -439,7 +445,7 @@ The XSS security test suite comprehensively verifies that:
 5. ✅ Tests run in real browser environments (Playwright)
 
 **Additional Value Delivered**:
-- 600+ lines of comprehensive test coverage
+- 600+ lines of test coverage
 - Multiple browser and device testing
 - CI/CD integration with GitHub Actions
 - Detailed documentation and quick start guides
@@ -447,7 +453,9 @@ The XSS security test suite comprehensively verifies that:
 - Edge case and interaction testing
 - Performance and debugging tools
 
-**Security Posture**: The VacciChain frontend is protected against common XSS attack vectors, with automated testing to prevent regressions.
+**Security Posture (Scope of These Tests)**: Within the tested scenarios, the VacciChain frontend rendered the listed XSS payloads as text and did not execute them, with automated tests to help detect regressions in those scenarios. This suite covers only the vectors enumerated in this document; it does not establish that the application is free of XSS or other vulnerabilities, and it is not a security audit, certification, or regulatory compliance attestation.
+
+**Note on Scope**: Passing these tests is an engineering check of the implemented behavior for the listed scenarios. It is not a legal, security-audit, or compliance attestation, and it should not be cited as evidence of certification or regulatory compliance.
 
 ---
 
@@ -465,13 +473,14 @@ The XSS security test suite comprehensively verifies that:
 
 - 🔄 Weekly: Review test results in CI/CD
 - 🔄 Monthly: Review and update XSS payloads
-- 🔄 Quarterly: Security audit and test enhancement
-- 🔄 Annually: Full security review and update
+- 🔄 Quarterly: Review test coverage and add new scenarios
+- 🔄 Annually: Review test suite and documentation
 
 ---
 
-**Document Version**: 1.0  
+**Document Version**: 1.1  
 **Last Updated**: 2026-05-28  
-**Status**: ✅ ALL CRITERIA MET  
+**Status**: ✅ ALL CRITERIA MET (for the tested scenarios)  
 **Test Framework**: Playwright v1.60.0  
-**Browser Coverage**: Chromium, Firefox, WebKit, Mobile
+**Browser Coverage**: Chromium, Firefox, WebKit, Mobile  
+**Scope Note**: This document describes engineering test coverage only. It is not a security audit, certification, or regulatory compliance attestation.
