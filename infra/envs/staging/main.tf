@@ -15,6 +15,15 @@ terraform {
 
 provider "aws" {
   region = var.aws_region
+
+  default_tags {
+    tags = {
+      Environment = "staging"
+      Project     = "vaccichain"
+      ManagedBy   = "terraform"
+      CostCenter  = "vaccichain-staging"
+    }
+  }
 }
 
 variable "aws_account_id" {
@@ -252,6 +261,24 @@ variable "break_glass_role_arn" {
   type        = string
   default     = ""
   description = "Optional ARN of the staging break-glass role used for audited emergency access."
+# Cost governance (backlog #129).
+variable "monthly_budget_amount" {
+  type        = number
+  default     = 300
+  description = "Monthly USD budget for the staging environment."
+  validation {
+    condition     = var.monthly_budget_amount > 0
+    error_message = "monthly_budget_amount must be greater than zero."
+  }
+}
+
+variable "budget_owner_email" {
+  type        = string
+  description = "Email address of the accountable owner receiving budget and anomaly notifications."
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.budget_owner_email))
+    error_message = "budget_owner_email must be a valid email address."
+  }
 }
 
 locals {
@@ -529,3 +556,67 @@ output "tls_policy" { value = var.tls_policy }
 output "secret_scope" { value = var.secret_scope }
 
 output "parity_allowlist" { value = local.parity_allowlist }
+# ---------------------------------------------------------------------------
+# Cost governance (backlog #129)
+# ---------------------------------------------------------------------------
+
+resource "aws_sns_topic" "cost_alerts" {
+  name = "vaccichain-${local.env}-cost-alerts"
+}
+
+resource "aws_sns_topic_subscription" "cost_alerts_owner" {
+  topic_arn = aws_sns_topic.cost_alerts.arn
+  protocol  = "email"
+  endpoint  = var.budget_owner_email
+}
+
+locals {
+  budget_thresholds = [
+    { type = "ACTUAL", amount = 50 },
+    { type = "ACTUAL", amount = 80 },
+    { type = "ACTUAL", amount = 100 },
+    { type = "FORECASTED", amount = 100 },
+  ]
+
+  cost_budgets = {
+    ecs        = { limit = var.monthly_budget_amount * 0.5, filter = "Amazon Elastic Container Service" }
+    efs        = { limit = var.monthly_budget_amount * 0.1, filter = "Amazon Elastic File System" }
+    nat        = { limit = var.monthly_budget_amount * 0.15, filter = "Amazon Virtual Private Cloud" }
+    logging    = { limit = var.monthly_budget_amount * 0.1, filter = "Amazon CloudWatch" }
+    monitoring = { limit = var.monthly_budget_amount * 0.15, filter = "Amazon CloudWatch" }
+  }
+}
+
+resource "aws_budgets_budget" "cost" {
+  for_each = local.cost_budgets
+
+  name         = "vaccichain-${local.env}-${each.key}"
+  budget_type  = "COST"
+  limit_amount = format("%.2f", each.value.limit)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  cost_filter {
+    name   = "Service"
+    values = [each.value.filter]
+  }
+
+  cost_filter {
+    name   = "TagKeyValue"
+    values = ["user:Environment$staging"]
+  }
+
+  dynamic "notification" {
+    for_each = local.budget_thresholds
+    content {
+      comparison_operator        = "GREATER_THAN"
+      threshold                  = notification.value.amount
+      threshold_type             = notification.value.type
+      notification_type          = "ACTUAL"
+      subscriber_sns_topic_arns  = [aws_sns_topic.cost_alerts.arn]
+      subscriber_email_addresses = [var.budget_owner_email]
+    }
+  }
+}
+
+output "cost_alerts_topic_arn" { value = aws_sns_topic.cost_alerts.arn }

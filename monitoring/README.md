@@ -36,6 +36,37 @@ Beyond basic availability, the stack tracks the following service-level indicato
 
 Every alert must carry `owner`, `severity`, and `runbook_url` labels (see `alertmanager.yml` routing and `prometheus/alerts.yml`). Alerts missing any of these labels fail CI validation.
 
+## Infrastructure cost budgets and anomaly alerts
+
+Cost budgets are defined per environment in `infrastructure/cost/budgets.yml` (see the [cost budget runbook](runbooks/cost-budget.md) for the full procedure). They cover ECS scaling, EFS storage, NAT gateway data processing, CloudWatch logging ingestion, and monitoring (Prometheus/Grafana) storage.
+
+### Budgets and allocation tags
+
+| Environment | Monthly budget | Alert thresholds | Accountable owner |
+|---|---|---|---|
+| `staging` | $150 | 50% (forecast), 80% (actual), 100% (actual) | Platform On-call |
+| `production` | $600 | 50% (forecast), 80% (actual), 100% (actual) | Platform Lead |
+
+Every billable resource must carry the cost allocation tags `Project=VacciChain`, `Environment=<env>`, `Component=<service>`, and `Owner=<team>`. Resources missing any of these tags are flagged by the weekly tag-compliance check and reported to the accountable owner.
+
+### Budget alert routing and escalation
+
+Budget alerts are emitted as `CostBudgetThresholdExceeded` (warning at 80%, critical at 100%) and `CostAnomalyDetected` (warning) by the cost monitoring job, and are routed through the same Alertmanager instance as the uptime alerts. Each alert carries `owner`, `severity`, `runbook_url`, `environment`, and `budget_name` labels.
+
+| Stage | Trigger | Route | Action |
+|---|---|---|---|
+| 1. Notify | 50% forecast or 80% actual | Slack `#cost-alerts` + email to accountable owner | Owner reviews the cost breakdown within 2 business days |
+| 2. Escalate | 100% actual or anomaly > 25% day-over-day | PagerDuty (accountable owner) + Slack `#cost-alerts` | Owner acknowledges within 1 business day and opens a cost review ticket |
+| 3. Review | Any stage 2 escalation | Weekly cost review meeting | Owner documents root cause, remediation, and budget adjustment in the ticket |
+
+### Accountable owner review procedure
+
+1. **Acknowledge** the alert and confirm the affected environment, component, and budget line in the cost dashboard.
+2. **Attribute** the spend using the allocation tags; untagged spend is treated as an incident and assigned to the owning team.
+3. **Investigate** the top cost drivers (ECS task count/size, EFS growth, NAT data processing, log retention, monitoring retention) and compare against the previous period.
+4. **Remediate** with the least invasive change first (e.g. right-size tasks, shorten log retention, enable EFS lifecycle policies) and record the action in the cost review ticket.
+5. **Close out** by updating the budget or thresholds in `infrastructure/cost/budgets.yml` if the change is permanent, and confirming the next billing cycle stays within budget.
+
 ## Failure-injection testing (non-production)
 
 Alerts are validated with controlled failure injection in a non-production environment before being promoted. Never run these against production.

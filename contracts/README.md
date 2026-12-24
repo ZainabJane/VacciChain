@@ -589,6 +589,12 @@ Residual linkability risks (e.g., correlating a wallet address with off-chain re
 - Rust toolchain with `wasm32-unknown-unknown` target (pinned version)
 - Soroban CLI tools (version matching the pinned SDK)
 
+For clean-machine installation of these toolchains (including platform caveats for
+Linux, macOS, and Windows/WSL), follow the canonical
+[local setup guide](../README.md#local-setup) in the top-level README. That guide is
+the single source of truth for toolchain versions, environment variables, and test
+commands; this section only summarizes the contract-specific steps.
+
 ### Building the Contract
 
 ```bash
@@ -635,6 +641,10 @@ make test
 # Or manually:
 cargo test
 ```
+
+The full set of repository-wide checks (frontend, backend, Python service, contract,
+and Docker) is documented in the [local setup guide](../README.md#local-setup). Use
+that guide when validating a clean environment.
 
 ### Test Coverage
 
@@ -683,12 +693,17 @@ Validation performed before any transaction is submitted:
 ### Testnet Deployment
 
 ```bash
-# Set environment variables
+# Set environment variables (see the canonical environment reference in
+# the top-level README's local setup guide for the full list)
 export ADMIN_SECRET_KEY="your_admin_secret_key"
 
 # Deploy to testnet (network is mandatory)
 make deploy NETWORK=testnet
 ```
+
+Environment variable names and required values are defined once in the
+[local setup guide](../README.md#local-setup); do not introduce contract-specific
+aliases here.
 
 ### Mainnet Deployment
 

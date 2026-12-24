@@ -219,6 +219,71 @@ for SECRET in JWT_SECRET ADMIN_SECRET_KEY SEP10_SERVER_KEY ISSUER_SECRET_KEY VAC
 done
 ```
 
+## Cost budgets and anomaly alerts
+
+Every environment is bounded by an AWS Budgets monthly cost budget with
+cost-allocation tags applied to all taggable resources. Budgets are defined in
+`modules/budget` and instantiated per environment in `envs/<env>/budget.tf`.
+
+### Per-environment budgets
+
+| Environment | Monthly budget (USD) | Alert thresholds | Accountable owner |
+| ----------- | -------------------- | ---------------- | ----------------- |
+| `staging`   | 300                  | 50%, 80%, 100% forecast, 100% actual | Platform Engineering on-call (`platform-oncall@vaccichain.example`) |
+| `production`| 1500                 | 50%, 80%, 100% forecast, 100% actual | Platform Engineering lead (`platform-lead@vaccichain.example`) |
+
+Budgets cover all services that drive infrastructure spend: ECS Fargate task
+hours and autoscaling, EFS storage and throughput, NAT gateway hours and data
+processing, CloudWatch Logs ingestion/retention, and CloudWatch alarms and
+dashboards.
+
+### Cost allocation tags
+
+All resources created by these modules carry the following tags (set via the
+`default_tags` provider block and the `cost_tags` variable):
+
+| Tag key       | Example value            | Purpose |
+| ------------- | ------------------------ | ------- |
+| `Project`     | `vaccichain`             | Groups all VacciChain spend |
+| `Environment` | `staging` / `production` | Splits spend per environment |
+| `Component`   | `ecs`, `efs`, `nat`, `logging`, `monitoring` | Attributes spend to a service boundary |
+| `CostCenter`  | `platform-engineering`   | Maps spend to the owning team |
+| `Owner`       | `platform-oncall`        | Identifies the accountable owner |
+
+Activate these tags as cost allocation tags in the Billing console (once per
+account) so they appear in Cost Explorer and budget filters.
+
+### Alert routing
+
+Budget and anomaly alerts publish to the SNS topic
+`vaccichain-<env>-cost-alerts` (created in `modules/budget`), which fans out to:
+
+- the accountable owner's email address (from `budget_alert_email`), and
+- the `#vaccichain-cost-alerts` Slack channel via the SNS → Chatbot subscription.
+
+Anomaly detection (AWS Cost Anomaly Detection) is configured per environment
+with a `$50` (staging) / `$200` (production) daily impact threshold and routes
+to the same topic.
+
+### Review and escalation procedure
+
+1. **Acknowledge** — the accountable owner acknowledges the SNS alert within
+   one business day and records it in the cost review log.
+2. **Triage** — use Cost Explorer filtered by `Environment` and `Component` to
+   identify the driver (ECS scaling, EFS growth, NAT data transfer, log
+   retention, or monitoring cardinality).
+3. **Mitigate** — apply the standard remediation for the component (e.g. lower
+   ECS `desired_count`/max capacity, tighten EFS lifecycle policy, review NAT
+   traffic, shorten CloudWatch Logs retention). Any change to infrastructure
+   goes through the normal plan/apply review flow.
+4. **Escalate** — a 100% actual or forecast breach, or an anomaly alert,
+   escalates to the platform lead and is reviewed in the next weekly platform
+   sync; repeated breaches trigger a budget adjustment PR.
+5. **Monthly review** — on the first business day of each month the platform
+   team reviews actual vs. budgeted spend per environment, updates the budget
+   values in `envs/<env>/budget.tf` if needed, and records the outcome in the
+   cost review log.
+
 ## Tear down
 
 ```bash

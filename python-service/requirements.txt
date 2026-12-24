@@ -8,3 +8,17 @@ apscheduler==3.10.4
 PyJWT==2.8.0
 slowapi==0.1.9
 flake8==7.0.0
+
+# Python service dependencies for the clean-machine setup guide (docs/setup-guide.md).
+# Install with a supported Python 3.11+ interpreter:
+#   python -m venv .venv && source .venv/bin/activate
+#   pip install --upgrade pip
+#   pip install -r python-service/requirements.txt
+# All packages are pinned to exact versions so clean-machine installs are reproducible.
+# Platform caveats:
+#   - Linux/macOS: the commands above work as written.
+#   - Windows: activate the venv with `.venv\Scripts\activate` instead of `source`.
+#   - If a wheel is unavailable for your platform/Python version, install build tools
+#     (e.g. `build-essential` on Debian/Ubuntu) before retrying pip.
+# Test credentials for the service are supplied via environment variables
+# (see docs/setup-guide.md); never commit real secrets to this repository.

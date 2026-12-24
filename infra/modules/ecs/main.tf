@@ -250,6 +250,13 @@ variable "enable_break_glass" {
   description = "Enable the break-glass emergency access role and its audit/alerting trail."
   type        = bool
   default     = true
+# Cost allocation tags applied to every taggable resource in this module so
+# ECS, EFS, logging and monitoring spend can be attributed in Cost Explorer
+# and matched by budget filters (see infra/modules/budgets).
+variable "tags" {
+  description = "Cost allocation tags (Environment, Project, Service, CostCenter, ...) merged into all taggable resources."
+  type        = map(string)
+  default     = {}
 }
 
 locals {
@@ -261,6 +268,14 @@ locals {
   # Break-glass alerts go to the dedicated topic when provided, otherwise to
   # the general alarm actions so emergency access is never silent.
   break_glass_alert_actions = var.break_glass_topic_arn != "" ? [var.break_glass_topic_arn] : var.alarm_actions
+  # Common cost allocation tags merged with caller-supplied tags.
+  common_tags = merge(
+    {
+      Project = "vaccichain"
+      Service = "ecs"
+    },
+    var.tags,
+  )
 }
 
 data "aws_region" "current" {}
@@ -273,6 +288,7 @@ resource "aws_ecs_cluster" "this" {
     name  = "containerInsights"
     value = "enabled"
   }
+  tags = merge(local.common_tags, { Service = "ecs-cluster" })
 }
 
 # ── IAM: task execution role ──────────────────────────────────────────────────
@@ -362,18 +378,21 @@ resource "aws_cloudwatch_log_group" "backend" {
   name              = "/ecs/${var.name}/backend"
   retention_in_days = 30
   kms_key_id        = aws_kms_key.logs.arn
+  tags              = merge(local.common_tags, { Service = "ecs-logging" })
 }
 
 resource "aws_cloudwatch_log_group" "frontend" {
   name              = "/ecs/${var.name}/frontend"
   retention_in_days = 30
   kms_key_id        = aws_kms_key.logs.arn
+  tags              = merge(local.common_tags, { Service = "ecs-logging" })
 }
 
 resource "aws_cloudwatch_log_group" "python_service" {
   name              = "/ecs/${var.name}/python-service"
   retention_in_days = 30
   kms_key_id        = aws_kms_key.logs.arn
+  tags              = merge(local.common_tags, { Service = "ecs-logging" })
 }
 
 # ── Security groups ───────────────────────────────────────────────────────────
@@ -445,6 +464,7 @@ resource "aws_lb" "this" {
   security_groups    = [aws_security_group.alb.id]
   subnets            = var.public_subnets
   drop_invalid_header_fields = true
+  tags               = merge(local.common_tags, { Service = "alb" })
 }
 
 resource "aws_lb_target_group" "backend" {
@@ -555,7 +575,7 @@ resource "aws_lb_listener_rule" "api" {
 resource "aws_efs_file_system" "db" {
   count     = var.persistence_backend == "sqlite-efs" ? 1 : 0
   encrypted = true
-  tags      = { Name = "${var.name}-db" }
+  tags      = merge(local.common_tags, { Name = "${var.name}-db", Service = "efs" })
 }
 
 resource "aws_efs_mount_target" "db" {
@@ -593,6 +613,7 @@ resource "aws_security_group" "db" {
 resource "aws_db_instance" "db" {
   count                     = var.persistence_backend == "postgres-rds" ? 1 : 0
   identifier                = "${var.name}-db"
+  tags                      = merge(local.common_tags, { Service = "rds" })
   engine                    = "postgres"
   engine_version            = "16"
   instance_class            = "db.t4g.medium"
@@ -621,6 +642,7 @@ resource "aws_ecs_task_definition" "backend" {
   memory                   = var.backend_memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
+  tags                     = merge(local.common_tags, { Service = "ecs-backend" })
 
   dynamic "volume" {
     for_each = var.persistence_backend == "sqlite-efs" ? [1] : []
@@ -684,6 +706,7 @@ resource "aws_ecs_service" "backend" {
   # SQLite over EFS supports only a single writer; scale out only with RDS.
   desired_count = var.persistence_backend == "sqlite-efs" ? 1 : var.desired_count
   launch_type   = "FARGATE"
+  tags          = merge(local.common_tags, { Service = "ecs-backend" })
 
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
@@ -720,6 +743,7 @@ resource "aws_ecs_task_definition" "frontend" {
   memory                   = var.frontend_memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
+  tags                     = merge(local.common_tags, { Service = "ecs-frontend" })
 
   container_definitions = jsonencode([{
     name      = "frontend"
@@ -751,6 +775,7 @@ resource "aws_ecs_service" "frontend" {
   task_definition = aws_ecs_task_definition.frontend.arn
   desired_count   = var.desired_count
   launch_type     = "FARGATE"
+  tags            = merge(local.common_tags, { Service = "ecs-frontend" })
 
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
@@ -783,6 +808,7 @@ resource "aws_ecs_task_definition" "analytics" {
   memory                   = var.analytics_memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
+  tags                     = merge(local.common_tags, { Service = "ecs-analytics" })
 
   container_definitions = jsonencode([{
     name      = "python-service"
@@ -819,6 +845,7 @@ resource "aws_ecs_service" "analytics" {
   task_definition = aws_ecs_task_definition.analytics.arn
   desired_count   = var.desired_count
   launch_type     = "FARGATE"
+  tags            = merge(local.common_tags, { Service = "ecs-analytics" })
 
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
@@ -910,6 +937,7 @@ output "cluster_name" { value = aws_ecs_cluster.this.name }
 output "backend_target_group_arn"        { value = aws_lb_target_group.backend.arn }
 output "backend_canary_target_group_arn" { value = aws_lb_target_group.backend_canary.arn }
 output "persistence_backend" { value = var.persistence_backend }
+output "cost_allocation_tags" { value = local.common_tags }
 output "database_endpoint" {
   value = var.persistence_backend == "postgres-rds" ? aws_db_instance.db[0].endpoint : null
 }

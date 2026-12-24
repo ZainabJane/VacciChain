@@ -6,15 +6,22 @@ flowchart LR
         A[Patient Wallet / Freighter]
         B[Issuer Wallet / Freighter]
         C[Third-party Verifier]
+        ADM[Admin Operator]
     end
 
     subgraph Frontend
         FFE[React UI]
+        ADMIN_UI[Admin Console]
     end
 
     subgraph Backend
         BBE[Express API]
+        AUTH[Auth / SEP-10]
+        CONSENT[Consent Service]
+        ONBOARD[Onboarding Service]
+        ADMIN_API[Admin API]
         DB[(Postgres / Audit Log)]
+        IDX[Indexer / Event Sync]
     end
 
     subgraph PythonService
@@ -29,16 +36,38 @@ flowchart LR
         SN[Stellar / Horizon]
     end
 
+    subgraph Infrastructure
+        INFRA[Docker Compose / Deployment]
+        MON[Monitoring / Health Checks]
+    end
+
     A -->|Connect / Sign| FFE
     B -->|Connect / Sign| FFE
+    ADM -->|Manage / Review| ADMIN_UI
     FFE -->|POST /auth/sep10 / /vaccination/issue| BBE
+    FFE -->|consent / onboarding flows| CONSENT
+    FFE -->|onboarding| ONBOARD
+    ADMIN_UI -->|admin operations| ADMIN_API
+    BBE --> AUTH
+    BBE --> CONSENT
+    BBE --> ONBOARD
+    BBE --> ADMIN_API
     BBE -->|invoke| SC
     BBE -->|query / store events| DB
+    IDX -->|poll / subscribe events| SN
+    IDX -->|persist indexed events| DB
     SC -->|submit tx| SN
     SN -->|contract state / events| SC
     PS -->|poll / webhook| BBE
+    PS -->|read analytics data| DB
     C -->|GET /verify/:wallet| BBE
     C -->|optional on-chain verification| SN
+    INFRA -->|hosts| Frontend
+    INFRA -->|hosts| Backend
+    INFRA -->|hosts| PythonService
+    MON -->|health / metrics| BBE
+    MON -->|health / metrics| PS
+    MON -->|health / metrics| IDX
 
     classDef external fill:#f9f,stroke:#333,stroke-width:1px
     class SN,SC external

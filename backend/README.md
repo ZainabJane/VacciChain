@@ -6,7 +6,23 @@ Node.js / Express API that bridges the frontend and the Soroban smart contract.
 
 Copy `../.env.example` to `.env` and fill in the required values. The backend validates all variables at startup via Zod and exits with a clear error if anything is missing.
 
-See the root [docs/configuration.md](../docs/configuration.md) for the full reference. The variables specific to this service are summarised below.
+The canonical, single-source-of-truth reference for every runtime variable (owner, default, validation rule, and secret classification) is the root [docs/configuration.md](../docs/configuration.md). The variables owned by this service are summarised below; if the two ever disagree, `docs/configuration.md` wins.
+
+### Backend-Owned Variables
+
+| Variable | Owner | Default | Validation rule | Secret? |
+|---|---|---|---|---|
+| `PORT` | backend | `3000` | integer, `1`–`65535` | No |
+| `NODE_ENV` | backend | `development` | one of `development`, `test`, `production` | No |
+| `DATABASE_URL` | backend | `sqlite://./data/index.db` | non-empty connection string; `postgres://`/`postgresql://` selects PostgreSQL | Yes (contains credentials) |
+| `SOROBAN_FEE` | backend | `100` | integer ≥ `100` (stroops) | No |
+| `SOROBAN_TIP` | backend | `0` | integer ≥ `0` (stroops) | No |
+| `STELLAR_RPC_URL` | backend | `https://soroban-testnet.stellar.org` | valid `https://` URL | No |
+| `CONTRACT_ID` | backend | — (required) | Soroban contract ID (`C...`, 56 chars) | No |
+| `INDEXER_POLL_INTERVAL_MS` | backend | `5000` | integer ≥ `1000` | No |
+| `LOG_LEVEL` | backend | `info` | one of `error`, `warn`, `info`, `debug` | No |
+
+Variables shared with the frontend, contract tooling, and infrastructure (for example `STELLAR_NETWORK` and the signing key used by the contract deployment scripts) are documented in the root reference with their owning component.
 
 ### Transaction Fees
 
@@ -30,12 +46,16 @@ A value of `500`–`10000` stroops is sufficient for most congestion events. Mon
 
 ## Running
 
+For a clean-machine walkthrough (toolchain installation, test credentials, starting dependencies, and running every check across the repository), follow the root [docs/setup.md](../docs/setup.md) onboarding guide. The backend-specific commands are:
+
 ```bash
 npm install
 npm run dev      # development (nodemon)
 npm start        # production
 npm test         # Jest test suite
 ```
+
+The backend requires Node.js 20+ and a reachable Soroban RPC endpoint. On Linux, `npm install` may need `build-essential` and `python3` for native SQLite bindings; on macOS the Xcode command line tools are sufficient. See the onboarding guide for platform caveats.
 
 ## Event Index Persistence
 
