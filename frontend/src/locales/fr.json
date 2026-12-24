@@ -1,6 +1,7 @@
 {
   "accessibility": {
     "skipToContent": "Aller au contenu principal",
+    "opensInNewTab": "(s'ouvre dans un nouvel onglet)",
     "announce": {
       "walletConnected": "Portefeuille connecté : {{address}}",
       "walletDisconnected": "Portefeuille déconnecté",
@@ -14,23 +15,41 @@
       "copyError": "Échec de la copie dans le presse-papiers"
     }
   },
+  "announcer": {
+    "walletConnected": "Portefeuille connecté : {{address}}",
+    "walletDisconnected": "Portefeuille déconnecté",
+    "walletError": "Échec de la connexion du portefeuille : {{message}}",
+    "mintSuccess": "NFT de vaccination émis. ID du jeton : {{tokenId}}",
+    "mintError": "Échec de l'émission : {{message}}",
+    "verifySuccess": "Vérification terminée : {{count}} dossier trouvé",
+    "verifySuccess_other": "Vérification terminée : {{count}} dossiers trouvés",
+    "verifyError": "Échec de la vérification : {{message}}",
+    "copySuccess": "Copié dans le presse-papiers",
+    "copyError": "Échec de la copie dans le presse-papiers"
+  },
   "network": {
     "configured": "Réseau configuré : {{network}}",
     "walletNetwork": "Réseau du portefeuille : {{network}}",
     "mismatchTitle": "Réseau du portefeuille incorrect",
     "mismatch": "Votre portefeuille est sur {{walletNetwork}}, mais cette application nécessite {{expectedNetwork}}. La soumission de transactions est bloquée.",
+    "mismatchRecovery": "Ouvrez Freighter, passez au réseau {{expectedNetwork}}, puis reconnectez votre portefeuille.",
     "recovery": "Ouvrez Freighter, passez au réseau {{expectedNetwork}}, puis reconnectez votre portefeuille.",
-    "blocked": "Impossible de signer : le réseau du portefeuille ne correspond pas au réseau configuré."
+    "blocked": "Impossible de signer : le réseau du portefeuille ne correspond pas au réseau configuré.",
+    "signingBlocked": "Impossible de signer : le réseau du portefeuille ne correspond pas au réseau configuré."
   },
   "links": {
     "opensInNewTab": "(s'ouvre dans un nouvel onglet)"
   },
   "asyncState": {
     "loading": "Chargement…",
+    "loadingAria": "Chargement en cours",
     "empty": "Aucune donnée disponible.",
     "partial": "Certaines données n'ont pas pu être chargées.",
+    "partialDetails": "Certaines données n'ont pas pu être chargées. Les résultats affichés peuvent être incomplets.",
     "error": "Échec du chargement des données : {{message}}",
+    "errorDetails": "Échec du chargement des données : {{message}}",
     "retry": "Réessayer",
+    "retryAria": "Réessayer le chargement des données",
     "retrying": "Nouvelle tentative…"
   },
   "degraded": {
@@ -120,10 +139,13 @@
     "confirmedHint": "La transaction a été confirmée sur le réseau.",
     "failedHint": "La transaction n'a pas abouti. Aucun dossier n'a été émis.",
     "expiredHint": "La confirmation a expiré avant d'aboutir. Le résultat est inconnu — ne supposez pas que la transaction a réussi.",
+    "networkError": "Erreur réseau lors de la soumission de la transaction. Vérifiez votre connexion puis réessayez.",
     "retry": "Réessayer",
     "support": "Contacter le support",
+    "contactSupport": "Contacter le support",
     "viewExplorer": "Voir sur l'explorateur Stellar ↗",
-    "explorerAriaLabel": "Voir la transaction {{hash}} sur l'explorateur Stellar (nouvel onglet)"
+    "explorerAriaLabel": "Voir la transaction {{hash}} sur l'explorateur Stellar (nouvel onglet)",
+    "explorerUnavailable": "L'explorateur Stellar n'est pas disponible pour le moment."
   },
   "consent": {
     "title": "Consentement et confidentialité",
@@ -144,8 +166,16 @@
     "revoke": "Révoquer le consentement",
     "grantConsequence": "En accordant votre consentement, les vérificateurs autorisés pourront consulter votre statut vaccinal.",
     "revokeConsequence": "En révoquant votre consentement, les vérificateurs ne pourront plus consulter votre statut vaccinal. Cette action peut être annulée plus tard.",
+    "consequences": {
+      "grant": "En accordant votre consentement, les vérificateurs autorisés pourront consulter votre statut vaccinal.",
+      "revoke": "En révoquant votre consentement, les vérificateurs ne pourront plus consulter votre statut vaccinal. Cette action peut être annulée plus tard."
+    },
     "confirmGrant": "Confirmer l'accord du consentement",
     "confirmRevoke": "Confirmer la révocation du consentement",
+    "confirm": {
+      "grant": "Confirmer l'accord du consentement",
+      "revoke": "Confirmer la révocation du consentement"
+    },
     "cancel": "Annuler",
     "updating": "Mise à jour…",
     "updated": "Consentement mis à jour.",
@@ -162,12 +192,14 @@
     "copied": "Lien copié dans le presse-papiers.",
     "copyFailed": "Impossible de copier automatiquement. Sélectionnez le lien ci-dessus et copiez-le manuellement.",
     "copyDenied": "L'accès au presse-papiers a été refusé. Sélectionnez le lien ci-dessus et copiez-le manuellement.",
+    "clipboardDenied": "L'accès au presse-papiers a été refusé. Sélectionnez le lien ci-dessus et copiez-le manuellement.",
     "close": "Fermer la fenêtre du QR code"
   },
   "patient": {
     "connectPrompt": "Connectez votre portefeuille pour voir vos dossiers.",
     "connectWallet": "Connecter le portefeuille",
     "title": "Mes dossiers de vaccination",
+    "recordCount_zero": "{{count}} dossier",
     "recordCount_one": "{{count}} dossier",
     "recordCount_other": "{{count}} dossiers",
     "wallet": "Portefeuille : {{address}}",
@@ -243,7 +275,9 @@
     "doseLabel": "Dose : {{dose}}"
   },
   "badge": {
+    "statusLabel": "Statut",
     "verified": "Vérifié : {{count}} dossier",
+    "verified_zero": "Vérifié : {{count}} dossier",
     "verified_other": "Vérifié : {{count}} dossiers",
     "notFound": "Aucun dossier trouvé",
     "revoked": "Certificat révoqué",

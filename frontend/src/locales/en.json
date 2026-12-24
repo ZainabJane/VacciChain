@@ -1,7 +1,28 @@
 {
   "accessibility": {
     "skipToContent": "Skip to main content",
+    "opensInNewTab": "(opens in new tab)",
+    "announce": {
+      "walletConnected": "Wallet connected: {{address}}",
+      "walletDisconnected": "Wallet disconnected",
+      "walletConnectionError": "Wallet connection failed: {{message}}",
+      "mintSuccess": "Vaccination NFT minted successfully. Token ID: {{tokenId}}",
+      "mintError": "Minting failed: {{message}}",
+      "verifySuccess": "Verification complete: {{count}} record found",
+      "verifySuccess_other": "Verification complete: {{count}} records found",
+      "verifyError": "Verification failed: {{message}}",
+      "copySuccess": "{{label}} copied to clipboard",
+      "copyError": "Could not copy {{label}} to clipboard"
+    }
+  },
+  "links": {
     "opensInNewTab": "(opens in new tab)"
+  },
+  "format": {
+    "date": "{{date, datetime}}",
+    "dateShort": "{{date, date}}",
+    "number": "{{value, number}}",
+    "listSeparator": ", "
   },
   "announcer": {
     "walletConnected": "Wallet connected: {{address}}",
@@ -21,7 +42,13 @@
     "mismatchTitle": "Network mismatch detected",
     "mismatchBody": "Your wallet is connected to {{walletNetwork}}, but this app is configured for {{configuredNetwork}}. Signing is disabled until the networks match.",
     "mismatchRecovery": "To continue, open your wallet extension, switch the network to {{configuredNetwork}}, then reconnect your wallet.",
-    "signingBlocked": "Transaction signing is blocked due to a network mismatch."
+    "signingBlocked": "Transaction signing is blocked due to a network mismatch.",
+    "mismatch": {
+      "title": "Network mismatch detected",
+      "body": "Your wallet is connected to {{walletNetwork}}, but this app is configured for {{configuredNetwork}}. Signing is disabled until the networks match.",
+      "recovery": "To continue, open your wallet extension, switch the network to {{configuredNetwork}}, then reconnect your wallet.",
+      "signingBlocked": "Transaction signing is blocked due to a network mismatch."
+    }
   },
   "asyncState": {
     "loading": "Loading…",
@@ -61,7 +88,10 @@
     "noRecords": "No vaccination records found.",
     "prevPage": "‹ Prev",
     "nextPage": "Next ›",
-    "pageOf": "Page {{page}} of {{total}}"
+    "pageOf": "Page {{page}} of {{total}}",
+    "retry": "Retry",
+    "retrying": "Retrying…",
+    "partial": "Some records could not be loaded."
   },
   "recordState": {
     "active": "Active",
@@ -94,6 +124,8 @@
     "submitting": "Minting…",
     "error": "Error: {{message}}",
     "success": "✅ Vaccination NFT minted! Token ID: {{tokenId}}",
+    "retry": "Retry",
+    "retrying": "Retrying…",
     "validation": {
       "nameFormat": "Use a vaccine name with letters, up to 256 characters. Avoid markup and control characters.",
       "dateFormat": "Use a real calendar date in YYYY-MM-DD format.",
@@ -110,13 +142,19 @@
     "placeholder": "Enter Stellar wallet address (G...)",
     "submit": "Verify",
     "checking": "Checking…",
-    "error": "Error: {{message}}"
+    "error": "Error: {{message}}",
+    "retry": "Retry",
+    "retrying": "Retrying…",
+    "empty": "No vaccination records found for this address."
   },
   "nftCard": {
     "date": "Date: {{date}}",
     "issuer": "Issuer: {{address}}",
     "dose": "Dose {{dose}}",
-    "doseOfSeries": "Dose {{dose}} of {{total}}"
+    "doseOfSeries": "Dose {{dose}} of {{total}}",
+    "dose_one": "Dose {{count}}",
+    "dose_other": "Dose {{count}}",
+    "doseLabel": "Dose number"
   },
   "badge": {
     "verified_one": "Verified: {{count}} Record",
@@ -126,6 +164,7 @@
     "revoked": "Certificate Revoked",
     "verifying": "Verifying Status...",
     "statusLabel": "Verification status: {{status}}",
+    "ariaLabel": "Verification status: {{status}}",
     "status": {
       "verified": "Verified",
       "notFound": "Not found",
@@ -204,7 +243,19 @@
         "title": "Wallet provider error",
         "description": "The wallet could not complete the request.",
         "nextStep": "Reload the page and try again. If the problem continues, contact support."
-      }
+      },
+      "missingExtension_title": "Freighter wallet not found",
+      "missingExtension_description": "The Freighter browser extension is not installed or is disabled.",
+      "missingExtension_nextStep": "Install Freighter from freighter.app, then reload this page and connect again.",
+      "rejected_title": "Connection request declined",
+      "rejected_description": "The connection request was declined in your wallet.",
+      "rejected_nextStep": "Open Freighter and approve the connection request, or click Connect to try again.",
+      "locked_title": "Wallet is locked",
+      "locked_description": "Freighter is locked and cannot approve requests right now.",
+      "locked_nextStep": "Unlock Freighter with your password, then retry the connection.",
+      "providerError_title": "Wallet provider error",
+      "providerError_description": "The wallet could not complete the request.",
+      "providerError_nextStep": "Reload the page and try again. If the problem continues, contact support."
     }
   },
   "transaction": {
@@ -222,22 +273,31 @@
     "retry": "Retry",
     "contactSupport": "Contact support",
     "viewExplorer": "View on Stellar Explorer ↗",
+    "explorerAriaLabel": "View transaction on Stellar Explorer (opens in new tab)",
     "explorerUnavailable": "An explorer link will appear once a valid transaction ID is available."
   },
   "consent": {
     "title": "Consent & Privacy",
+    "description": "Control whether verifiers can check your vaccination status.",
+    "loading": "Loading consent status…",
     "statusLabel": "Current consent status",
     "status": {
       "granted": "Consent granted",
       "revoked": "Consent revoked",
       "none": "No consent on record"
     },
+    "status_granted": "Consent granted",
+    "status_revoked": "Consent revoked",
+    "status_none": "No consent on record",
     "scopeLabel": "What you are sharing",
     "scope": {
       "records": "Vaccination records",
       "issuer": "Issuing organization",
       "dates": "Vaccination dates"
     },
+    "scope_records": "Vaccination records",
+    "scope_issuer": "Issuing organization",
+    "scope_dates": "Vaccination dates",
     "consequences": {
       "grant": "Granting consent lets verifiers check your vaccination status.",
       "revoke": "Revoking consent stops new verifications. Existing verifiers may keep records they already received."
@@ -260,6 +320,9 @@
     "copy": "Copy link",
     "copied": "Link copied to clipboard.",
     "copyFailed": "Could not copy the link. Select the URL above and copy it manually.",
-    "clipboardDenied": "Clipboard access was denied. Select the URL above and copy it manually."
+    "clipboardDenied": "Clipboard access was denied. Select the URL above and copy it manually.",
+    "copyDenied": "Clipboard access was denied. Select the URL above and copy it manually.",
+    "close": "Close QR code",
+    "urlAriaLabel": "Verification URL"
   }
 }

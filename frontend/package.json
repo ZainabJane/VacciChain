@@ -36,6 +36,7 @@
     "build": "vite build && node scripts/bundle-report.mjs",
     "preview": "vite preview",
     "lint": "eslint src",
+    "i18n:check": "node scripts/check-locales.mjs",
     "test": "jest",
     "test:coverage": "jest --coverage --coverageThreshold '{\"global\":{\"lines\":70,\"statements\":70,\"functions\":70,\"branches\":70}}'",
     "test:e2e": "playwright test",
