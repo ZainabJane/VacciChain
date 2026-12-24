@@ -27,6 +27,7 @@ const validate = require('../middleware/validate');
 const { addIssuerSchema, createApiKeySchema, rotateJwtSchema, approveProposalSchema, purgeRetentionSchema } = require('./schemas/admin.schemas');
 const { runRetentionPurge, RETENTION_POLICIES } = require('../retention');
 const { validateOutboundUrl, SsrfError } = require('../security/ssrf');
+const { assertRoleKey, KeyRoleError } = require('../stellar/keyInventory');
 
 const router = express.Router();
 
@@ -198,6 +199,28 @@ function auditedMutation({ action, target }) {
       if (!res.headersSent) {
         sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
       }
+/**
+ * Enforces that the operation is backed by the least-privilege key for the
+ * given role in the current environment (see the key inventory). Rejects the
+ * request when the configured key does not match the inventory role or
+ * environment, or when the key is not permitted to perform the operation.
+ */
+function requireRoleKey(role, operation) {
+  return (req, res, next) => {
+    try {
+      assertRoleKey({ role, operation });
+      next();
+    } catch (err) {
+      if (err instanceof KeyRoleError) {
+        audit({
+          actor: req.user?.wallet,
+          action: `admin.key_role_check.${operation}`,
+          result: 'failure',
+          meta: { role, operation, error: err.message },
+        });
+        return res.status(err.status || 403).json({ error: err.message, code: err.code });
+      }
+      next(err);
     }
   };
 }

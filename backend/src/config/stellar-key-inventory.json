@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "description": "Machine-readable, non-secret inventory of Stellar key roles and environments. This file is the source of truth for role/environment validation. Secret values MUST NEVER be stored here; only public identifiers and metadata.",
+  "environments": {
+    "testnet": {
+      "networkPassphrase": "Test SDF Network ; September 2015",
+      "horizonUrl": "https://horizon-testnet.stellar.org",
+      "isProduction": false
+    },
+    "mainnet": {
+      "networkPassphrase": "Public Global Stellar Network ; September 2015",
+      "horizonUrl": "https://horizon.stellar.org",
+      "isProduction": true
+    }
+  },
+  "roles": {
+    "admin": {
+      "description": "Administrative key used for protocol-level configuration and emergency actions.",
+      "allowedEnvironments": ["testnet", "mainnet"],
+      "custodyMethods": ["hsm", "hardware-wallet", "multisig"],
+      "permittedOperations": [
+        "set-options",
+        "set-thresholds",
+        "manage-signers",
+        "set-admin-config"
+      ],
+      "forbiddenOperations": [
+        "issue-asset",
+        "sep10-sign",
+        "deploy-contract"
+      ],
+      "requiresMultisigInProduction": true,
+      "minSignersInProduction": 2
+    },
+    "issuer": {
+      "description": "Asset issuer key responsible for issuing and distributing assets.",
+      "allowedEnvironments": ["testnet", "mainnet"],
+      "custodyMethods": ["hsm", "hardware-wallet", "multisig"],
+      "permittedOperations": [
+        "issue-asset",
+        "set-issuer-options",
+        "manage-asset-authorization"
+      ],
+      "forbiddenOperations": [
+        "set-admin-config",
+        "sep10-sign",
+        "deploy-contract"
+      ],
+      "requiresMultisigInProduction": true,
+      "minSignersInProduction": 2
+    },
+    "sep10-server": {
+      "description": "Server-signing key used by the SEP-10 authentication service to sign challenges.",
+      "allowedEnvironments": ["testnet", "mainnet"],
+      "custodyMethods": ["kms", "secrets-manager", "hsm"],
+      "permittedOperations": [
+        "sep10-sign",
+        "sep10-verify"
+      ],
+      "forbiddenOperations": [
+        "issue-asset",
+        "set-admin-config",
+        "manage-signers",
+        "deploy-contract"
+      ],
+      "requiresMultisigInProduction": false,
+      "minSignersInProduction": 1
+    },
+    "deployment": {
+      "description": "Deployment key used to deploy and upgrade contracts and infrastructure.",
+      "allowedEnvironments": ["testnet", "mainnet"],
+      "custodyMethods": ["kms", "secrets-manager", "hardware-wallet"],
+      "permittedOperations": [
+        "deploy-contract",
+        "upgrade-contract",
+        "invoke-contract"
+      ],
+      "forbiddenOperations": [
+        "issue-asset",
+        "sep10-sign",
+        "set-admin-config",
+        "manage-signers"
+      ],
+      "requiresMultisigInProduction": true,
+      "minSignersInProduction": 2
+    }
+  },
+  "keys": [
+    {
+      "id": "admin-testnet",
+      "role": "admin",
+      "environment": "testnet",
+      "publicKey": "GADMIN_TESTNET_PLACEHOLDER",
+      "custodyMethod": "hardware-wallet",
+      "permittedOperations": [
+        "set-options",
+        "set-thresholds",
+        "manage-signers",
+        "set-admin-config"
+      ],
+      "notes": "Testnet-only administrative key. Must never be used in production."
+    },
+    {
+      "id": "admin-mainnet",
+      "role": "admin",
+      "environment": "mainnet",
+      "publicKey": "GADMIN_MAINNET_PLACEHOLDER",
+      "custodyMethod": "multisig",
+      "permittedOperations": [
+        "set-options",
+        "set-thresholds",
+        "manage-signers",
+        "set-admin-config"
+      ],
+      "notes": "Production administrative key. Multisig required; secret shares held in HSM."
+    },
+    {
+      "id": "issuer-testnet",
+      "role": "issuer",
+      "environment": "testnet",
+      "publicKey": "GISSUER_TESTNET_PLACEHOLDER",
+      "custodyMethod": "hardware-wallet",
+      "permittedOperations": [
+        "issue-asset",
+        "set-issuer-options",
+        "manage-asset-authorization"
+      ],
+      "notes": "Testnet-only issuer key."
+    },
+    {
+      "id": "issuer-mainnet",
+      "role": "issuer",
+      "environment": "mainnet",
+      "publicKey": "GISSUER_MAINNET_PLACEHOLDER",
+      "custodyMethod": "multisig",
+      "permittedOperations": [
+        "issue-asset",
+        "set-issuer-options",
+        "manage-asset-authorization"
+      ],
+      "notes": "Production issuer key. Multisig required."
+    },
+    {
+      "id": "sep10-server-testnet",
+      "role": "sep10-server",
+      "environment": "testnet",
+      "publicKey": "GSEP10_TESTNET_PLACEHOLDER",
+      "custodyMethod": "secrets-manager",
+      "permittedOperations": [
+        "sep10-sign",
+        "sep10-verify"
+      ],
+      "notes": "Testnet SEP-10 server-signing key."
+    },
+    {
+      "id": "sep10-server-mainnet",
+      "role": "sep10-server",
+      "environment": "mainnet",
+      "publicKey": "GSEP10_MAINNET_PLACEHOLDER",
+      "custodyMethod": "kms",
+      "permittedOperations": [
+        "sep10-sign",
+        "sep10-verify"
+      ],
+      "notes": "Production SEP-10 server-signing key. Least-privilege: sign/verify only."
+    },
+    {
+      "id": "deployment-testnet",
+      "role": "deployment",
+      "environment": "testnet",
+      "publicKey": "GDEPLOY_TESTNET_PLACEHOLDER",
+      "custodyMethod": "secrets-manager",
+      "permittedOperations": [
+        "deploy-contract",
+        "upgrade-contract",
+        "invoke-contract"
+      ],
+      "notes": "Testnet deployment key."
+    },
+    {
+      "id": "deployment-mainnet",
+      "role": "deployment",
+      "environment": "mainnet",
+      "publicKey": "GDEPLOY_MAINNET_PLACEHOLDER",
+      "custodyMethod": "kms",
+      "permittedOperations": [
+        "deploy-contract",
+        "upgrade-contract",
+        "invoke-contract"
+      ],
+      "notes": "Production deployment key. Multisig required."
+    }
+  ],
+  "validationRules": {
+    "rejectTestnetKeysInProduction": true,
+    "rejectUnnecessarySignerPrivileges": true,
+    "requireDistinctKeysPerRole": true,
+    "requireDistinctKeysPerEnvironment": true,
+    "disallowedProductionCustodyMethods": ["secrets-manager", "plaintext-env"]
+  }
+}

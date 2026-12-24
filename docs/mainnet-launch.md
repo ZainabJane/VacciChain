@@ -106,10 +106,15 @@ Mainnet release cannot proceed without recorded approval from the required appro
 | Backup issuer secret key (encrypted) | Security Lead | ⬜ | Store in secure vault |
 | Generate SEP-10 server keypair | Security Lead | ⬜ | For challenge signing |
 | Backup SEP-10 secret key (encrypted) | Security Lead | ⬜ | Store in secure vault |
+| Generate deployment keypair | Security Lead | ⬜ | Dedicated to contract deployment only; separate from admin, issuer, and SEP-10 keys |
+| Backup deployment secret key (encrypted) | Security Lead | ⬜ | Store in secure vault |
+| Confirm per-role, per-environment key separation | Security Lead | ⬜ | Mainnet admin, issuer, SEP-10 server, and deployment keys are distinct from each other and from all testnet keys; no key is reused across roles or environments |
+| Record key inventory | Security Lead | ⬜ | Document role, environment, custody method, and permitted operations for each key (no secret values) |
+| Confirm production rejects testnet keys | DevOps | ⬜ | Production configuration validation must fail if a testnet key or unnecessary signer privilege is supplied |
 | Document key rotation schedule | Security Lead | ⬜ | Plan for quarterly rotation |
 | Distribute keys to authorized personnel | Security Lead | ⬜ | Use secure channels (e.g., encrypted email, in-person) |
 
-**Go/No-Go Criteria**: All keys generated, backed up, and securely distributed. No keys stored in plaintext.
+**Go/No-Go Criteria**: All keys generated, backed up, and securely distributed. No keys stored in plaintext. Mainnet admin, issuer, SEP-10 server, and deployment keys are separate from each other and from testnet keys, the key inventory is recorded without secret values, and production configuration rejects testnet keys and unnecessary signer privileges.
 
 ---
 
@@ -124,6 +129,7 @@ Mainnet release cannot proceed without recorded approval from the required appro
 | Set `STELLAR_NETWORK_PASSPHRASE` | DevOps | ⬜ | Must be: `Public Global Stellar Network ; September 2015` |
 | Validate network-specific configuration | DevOps | ⬜ | Run the deployment tooling's network validation; it must confirm Horizon URL, Soroban RPC URL, and network passphrase all match the selected network |
 | Set admin and issuer keys in `.env` | DevOps | ⬜ | Use keys from key ceremony |
+| Confirm production rejects testnet keys | DevOps | ⬜ | Startup/network validation must fail if any configured key belongs to testnet or carries unnecessary signer privileges |
 | Set JWT_SECRET to strong random value | DevOps | ⬜ | Min 32 characters; rotate before launch |
 | Configure rate limits for production | DevOps | ⬜ | Adjust based on expected traffic |
 | Set up audit logging | DevOps | ⬜ | Configure `AUDIT_LOG_PATH` to persistent storage |
@@ -257,6 +263,7 @@ The release package must be published alongside the deployment and contain:
 | Verify rate limits are active | Security Lead | ⬜ | Test with excessive requests |
 | Verify contract is immutable | Security Lead | ⬜ | Confirm no upgrade path exists |
 | Verify deployed WASM hash matches audited hash | Security Lead | ⬜ | Compare on-chain WASM hash to the hash recorded in the audit |
+| Verify key separation and least privilege | Security Lead | ⬜ | Confirm mainnet admin, issuer, SEP-10 server, and deployment keys are distinct, no testnet keys are present in production, and signer privileges are limited to permitted operations |
 | Verify soulbound enforcement | Security Lead | ⬜ | Attempt transfer, approval, clawback, and alternate entry points; all should fail without storage mutation or misleading events |
 | Verify input bounds are enforced | Security Lead | ⬜ | Confirm one-over-limit inputs are rejected for every public argument and stored collection |
 | Verify privacy-safe on-chain fields | Security Lead | ⬜ | Confirm no patient names, contact data, or unnecessary clinical details are stored on-chain |
@@ -383,6 +390,7 @@ Production deployments are gated by the following controls:
 - **Pre-deploy policy gate** — A workflow policy check blocks production deploys from unapproved branches and events (e.g., only `main` pushes and tagged releases may deploy to production).
 - **Idempotent contract deployment** — The `deploy-contracts` workflow distinguishes `deploy`, `upgrade`, and `no-op` paths. Upgrades require an explicit target contract, and the deployment manifest prevents re-runs from silently creating a second production contract.
 - **Terraform plan review** — CI runs `terraform fmt -check` and `terraform validate` for all environment and module directories, publishes a reviewable plan using isolated credentials, and requires approval before apply.
+- **Least-privilege key separation** — Mainnet admin, issuer, SEP-10 server, and deployment keys are distinct from each other and from testnet keys. The key inventory records role, environment, custody method, and permitted operations without secret values, and production configuration rejects testnet keys and unnecessary signer privileges.
 
 ---
 

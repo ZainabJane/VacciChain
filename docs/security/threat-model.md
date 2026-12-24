@@ -15,7 +15,11 @@
 | Patient wallet addresses | On-chain + backend indexer DB | Medium — pseudonymous but linkable |
 | Admin secret key (`ADMIN_SECRET_KEY`) | Managed KMS/HSM-backed custody (non-exportable key; backend requests short-lived signing authorization) | Critical — controls issuer list and contract upgrades |
 | Issuer secret key (`ISSUER_SECRET_KEY`) | Managed KMS/HSM-backed custody (non-exportable key; backend requests short-lived signing authorization) | High — signs all mint/revoke transactions |
+| Admin secret key (`ADMIN_SECRET_KEY`) | Backend environment / secrets manager | Critical — controls issuer list and contract upgrades |
+| Issuer secret key (`ISSUER_SECRET_KEY`) | Backend environment / secrets manager | High — signs all mint/revoke transactions |
+| Server-signing key (`SERVER_SIGNING_KEY`) | Backend environment / secrets manager | High — signs backend-submitted Soroban transactions; must be distinct from issuer and admin keys |
 | SEP-10 server key (`SEP10_SERVER_KEY`) | Backend environment | High — signs auth challenges |
+| Key inventory (`docs/security/key-inventory.md`) | Repository (no secret values) | Medium — records role, environment, custody method, and permitted operations per key |
 | JWT secret (`JWT_SECRET`) | Backend environment | High — forging it grants arbitrary role claims |
 | Verifier API keys | Backend SQLite DB (`api_keys` table) | Medium — grants bulk verification access |
 | SEP-10 nonces | In-memory nonce store | Medium — single-use; expiry limits window |
@@ -32,7 +36,7 @@
 | External attacker | Public endpoints, on-chain read | Forge records, DoS, data harvest |
 | Malicious patient | Valid patient JWT, own wallet | Access other patients' data, spam registration |
 | Malicious issuer | Valid issuer JWT + on-chain issuer key | Mint fraudulent records, spam, extort patients |
-| Compromised backend | Holds `ADMIN_SECRET_KEY`, `ISSUER_SECRET_KEY`, `JWT_SECRET` | Full system takeover |
+| Compromised backend | Holds `ADMIN_SECRET_KEY`, `ISSUER_SECRET_KEY`, `SERVER_SIGNING_KEY`, `JWT_SECRET` | Full system takeover — blast radius limited by per-role, per-environment key separation (see §4.8) |
 | Rogue admin | Holds admin key | Add malicious issuers, upgrade contract to backdoor |
 | Malicious verifier | Valid API key | Bulk harvest patient vaccination status |
 | Supply-chain attacker | npm / pip / cargo dependency | Inject malicious code into build artifacts |
@@ -146,6 +150,7 @@ Every trust boundary in scope is listed below with a pointer to the section that
 | B-E1 | Elevation of Privilege | Patient JWT used to call issuer-only `/vaccination/issue` | `issuerMiddleware` checks `req.user.role === 'issuer'` after `authMiddleware` | Low |
 | B-E2 | Elevation of Privilege | Verifier API key used to call authenticated patient/issuer routes | Verifier routes use `verifierApiKey` middleware, not JWT; separate middleware chains | Low |
 | B-E3 | Elevation of Privilege | `ADMIN_SECRET_KEY` used for `register_patient` on behalf of patient | `register_patient` calls `patient.require_auth()` on-chain — backend cannot satisfy this with admin key alone. **Frontend must build an unsigned tx and have the patient sign via Freighter before mainnet.** | **High — must fix before mainnet** |
+| B-E4 | Elevation of Privilege | A compromised key is reused across roles or environments (e.g., testnet issuer key accepted on mainnet, or server-signing key able to act as issuer/admin) | Separate least-privilege keys per role (admin, issuer, server-signing, SEP-10) and per environment (testnet, mainnet); key inventory records role, environment, custody method, and permitted operations without secret values; production config validation rejects testnet keys and keys whose configured role grants unnecessary signer privileges (issue #197, §4.8) | Low — residual risk limited to the single compromised role/environment |
 
 ### 4.3 Frontend (React / Freighter)
 
@@ -564,6 +569,30 @@ The audit log records wallet addresses, roles, endpoints, and action history, so
 - Any unauthorized read, export, or write/delete attempt against audit endpoints (wrong role, missing/invalid credentials, or attempt to mutate the log) is rejected and emits a structured security signal (`audit_access_denied`) containing actor identity if known, role, endpoint, source address, and timestamp.
 - The signal is written to the operational security log/alert channel (not only the audit log) so it is visible to operators even if the audit log is under attack, and is rate-limited to avoid alert flooding.
 - Repeated denials from the same actor or source raise an elevated alert for operator review.
+### 4.8 Least-Privilege Stellar Key Separation (issue #197)
+
+To reduce blast radius, every Stellar keypair has exactly one role and one environment. No key is shared between roles or between testnet and mainnet.
+
+| Role | Environment | Custody method | Permitted operations | Must NOT be able to |
+|---|---|---|---|---|
+| Admin | mainnet | Hardware wallet / cloud HSM (see OR-4) | `add_issuer`, `remove_issuer`, `upgrade`, admin transfer | Sign mint/revoke transactions or SEP-10 challenges |
+| Issuer | mainnet | Secrets manager, per-issuer key | `mint_vaccination`, `revoke_vaccination` | Call admin functions or sign SEP-10 challenges |
+| Server-signing | mainnet | Secrets manager | Submit backend-built Soroban transactions (fees/source) | Act as issuer or admin signer |
+| SEP-10 server | mainnet | Secrets manager | Sign SEP-10 auth challenges | Sign contract invocations |
+| Admin | testnet | Developer-held, non-production | Testnet admin operations | Be accepted by production configuration |
+| Issuer | testnet | Developer-held, non-production | Testnet mint/revoke | Be accepted by production configuration |
+| Server-signing | testnet | Developer-held, non-production | Testnet transaction submission | Be accepted by production configuration |
+| SEP-10 server | testnet | Developer-held, non-production | Testnet auth challenges | Be accepted by production configuration |
+
+**Key inventory:** `docs/security/key-inventory.md` is the authoritative inventory. Each entry records the key's role, environment, custody method, public key (or reference to it), and permitted operations. **Secret values are never recorded in the inventory, in this threat model, or in any repository file.**
+
+**Production configuration validation:** when `STELLAR_NETWORK=mainnet`, backend startup validation (`config.js`) must:
+- Reject any key whose public key is listed in the inventory as a testnet key (or otherwise known to be a testnet key).
+- Reject configurations where a single public key is assigned to more than one role (admin, issuer, server-signing, SEP-10).
+- Reject configurations where the issuer or server-signing key is also the admin key, or where any non-admin key is granted admin signer privileges on the contract account.
+- Fail fast with an actionable error naming the offending variable (never the secret value).
+
+**Verification:** automated tests assert that production configuration rejects testnet keys and role-overlapping keys, and that the inventory contains no secret-shaped values.
 
 ---
 
@@ -618,6 +647,7 @@ Every finding rated **Critical** or **High** in §4 and §5 must have a named ow
 Due dates are targets for remediation to be merged and verified; any finding not closed by its due date must be escalated at the next security review and recorded in §7.
 | OR-16 | Consent enforcement depends on every read/issuance route being wired to the consent middleware; a new route added without it silently bypasses the boundary | **High** | Backend | Route-level consent tests in CI; code review checklist item for any new patient-scoped route |
 | OR-17 | Verifier API keys are long-lived bearer credentials; a leaked key grants bulk verification until revoked or expired | **Medium** | Backend | Enforce max key lifetime, per-key quotas, and immediate revocation; monitor anomalous verification volume per key |
+| OR-16 | Key reuse across roles or environments (testnet key in production, server-signing key with issuer/admin privileges) widens blast radius of a single compromise | **High** | DevOps / Security | Enforce least-privilege key separation (§4.8); maintain key inventory without secret values; production config validation rejects testnet and over-privileged keys |
 
 ---
 
@@ -649,6 +679,7 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] OR-16: Consent middleware applied to all patient-scoped read and issuance routes; missing/revoked consent tests green in CI (§4.8)
 - [ ] OR-17: Verifier key scopes, quotas, response allowlist, and lifecycle (provisioning, rotation, revocation, expiry) implemented and abuse-tested (§4.9)
 - [ ] All secret keys rotated from testnet values
+- [ ] OR-16: Separate least-privilege keys per role and environment (§4.8); key inventory current and free of secret values; production config validation rejects testnet keys and unnecessary signer privileges
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
 - [ ] OR-16: Production access roles are time-bounded, least-privilege, protected by strong authentication, and periodically reviewed with recorded evidence
 - [ ] OR-17: Break-glass use is logged to the append-only sink, alerted to security on-call, revoked after the incident, and reviewed post-incident with evidence stored
@@ -753,3 +784,4 @@ Scheduled reviews with no changes still get a row noting "No changes — reviewe
 | 2026-04-28 | 1.3 | — | Added managed signing decision, signing authorization auditability, and residual risks (§4.8); updated asset table and OR-4 (issue #198) |
 | 2026-04-28 | 1.3 | — | Added patient consent security boundary (§4.8, #208) and third-party verifier access controls (§4.9, #209); added OR-16, OR-17 |
 | 2026-04-28 | 1.3 | — | Added audit log access controls: roles, retention, export, integrity verification, and unauthorized-access security signal (§4.8, #200) |
+| 2026-04-28 | 1.3 | — | Added least-privilege Stellar key separation, key inventory, and production config validation (§4.8, OR-16, issue #197) |

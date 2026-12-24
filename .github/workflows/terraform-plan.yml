@@ -115,6 +115,8 @@ jobs:
 
   parity:
     name: Environment parity check
+  validate-iam-policies:
+    name: Validate Secrets Manager IAM scope
     runs-on: ubuntu-latest
     needs: discover
     steps:
@@ -148,6 +150,92 @@ jobs:
           path: parity-report.md
           retention-days: 14
           if-no-files-found: ignore
+      - name: Static check for wildcard or cross-environment secret access
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path("infra")
+          errors = []
+
+          # Secrets Manager actions that must never be granted with a wildcard.
+          secret_action_re = re.compile(r"secretsmanager:[A-Za-z*]+")
+          # ARN patterns that are too broad for a secret resource.
+          wildcard_arn_re = re.compile(
+              r"arn:aws[a-z-]*:secretsmanager:[^:]*:[^:]*:(secret:)?\*"
+          )
+          # Environment segments we expect to see in secret ARNs.
+          env_re = re.compile(r"/(dev|staging|prod|test|qa)/", re.IGNORECASE)
+
+          def check_policy(policy, source, env):
+              def walk(node, path):
+                  if isinstance(node, dict):
+                      for key, value in node.items():
+                          walk(value, f"{path}.{key}")
+                  elif isinstance(node, list):
+                      for i, value in enumerate(node):
+                          walk(value, f"{path}[{i}]")
+                  elif isinstance(node, str):
+                      if "secretsmanager:" in node:
+                          if node.endswith(":*") or node.endswith(":secretsmanager:*"):
+                              errors.append(
+                                  f"{source}: wildcard Secrets Manager action '{node}' at {path}"
+                              )
+                      if wildcard_arn_re.search(node):
+                          errors.append(
+                              f"{source}: wildcard Secrets Manager ARN '{node}' at {path}"
+                          )
+                      match = env_re.search(node)
+                      if match and env and match.group(1).lower() != env.lower():
+                          errors.append(
+                              f"{source}: cross-environment secret ARN '{node}' "
+                              f"(expected '{env}') at {path}"
+                          )
+
+              walk(policy, "$")
+
+          for tf_file in sorted(root.rglob("*.tf")):
+              text = tf_file.read_text(encoding="utf-8")
+              rel = tf_file.relative_to(root)
+              env = rel.parts[0] if len(rel.parts) > 1 else None
+
+              # Inline JSON policies embedded in Terraform.
+              for match in re.finditer(r"<<-?[A-Z_]*JSON[A-Z_]*\n(.*?)\n\s*[A-Z_]*JSON", text, re.DOTALL):
+                  try:
+                      policy = json.loads(match.group(1))
+                  except json.JSONDecodeError:
+                      continue
+                  check_policy(policy, str(tf_file), env)
+
+              # Raw JSON policy documents checked into the repo.
+              if tf_file.suffix == ".json":
+                  try:
+                      check_policy(json.loads(text), str(tf_file), env)
+                  except json.JSONDecodeError:
+                      continue
+
+          for json_file in sorted(root.rglob("*.json")):
+              rel = json_file.relative_to(root)
+              env = rel.parts[0] if len(rel.parts) > 1 else None
+              try:
+                  policy = json.loads(json_file.read_text(encoding="utf-8"))
+              except json.JSONDecodeError:
+                  continue
+              check_policy(policy, str(json_file), env)
+
+          if errors:
+              print("Secrets Manager IAM scope violations found:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print("No wildcard or cross-environment Secrets Manager access detected.")
+          PY
 
   plan:
     name: Plan (${{ matrix.dir }})
@@ -157,6 +245,7 @@ jobs:
       - validate
       - validate-modules
       - parity
+      - validate-iam-policies
     strategy:
       fail-fast: false
       matrix:

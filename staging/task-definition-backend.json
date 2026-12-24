@@ -219,6 +219,20 @@
           "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:vaccichain/staging/stellar:SEP10_SERVER_SECRET::"
         }
       ],
+      "secretsManagerScope": {
+        "environment": "staging",
+        "secretArn": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:vaccichain/staging/stellar",
+        "allowedKeys": [
+          "VACCINATIONS_CONTRACT_ID",
+          "ADMIN_SECRET_KEY",
+          "ADMIN_PUBLIC_KEY",
+          "SEP10_SERVER_KEY",
+          "ISSUER_SECRET_KEY",
+          "JWT_SECRET"
+        ],
+        "denyWildcard": true,
+        "denyCrossEnvironment": true
+      },
       "healthCheck": {
         "command": [
           "CMD-SHELL",

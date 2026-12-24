@@ -292,6 +292,91 @@ describe('validateConfig', () => {
     expect(exitSpy).not.toHaveBeenCalled();
     exitSpy.mockRestore();
   });
+
+  describe('least-privilege key separation', () => {
+    const mainnetPassphrase = 'Public Global Stellar Network ; September 2015';
+    const mainnetConfig = {
+      ...baseConfig,
+      STELLAR_NETWORK: 'mainnet',
+      STELLAR_NETWORK_PASSPHRASE: mainnetPassphrase,
+      HORIZON_URL: 'https://horizon.stellar.org',
+      SOROBAN_RPC_URL: 'https://soroban.stellar.org',
+      ADMIN_SECRET_KEY: 'SMAIN000000000000000000000000000000000000000000000000000',
+      SEP10_SERVER_KEY: 'SMAIN000000000000000000000000000000000000000000000000001',
+      ISSUER_SECRET_KEY: 'SMAIN000000000000000000000000000000000000000000000000002',
+      SERVER_SIGNING_KEY: 'SMAIN000000000000000000000000000000000000000000000000003',
+    };
+
+    it('accepts a valid least-privilege configuration on mainnet', () => {
+      expect(() => validateConfig(mainnetConfig)).not.toThrow();
+    });
+
+    it('rejects testnet keys in production configuration', () => {
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          ADMIN_SECRET_KEY: 'STEST000000000000000000000000000000000000000000000000000',
+        })
+      ).toThrow(/ADMIN_SECRET_KEY/);
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          SEP10_SERVER_KEY: 'STEST000000000000000000000000000000000000000000000000001',
+        })
+      ).toThrow(/SEP10_SERVER_KEY/);
+    });
+
+    it('rejects testnet passphrase in production configuration', () => {
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          STELLAR_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
+        })
+      ).toThrow(/STELLAR_NETWORK/);
+    });
+
+    it('rejects reusing the same key across roles', () => {
+      expect(() =>
+        validateConfig({ ...mainnetConfig, SEP10_SERVER_KEY: mainnetConfig.ADMIN_SECRET_KEY })
+      ).toThrow(/ADMIN_SECRET_KEY|SEP10_SERVER_KEY/);
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          ISSUER_SECRET_KEY: mainnetConfig.SEP10_SERVER_KEY,
+        })
+      ).toThrow(/ISSUER_SECRET_KEY|SEP10_SERVER_KEY/);
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          SERVER_SIGNING_KEY: mainnetConfig.ADMIN_SECRET_KEY,
+        })
+      ).toThrow(/SERVER_SIGNING_KEY|ADMIN_SECRET_KEY/);
+    });
+
+    it('rejects unnecessary signer privileges on the server signing key', () => {
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          SERVER_SIGNING_KEY_PRIVILEGES: 'set_options,account_merge',
+        })
+      ).toThrow(/SERVER_SIGNING_KEY_PRIVILEGES/);
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          ADMIN_SECRET_KEY_PRIVILEGES: 'set_options,account_merge,manage_data',
+        })
+      ).toThrow(/ADMIN_SECRET_KEY_PRIVILEGES/);
+    });
+
+    it('accepts minimal signer privileges for the server signing key', () => {
+      expect(() =>
+        validateConfig({
+          ...mainnetConfig,
+          SERVER_SIGNING_KEY_PRIVILEGES: 'invoke_contract',
+        })
+      ).not.toThrow();
+    });
+  });
 });
 
 describe('startup initialization', () => {

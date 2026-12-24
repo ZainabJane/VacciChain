@@ -5,6 +5,7 @@ const StellarSdk = require('@stellar/stellar-sdk');
 const config = require('../config');
 const nonceStore = require('./nonceStore');
 const stellarClient = require('./client');
+const keyInventory = require('./keyInventory');
 
 const NETWORK_PASSPHRASE =
   config.STELLAR_NETWORK === 'mainnet'
@@ -90,6 +91,46 @@ function getSigningKeypair() {
 function getAcceptedServerPublicKeys() {
   return getServerKeypairs().map((kp) => kp.publicKey());
 }
+ * Resolve the SEP-10 server keypair from the role-scoped configuration and
+ * verify it is registered in the key inventory for the SEP-10 server role in
+ * the current environment. Refuses to sign challenges with a key that belongs
+ * to another role or environment (e.g. a testnet key in production).
+ */
+function getSep10ServerKeypair() {
+  const secret = config.SEP10_SERVER_KEY;
+  if (!secret) {
+    throw new Error('SEP10_SERVER_KEY is not configured');
+  }
+  const keypair = StellarSdk.Keypair.fromSecret(secret);
+  const publicKey = keypair.publicKey();
+
+  const entry = keyInventory.findByPublicKey(publicKey);
+  if (!entry) {
+    throw new Error(
+      `SEP10_SERVER_KEY (${publicKey}) is not registered in the key inventory`
+    );
+  }
+  if (entry.role !== keyInventory.ROLES.SEP10_SERVER) {
+    throw new Error(
+      `SEP10_SERVER_KEY (${publicKey}) is registered for role "${entry.role}", expected "${keyInventory.ROLES.SEP10_SERVER}"`
+    );
+  }
+  if (entry.environment !== keyInventory.currentEnvironment()) {
+    throw new Error(
+      `SEP10_SERVER_KEY (${publicKey}) belongs to environment "${entry.environment}", expected "${keyInventory.currentEnvironment()}"`
+    );
+  }
+  if (!keyInventory.isPermitted(entry, keyInventory.OPERATIONS.SEP10_CHALLENGE_SIGN)) {
+    throw new Error(
+      `SEP10_SERVER_KEY (${publicKey}) is not permitted to sign SEP-10 challenges`
+    );
+  }
+  return keypair;
+}
+
+// Fail fast at startup: validate the configured SEP-10 server key before the
+// module is used to issue or verify challenges.
+getSep10ServerKeypair();
 
 /**
  * Build a SEP-10 challenge transaction.
@@ -112,6 +153,7 @@ function getAcceptedServerPublicKeys() {
 async function buildChallenge(clientPublicKey, requestId) {
   const correlationId = requestId || getRequestId();
   const serverKeypair = getSigningKeypair();
+  const serverKeypair = getSep10ServerKeypair();
 
   // SEP-10 requires sequence number 0. Use a synthetic account so the builder
   // does not fetch the real sequence from Horizon.
@@ -188,6 +230,7 @@ async function verifyChallenge(transactionXDR, nonce) {
   }
 
   const serverKeypairs = getServerKeypairs();
+  const serverKeypair = getSep10ServerKeypair();
 
   // 2. Parse with the expected network passphrase (rejects wrong-network transactions)
   let tx;
@@ -311,4 +354,5 @@ module.exports = {
   // Exposed for rotation drills and operational health checks. Only public
   // keys are ever returned here — never secret material.
   getAcceptedServerPublicKeys,
+  getSep10ServerKeypair,
 };

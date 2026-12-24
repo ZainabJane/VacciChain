@@ -61,6 +61,9 @@ Cross-field failures name every variable involved so the contradiction is obviou
 | Network ↔ passphrase | `STELLAR_NETWORK_PASSPHRASE` must equal the canonical passphrase for `STELLAR_NETWORK` | `STELLAR_NETWORK=testnet` with the mainnet passphrase |
 | Admin key pair | `ADMIN_PUBLIC_KEY` must be the public key derived from `ADMIN_SECRET_KEY` | Public key from a different account |
 | Key separation | `SEP10_SERVER_KEY` and `ISSUER_SECRET_KEY` must differ from `ADMIN_SECRET_KEY` | Reusing the admin key as the SEP-10 signer |
+| Key separation (all roles) | No two role keys (`ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, `ISSUER_SECRET_KEY`) may resolve to the same Stellar account | `ISSUER_SECRET_KEY` and `SEP10_SERVER_KEY` derived from the same secret |
+| Environment ↔ key | In production (`STELLAR_NETWORK=mainnet`), every role key must be a mainnet key; testnet keys are rejected | A key recorded in the inventory as `environment: testnet` supplied to a mainnet deployment |
+| Signer privileges | Production rejects any role key whose on-chain signer weight or account thresholds exceed the role's permitted operations | `ISSUER_SECRET_KEY` account configured as a high-threshold admin signer |
 | Contract address | `VACCINATIONS_CONTRACT_ID` must be a 56-character `C...` address | `VACCINATIONS_CONTRACT_ID=my-contract` |
 | Ports | `PORT` and `ANALYTICS_PORT` must differ | Both set to `4000` |
 | Rate limits | `RATE_LIMIT_SEP10` and `RATE_LIMIT_VERIFY` must be positive integers | `RATE_LIMIT_VERIFY=0` |
@@ -81,8 +84,29 @@ STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015
 **Mismatched admin key pair** — public key does not belong to the secret key:
 
 ```bash
-ADMIN_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA
-ADMIN_PUBLIC_KEY=GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGZWM9CQJKR3BSQNEWVZSR
+ADMIN_SECRET_KEY=<admin secret key>
+ADMIN_PUBLIC_KEY=<public key of a different account>
+```
+
+**Reused key across roles** — the same secret is used for more than one role:
+
+```bash
+ADMIN_SECRET_KEY=<admin secret key>
+SEP10_SERVER_KEY=<same secret as ADMIN_SECRET_KEY>
+```
+
+**Testnet key in production** — a key recorded in the inventory as belonging to `testnet` is supplied to a mainnet deployment:
+
+```bash
+STELLAR_NETWORK=mainnet
+ISSUER_SECRET_KEY=<key whose inventory entry has environment: testnet>
+```
+
+**Over-privileged signer** — a role key whose account carries signer weight or thresholds beyond the role's permitted operations:
+
+```bash
+STELLAR_NETWORK=mainnet
+ISSUER_SECRET_KEY=<issuer key whose account is also a high-threshold admin signer>
 ```
 
 **Webhook type without its secret** — PagerDuty selected but no routing key:
@@ -102,6 +126,56 @@ ANALYTICS_PORT=4000
 
 ---
 
+## Key inventory and least-privilege keys
+
+VacciChain separates Stellar keys by **role** and **environment** so that a compromise of one key has a bounded blast radius. Each role has its own key pair, and testnet keys are never reused on mainnet.
+
+### Key inventory
+
+The key inventory is a non-secret record of every key the system uses. It is maintained in version control (for example `docs/key-inventory.md` or a table in the deployment runbook) and **never contains secret values** — only metadata. Each entry records:
+
+| Field | Description |
+|---|---|
+| `key_id` | Stable identifier for the key (e.g. `mainnet-issuer-01`) |
+| `role` | One of `admin`, `sep10-server`, `issuer` |
+| `environment` | `testnet` or `mainnet` |
+| `public_key` | The Stellar public key (`G...`) — safe to store |
+| `custody` | How the secret is held: e.g. `env-secret`, `kms`, `hsm`, `hardware-wallet`, `ci-secret-store` |
+| `permitted_operations` | The operations the key is allowed to sign, e.g. `add_issuer`, `revoke_issuer`, `sep10_challenge`, `mint`, `revoke` |
+| `rotation_due` | Date by which the key must be rotated |
+| `owner` | Team or individual responsible for rotation and custody |
+
+Secret values (`S...`) are **never** written to the inventory, logs, or documentation. The inventory references keys by `key_id` and public key only.
+
+### Role separation
+
+| Role | Env var | Permitted operations | Must not be able to |
+|---|---|---|---|
+| Admin | `ADMIN_SECRET_KEY` | `add_issuer`, `revoke_issuer`, contract admin calls | Sign SEP-10 challenges or mint/revoke vaccination records |
+| SEP-10 server | `SEP10_SERVER_KEY` | Sign SEP-10 challenge transactions | Perform admin or issuer operations |
+| Issuer | `ISSUER_SECRET_KEY` | `mint`, `revoke` vaccination records | Perform admin operations or sign SEP-10 challenges |
+
+No two roles may share a key. The backend derives the public key from each secret at startup and rejects the configuration if any two roles resolve to the same account.
+
+### Environment separation
+
+- **Testnet keys** are used only with `STELLAR_NETWORK=testnet`.
+- **Mainnet keys** are used only with `STELLAR_NETWORK=mainnet`.
+- A key's `environment` in the inventory must match the deployment's `STELLAR_NETWORK`. Production (`mainnet`) rejects any key recorded as `testnet`.
+
+### Production validation rules
+
+When `STELLAR_NETWORK=mainnet`, startup and deployment tooling enforce:
+
+1. **No testnet keys** — every role key must be recorded as `environment: mainnet` in the inventory. A testnet key aborts startup.
+2. **No reused keys** — `ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, and `ISSUER_SECRET_KEY` must resolve to three distinct accounts.
+3. **Least-privilege signers** — the on-chain signer configuration of each role account is checked against the role's `permitted_operations`. A role account that carries signer weight or thresholds beyond its permitted operations (for example, an issuer account that is also a high-threshold admin signer) is rejected.
+4. **Custody requirement** — production keys must be held by a non-`env-secret` custody method (e.g. `kms`, `hsm`, or `hardware-wallet`) as recorded in the inventory. Plain environment-variable custody is rejected for mainnet.
+
+Failures are reported in the same aggregated format as other configuration errors and exit with code `1` before any port is bound or transaction is signed.
+
+---
+
 ## Stellar / Soroban
 
 ### `STELLAR_NETWORK`
@@ -111,6 +185,7 @@ ANALYTICS_PORT=4000
 - Allowed values: `testnet` | `mainnet`
 - Secret: no
 - Description: Selects the Stellar network. Controls which network passphrase is used when signing transactions. Must match `HORIZON_URL`, `SOROBAN_RPC_URL`, and `STELLAR_NETWORK_PASSPHRASE`.
+- Description: Selects the Stellar network. Controls which network passphrase is used when signing transactions. Must match `HORIZON_URL`, `SOROBAN_RPC_URL`, and `STELLAR_NETWORK_PASSPHRASE`. Also selects which environment's keys are permitted (see [key inventory and least-privilege keys](#key-inventory-and-least-privilege-keys)).
 - Deployment rule: deployment commands must receive the network **explicitly** (e.g. `make deploy NETWORK=testnet` or `STELLAR_NETWORK=testnet make deploy`). There is no implicit fallback for deployment — omitting the network aborts the command before any transaction is built or signed.
 - Example: `STELLAR_NETWORK=testnet`
 
@@ -130,6 +205,7 @@ Validation performed by the deployment tooling:
 3. `STELLAR_NETWORK_PASSPHRASE` exactly matches the selected network's passphrase.
 4. `VACCINATIONS_CONTRACT_ID` is a well-formed contract address (56 characters, starts with `C`) and is recorded against the selected network.
 5. The deployed contract's on-chain network identity (the network passphrase the contract was deployed under) matches the selected network.
+6. Every role key matches the selected network's environment in the key inventory, and no two roles share a key (see [production validation rules](#production-validation-rules)).
 =======
 
 ### `HORIZON_URL`
@@ -235,6 +311,8 @@ Validation performed by the deployment tooling:
 - Secret: **yes** — never commit; example files must leave this empty or use a placeholder
 - Description: Secret key of the account used to sign admin-level contract invocations (e.g. `add_issuer`, `revoke_issuer`). Keep this secret — never commit it.
 - Example: `ADMIN_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA`
+- Description: Secret key of the account used to sign admin-level contract invocations (e.g. `add_issuer`, `revoke_issuer`). Keep this secret — never commit it. Must be a dedicated admin key, distinct from `SEP10_SERVER_KEY` and `ISSUER_SECRET_KEY`, and must belong to the environment selected by `STELLAR_NETWORK`. In production it must be held by a non-`env-secret` custody method.
+- Example: `ADMIN_SECRET_KEY=<admin secret key>`
 
 ### `ADMIN_PUBLIC_KEY`
 - Owner: backend
@@ -242,7 +320,7 @@ Validation performed by the deployment tooling:
 - Format: 56-character Stellar public key (starts with `G`)
 - Secret: no
 - Description: Public key corresponding to `ADMIN_SECRET_KEY`. Used by the auth route to assign the `issuer` role when the admin wallet authenticates via SEP-10.
-- Example: `ADMIN_PUBLIC_KEY=GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGZWM9CQJKR3BSQNEWVZSR`
+- Example: `ADMIN_PUBLIC_KEY=<admin public key>`
 
 ### `SEP10_SERVER_KEY`
 - Owner: backend
@@ -251,6 +329,8 @@ Validation performed by the deployment tooling:
 - Secret: **yes** — never commit; must differ from `ADMIN_SECRET_KEY`
 - Description: Secret key used to sign SEP-10 challenge transactions. Should be a dedicated key, separate from `ADMIN_SECRET_KEY`.
 - Example: `SEP10_SERVER_KEY=SBPOVRCGGG65T7FQBV5KCBZ7HNZSZQZQZQZQZQZQZQZQZQZQZQZQZQZ`
+- Description: Secret key used to sign SEP-10 challenge transactions. Must be a dedicated key, separate from `ADMIN_SECRET_KEY` and `ISSUER_SECRET_KEY`, and must belong to the environment selected by `STELLAR_NETWORK`. Its account must not carry signer privileges beyond signing SEP-10 challenges.
+- Example: `SEP10_SERVER_KEY=<sep10 server secret key>`
 
 ### `ISSUER_SECRET_KEY`
 - Owner: backend
@@ -259,6 +339,8 @@ Validation performed by the deployment tooling:
 - Secret: **yes** — never commit; must differ from `ADMIN_SECRET_KEY`
 - Description: Secret key used to sign vaccination minting and revocation transactions submitted to the contract. Must correspond to an address authorized as an issuer on-chain.
 - Example: `ISSUER_SECRET_KEY=SCZANGBA5RLMPI7JMTP2UOF4BIZX4ICOAP7MWKPKZUEZFEKNUMBMFTA`
+- Description: Secret key used to sign vaccination minting and revocation transactions submitted to the contract. Must correspond to an address authorized as an issuer on-chain, must be distinct from the admin and SEP-10 keys, and must belong to the environment selected by `STELLAR_NETWORK`. In production its account must not carry admin-level signer privileges.
+- Example: `ISSUER_SECRET_KEY=<issuer secret key>`
 
 ### `JWT_SECRET`
 - Owner: backend
@@ -981,7 +1063,6 @@ Exceptions are reviewed in pull requests like any other code change. Adding or e
 ---
 
 ## Validation summary
-=======
 
 | Variable | Required | Validated by | Rule |
 |---|---|---|---|
@@ -1177,3 +1258,5 @@ The parity check runs in CI on every pull request that touches configuration, de
 - there is any unallowlisted difference (`DRIFT`).
 
 Allowlisted differences are reported for visibility but do not fail the build.
+=======
+- Example: `RETENTION_
