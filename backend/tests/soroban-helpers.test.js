@@ -14,6 +14,7 @@ const {
 } = require('../src/stellar/client');
 
 const contractErrors = require('../src/stellar/contractErrors');
+const stellarFixtures = require('./fixtures/stellarResponses');
 
 describe('Soroban Error Classes', () => {
   describe('SorobanError', () => {
@@ -138,7 +139,45 @@ describe('StellarClient timeouts and retries', () => {
       ...overrides,
     });
 
+  // Shared fixtures (versioned with the Stellar SDK upgrade process)
+  const {
+    success,
+    missingState,
+    timeout,
+    malformedResponse,
+    transactionFailure,
+  } = stellarFixtures;
+
   const hanging = () => new Promise(() => {});
+
+  describe('shared fixture shapes', () => {
+    it('exposes the supported Stellar response scenarios', () => {
+      expect(success).toBeDefined();
+      expect(missingState).toBeDefined();
+      expect(timeout).toBeDefined();
+      expect(malformedResponse).toBeDefined();
+      expect(transactionFailure).toBeDefined();
+    });
+
+    it('success fixture carries a ledger response', () => {
+      expect(success).toHaveProperty('ledger');
+      expect(success.ledger).toHaveProperty('sequence');
+    });
+
+    it('missing state fixture represents an absent ledger', () => {
+      expect(missingState).toHaveProperty('ledger');
+      expect(missingState.ledger).toBeNull();
+    });
+
+    it('malformed response fixture is not a valid ledger response', () => {
+      expect(malformedResponse).not.toHaveProperty('ledger.sequence');
+    });
+
+    it('transaction failure fixture carries a failed status', () => {
+      expect(transactionFailure).toHaveProperty('status');
+      expect(transactionFailure.status).toBe('FAILED');
+    });
+  });
 
   describe('timeout enforcement', () => {
     it('rejects with a StellarTimeoutError when a call exceeds the timeout', async () => {
@@ -163,12 +202,23 @@ describe('StellarClient timeouts and retries', () => {
       expect(error.correlationId.length).toBeGreaterThan(0);
     });
 
+    it('classifies the shared timeout fixture as a StellarTimeoutError', async () => {
+      const client = makeClient({ timeoutMs: timeout.timeoutMs });
+      const call = jest.fn(() => hanging());
+
+      const error = await client.read('getLedger', call).catch((e) => e);
+
+      expect(error).toBeInstanceOf(StellarTimeoutError);
+      expect(error.code).toBe('STELLAR_TIMEOUT');
+      expect(call).toHaveBeenCalledTimes(1);
+    });
+
     it('resolves normally when the call completes within the timeout', async () => {
       const client = makeClient();
 
       await expect(
-        client.read('getLedger', async () => 'ok')
-      ).resolves.toBe('ok');
+        client.read('getLedger', async () => success.ledger)
+      ).resolves.toEqual(success.ledger);
     });
   });
 
@@ -178,20 +228,24 @@ describe('StellarClient timeouts and retries', () => {
       const call = jest
         .fn()
         .mockRejectedValueOnce(new Error('ECONNRESET'))
-        .mockResolvedValueOnce('ok');
+        .mockResolvedValueOnce(success.ledger);
 
-      await expect(client.read('getLedger', call)).resolves.toBe('ok');
+      await expect(client.read('getLedger', call)).resolves.toEqual(
+        success.ledger
+      );
       expect(call).toHaveBeenCalledTimes(2);
     });
 
     it('retries timeouts on reads', async () => {
-      const client = makeClient({ timeoutMs: 10 });
+      const client = makeClient({ timeoutMs: timeout.timeoutMs });
       const call = jest
         .fn()
         .mockImplementationOnce(hanging)
-        .mockResolvedValueOnce('ok');
+        .mockResolvedValueOnce(success.ledger);
 
-      await expect(client.read('getLedger', call)).resolves.toBe('ok');
+      await expect(client.read('getLedger', call)).resolves.toEqual(
+        success.ledger
+      );
       expect(call).toHaveBeenCalledTimes(2);
     });
 
@@ -220,6 +274,43 @@ describe('StellarClient timeouts and retries', () => {
     });
   });
 
+  describe('shared fixture classification', () => {
+    it('classifies the malformed response fixture as a SorobanError', async () => {
+      const client = makeClient();
+      const call = jest.fn().mockResolvedValue(malformedResponse);
+
+      const error = await client.read('getLedger', call).catch((e) => e);
+
+      expect(error).toBeInstanceOf(SorobanError);
+      expect(error.code).toBe('STELLAR_MALFORMED_RESPONSE');
+      expect(call).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifies the missing state fixture as a SorobanError', async () => {
+      const client = makeClient();
+      const call = jest.fn().mockResolvedValue(missingState);
+
+      const error = await client.read('getLedger', call).catch((e) => e);
+
+      expect(error).toBeInstanceOf(SorobanError);
+      expect(error.code).toBe('STELLAR_MISSING_STATE');
+      expect(call).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifies the transaction failure fixture as a SorobanTransactionError', async () => {
+      const client = makeClient();
+      const call = jest.fn().mockResolvedValue(transactionFailure);
+
+      const error = await client
+        .submit('sendTransaction', call)
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(SorobanTransactionError);
+      expect(error.code).toBe('STELLAR_TRANSACTION_FAILED');
+      expect(call).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('transaction submissions', () => {
     it('does not retry transaction submissions', async () => {
       const client = makeClient({ maxRetries: 3 });
@@ -232,7 +323,10 @@ describe('StellarClient timeouts and retries', () => {
     });
 
     it('does not retry submissions on timeout', async () => {
-      const client = makeClient({ timeoutMs: 10, maxRetries: 3 });
+      const client = makeClient({
+        timeoutMs: timeout.timeoutMs,
+        maxRetries: 3,
+      });
       const call = jest.fn(hanging);
 
       await expect(
@@ -243,7 +337,7 @@ describe('StellarClient timeouts and retries', () => {
 
     it('attaches a correlation id to submission errors', async () => {
       const client = makeClient();
-      const call = jest.fn().mockRejectedValue(new Error('tx failed'));
+      const call = jest.fn().mockResolvedValue(transactionFailure);
 
       const error = await client
         .submit('sendTransaction', call)

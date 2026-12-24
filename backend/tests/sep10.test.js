@@ -9,6 +9,7 @@
  */
 
 const StellarSdk = require('@stellar/stellar-sdk');
+const stellarFixtures = require('./fixtures/stellar');
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -67,11 +68,60 @@ beforeEach(() => {
 
   // Wire the mock Horizon server to return a synthetic account (sequence = -1 → 0 after build)
   const { Horizon } = require('@stellar/stellar-sdk');
-  Horizon.Server.mockImplementation(() => ({
-    loadAccount: jest.fn().mockResolvedValue(
-      new StellarSdk.Account(serverKeypair.publicKey(), '-1')
-    ),
-  }));
+  Horizon.Server.mockImplementation(() =>
+    stellarFixtures.horizonServer({
+      account: stellarFixtures.accountLoadSuccess(serverKeypair.publicKey(), '-1'),
+    })
+  );
+});
+
+// ── Fixture-backed Horizon responses ──────────────────────────────────────────
+
+describe('buildChallenge — Horizon response handling', () => {
+  test('succeeds with a valid account load fixture', async () => {
+    const { Horizon } = require('@stellar/stellar-sdk');
+    Horizon.Server.mockImplementation(() =>
+      stellarFixtures.horizonServer({
+        account: stellarFixtures.accountLoadSuccess(serverKeypair.publicKey(), '-1'),
+      })
+    );
+    const { buildChallenge } = require('../src/stellar/sep10');
+    const result = await buildChallenge(clientKeypair.publicKey());
+    expect(typeof result.transaction).toBe('string');
+  });
+
+  test('propagates a missing account (404) fixture', async () => {
+    const { Horizon } = require('@stellar/stellar-sdk');
+    Horizon.Server.mockImplementation(() =>
+      stellarFixtures.horizonServer({
+        account: stellarFixtures.accountLoadMissing(),
+      })
+    );
+    const { buildChallenge } = require('../src/stellar/sep10');
+    await expect(buildChallenge(clientKeypair.publicKey())).rejects.toThrow();
+  });
+
+  test('propagates a timeout fixture', async () => {
+    const { Horizon } = require('@stellar/stellar-sdk');
+    Horizon.Server.mockImplementation(() =>
+      stellarFixtures.horizonServer({
+        account: stellarFixtures.accountLoadTimeout(),
+      })
+    );
+    const { buildChallenge } = require('../src/stellar/sep10');
+    await expect(buildChallenge(clientKeypair.publicKey())).rejects.toThrow();
+  });
+
+  test('propagates a malformed response fixture', async () => {
+    const { Horizon } = require('@stellar/stellar-sdk');
+    Horizon.Server.mockImplementation(() =>
+      stellarFixtures.horizonServer({
+        account: stellarFixtures.accountLoadMalformed(),
+      })
+    );
+    const { buildChallenge } = require('../src/stellar/sep10');
+    await expect(buildChallenge(clientKeypair.publicKey())).rejects.toThrow();
+  });
 });
 
 // ── Challenge structure ───────────────────────────────────────────────────────
@@ -261,11 +311,11 @@ describe('verifyChallenge — spec validation', () => {
     jest.resetModules();
     // Re-wire Horizon mock for the new module instance
     const { Horizon } = require('@stellar/stellar-sdk');
-    Horizon.Server.mockImplementation(() => ({
-      loadAccount: jest.fn().mockResolvedValue(
-        new StellarSdk.Account(serverKeypair.publicKey(), '-1')
-      ),
-    }));
+    Horizon.Server.mockImplementation(() =>
+      stellarFixtures.horizonServer({
+        account: stellarFixtures.accountLoadSuccess(serverKeypair.publicKey(), '-1'),
+      })
+    );
     const { verifyChallenge: verifyOther } = require('../src/stellar/sep10');
     // Register the nonce in the new module's nonceStore
     const newNonceStore = require('../src/stellar/nonceStore');

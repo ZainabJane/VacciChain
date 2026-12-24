@@ -32,6 +32,7 @@ process.env.NODE_ENV = 'test';
 
 const { buildChallenge, verifyChallenge } = require('../src/stellar/sep10');
 const nonceStore = require('../src/stellar/nonceStore');
+const stellarFixtures = require('./fixtures/stellarResponses');
 
 // Helper: verifyChallenge is async (nonce consumption is atomic/awaited).
 // Wrap sync-style assertions so tests can `await` and still use expect(...).toThrow.
@@ -534,7 +535,7 @@ describe('SEP-10 Authentication Flow', () => {
     });
 
     it('should handle malformed XDR', async () => {
-      const malformedXDR = 'invalid-xdr-data';
+      const malformedXDR = stellarFixtures.malformed.malformedXdr;
       
       await expect(verifyChallenge(malformedXDR, 'any-nonce')).rejects.toThrow();
     });
@@ -693,11 +694,11 @@ describe('SEP-10 Authentication Flow', () => {
 
       const originalConsume = nonceStore.consume;
       nonceStore.consume = jest.fn(async () => {
-        throw new Error('Nonce store unavailable');
+        throw new Error(stellarFixtures.timeout.message);
       });
 
       try {
-        await expect(verifyChallenge(signedXDR, nonce)).rejects.toThrow('Nonce store unavailable');
+        await expect(verifyChallenge(signedXDR, nonce)).rejects.toThrow(stellarFixtures.timeout.message);
       } finally {
         nonceStore.consume = originalConsume;
       }
@@ -706,15 +707,7 @@ describe('SEP-10 Authentication Flow', () => {
     it('should not accept a challenge twice across a simulated process restart (Redis backend)', async () => {
       // Simulate a Redis-backed store that survives process restarts.
       const redisData = new Map();
-      const redisMock = {
-        set: jest.fn(async (key, value, opts) => {
-          if (opts && opts.NX && redisData.has(key)) return null;
-          redisData.set(key, value);
-          return 'OK';
-        }),
-        get: jest.fn(async (key) => (redisData.has(key) ? redisData.get(key) : null)),
-        del: jest.fn(async (key) => (redisData.delete(key) ? 1 : 0)),
-      };
+      const redisMock = stellarFixtures.createRedisMock(redisData);
 
       const originalClient = nonceStore.client;
       nonceStore.client = redisMock;
@@ -738,6 +731,42 @@ describe('SEP-10 Authentication Flow', () => {
         );
       } finally {
         nonceStore.client = originalClient;
+      }
+    });
+  });
+
+  describe('Shared Stellar Fixtures', () => {
+    it('should expose success, missing state, timeout, malformed, and transaction failure fixtures', () => {
+      expect(stellarFixtures.success).toBeDefined();
+      expect(stellarFixtures.missingState).toBeDefined();
+      expect(stellarFixtures.timeout).toBeDefined();
+      expect(stellarFixtures.malformed).toBeDefined();
+      expect(stellarFixtures.transactionFailure).toBeDefined();
+    });
+
+    it('should reject a malformed fixture response without throwing synchronously', async () => {
+      await expect(
+        verifyChallenge(stellarFixtures.malformed.malformedXdr, 'any-nonce')
+      ).rejects.toThrow();
+    });
+
+    it('should surface a transaction failure fixture as a rejected verification', async () => {
+      const { transaction, nonce } = await buildChallenge(CLIENT_KEYPAIR.publicKey());
+      const tx = new StellarSdk.Transaction(transaction, TESTNET_PASSPHRASE);
+      tx.sign(CLIENT_KEYPAIR);
+      const signedXDR = tx.toXDR();
+
+      const originalConsume = nonceStore.consume;
+      nonceStore.consume = jest.fn(async () => {
+        throw new Error(stellarFixtures.transactionFailure.message);
+      });
+
+      try {
+        await expect(verifyChallenge(signedXDR, nonce)).rejects.toThrow(
+          stellarFixtures.transactionFailure.message
+        );
+      } finally {
+        nonceStore.consume = originalConsume;
       }
     });
   });
