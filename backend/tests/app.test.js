@@ -226,6 +226,105 @@ describe('Rate limiting', () => {
   });
 });
 
+describe('Abuse and resource exhaustion', () => {
+  beforeEach(() => {
+    rateLimit.reset();
+  });
+
+  afterAll(() => {
+    rateLimit.reset();
+  });
+
+  const expectSafeRateLimitError = (res) => {
+    expect(res.status).toBe(429);
+    expect(res.body.error).toBe('Too many requests');
+    expect(res.body.retryAfter).toBeGreaterThan(0);
+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    const body = JSON.stringify(res.body);
+    expect(body).not.toMatch(/stack/i);
+    expect(body).not.toMatch(/password/i);
+    expect(body).not.toMatch(/secret/i);
+    expect(res.body).not.toHaveProperty('details');
+  };
+
+  it('rejects oversized JSON payloads with a safe 413 error', async () => {
+    const huge = { public_key: 'G' + 'A'.repeat(2 * 1024 * 1024) };
+    const res = await request(app).post('/auth/sep10').send(huge);
+    expect(res.status).toBe(413);
+    const body = JSON.stringify(res.body);
+    expect(body).not.toMatch(/stack/i);
+    expect(body).not.toMatch(/secret/i);
+    expect(res.body).not.toHaveProperty('details');
+  });
+
+  it('rejects oversized batch inputs without exhausting the process', async () => {
+    const batch = Array.from({ length: 5000 }, (_, i) => ({
+      public_key: `G${i}`,
+      nonce: 'n'.repeat(64),
+    }));
+    const res = await request(app).post('/auth/verify').send({ batch });
+    expect([400, 413, 429]).toContain(res.status);
+    const body = JSON.stringify(res.body);
+    expect(body).not.toMatch(/stack/i);
+    expect(body).not.toMatch(/secret/i);
+  });
+
+  it('throttles expensive unauthenticated query patterns', async () => {
+    const limit = rateLimit.getConfig().verify.limit;
+    const expensiveQuery = '?limit=100000&offset=0&sort=desc&filter=' + 'a'.repeat(512);
+    let lastRes;
+    for (let i = 0; i < limit + 1; i += 1) {
+      lastRes = await request(app).get(`/verify/invalid-address${expensiveQuery}`);
+    }
+    expectSafeRateLimitError(lastRes);
+  });
+
+  it('throttles connection bursts on analytics paths with safe errors', async () => {
+    const limit = rateLimit.getConfig().verify.limit;
+    let lastRes;
+    for (let i = 0; i < limit + 1; i += 1) {
+      lastRes = await request(app).get('/analytics/summary');
+    }
+    if (lastRes.status === 429) {
+      expectSafeRateLimitError(lastRes);
+    } else {
+      expect([200, 401, 404]).toContain(lastRes.status);
+      const body = JSON.stringify(lastRes.body);
+      expect(body).not.toMatch(/stack/i);
+    }
+  });
+
+  it('keeps authenticated critical operations available during unauthenticated bursts', async () => {
+    const limit = rateLimit.getConfig().auth.limit;
+    for (let i = 0; i < limit + 1; i += 1) {
+      await request(app).post('/auth/sep10').send({});
+    }
+    const blocked = await request(app).post('/auth/sep10').send({});
+    expect(blocked.status).toBe(429);
+
+    const healthRes = await request(app).get('/health');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.status).toBe('ok');
+
+    const liveRes = await request(app).get('/health/live');
+    expect(liveRes.status).toBe(200);
+
+    const readyRes = await request(app).get('/health/ready');
+    expect(readyRes.status).toBe(200);
+  });
+
+  it('does not leak internals when limits are hit on batch endpoints', async () => {
+    const limit = rateLimit.getConfig().verify.limit;
+    let lastRes;
+    for (let i = 0; i < limit + 1; i += 1) {
+      lastRes = await request(app)
+        .post('/auth/verify')
+        .send({ transaction: 'x'.repeat(1024), nonce: 'nonce' });
+    }
+    expectSafeRateLimitError(lastRes);
+  });
+});
+
 describe('Log redaction', () => {
   let records;
   let originalWrite;

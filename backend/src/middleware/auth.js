@@ -4,6 +4,55 @@ const { ERROR_CODES, sendError } = require('../errors');
 
 const REQUIRED_CLAIMS = ['sub', 'role', 'wallet', 'exp'];
 
+// Roles permitted to read or export audit records (#200). Overridable via env
+// so deployments can narrow the set without a code change.
+const DEFAULT_AUDIT_ACCESS_ROLES = ['admin', 'auditor'];
+
+function getAuditAccessRoles() {
+  const configured = process.env.AUDIT_ACCESS_ROLES;
+  if (!configured) return DEFAULT_AUDIT_ACCESS_ROLES;
+  const roles = configured.split(',').map((r) => r.trim()).filter(Boolean);
+  return roles.length ? roles : DEFAULT_AUDIT_ACCESS_ROLES;
+}
+
+/**
+ * Emit an operational security signal for a denied audit-log access attempt
+ * (#200). Never throws: a logging failure must not mask the 403/401 response.
+ */
+function emitAuditSecuritySignal(req, details = {}) {
+  const signal = {
+    type: 'audit_access_denied',
+    severity: 'warning',
+    requestId: req?.requestId || null,
+    method: req?.method || null,
+    path: req?.originalUrl || req?.url || null,
+    actorWallet: req?.user?.wallet || null,
+    actorRole: req?.user?.role || null,
+    ip: req?.ip || null,
+    ...details,
+  };
+  try {
+    const logger = require('../logger');
+    if (logger && typeof logger.warn === 'function') {
+      logger.warn('security_signal', signal);
+    } else if (logger && typeof logger.error === 'function') {
+      logger.error('security_signal', signal);
+    }
+  } catch (_) {
+    // Swallow logging errors; the caller still returns the denial response.
+  }
+  return signal;
+}
+
+/**
+ * Helper for routes that mutate audit records: emits the security signal for
+ * an unauthorized write attempt. Returns the signal for callers that want to
+ * include it in a response or test assertion.
+ */
+function signalUnauthorizedAuditWrite(req, details = {}) {
+  return emitAuditSecuritySignal(req, { action: 'write', ...details });
+}
+
 /**
  * Network binding (#210): when the deployment pins a Stellar network
  * passphrase, tokens must carry a matching `net` claim so a token minted on
@@ -219,6 +268,24 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+/**
+ * Audit-log access control (#200): only roles in the configured audit access
+ * set (admin/auditor by default) may read or export audit records. Denials
+ * emit an operational security signal.
+ */
+function requireAuditAccess(req, res, next) {
+  if (!req.user) {
+    emitAuditSecuritySignal(req, { action: 'read', reason: 'unauthenticated' });
+    return sendError(req, res, 401, ERROR_CODES.UNAUTHENTICATED, 'Missing authorization header');
+  }
+  const allowed = getAuditAccessRoles();
+  if (!allowed.includes(req.user.role)) {
+    emitAuditSecuritySignal(req, { action: 'read', reason: 'role_not_permitted' });
+    return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, 'Audit log access requires an authorized role');
+  }
+  return next();
+}
+
 module.exports = authMiddleware;
 module.exports.adminAuthMiddleware = adminAuthMiddleware;
 module.exports.requireWalletAccess = requireWalletAccess;
@@ -227,3 +294,7 @@ module.exports.verifyBearer = verifyBearer;
 module.exports.requireAdmin = requireAdmin;
 module.exports.checkNetworkBinding = checkNetworkBinding;
 module.exports.checkAccountBinding = checkAccountBinding;
+module.exports.requireAuditAccess = requireAuditAccess;
+module.exports.getAuditAccessRoles = getAuditAccessRoles;
+module.exports.emitAuditSecuritySignal = emitAuditSecuritySignal;
+module.exports.signalUnauthorizedAuditWrite = signalUnauthorizedAuditWrite;

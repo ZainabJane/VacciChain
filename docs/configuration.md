@@ -925,10 +925,63 @@ Deployment validation enforces the following and aborts the deployment when any 
 1. **No default credentials** — `GRAFANA_ADMIN_USER`, `GRAFANA_PASSWORD`, `PROMETHEUS_USER`, and `PROMETHEUS_PASSWORD` must be set and must not match known default values. Empty or default values are rejected.
 2. **No public listener exposure** — `MONITORING_BIND_ADDRESS` must not be a wildcard (`0.0.0.0`, `::`) or a public address in production. Grafana and Prometheus ports must not be published on public interfaces.
 3. **Controlled network path only** — access is permitted only from the private network, VPN, bastion, or an authenticating reverse proxy. Direct internet access to Grafana or Prometheus is rejected.
+## Dependency audit thresholds and CI behavior
+
+Every ecosystem in the repository has a dependency audit that runs in CI. Each audit has a documented severity threshold, a defined exit behavior, and a report format that makes findings actionable. Audits are run directly (never piped into a formatter or `tee` without `set -o pipefail`) so a non-zero exit status is never masked.
+
+### Thresholds and exit behavior per ecosystem
+
+| Ecosystem | Tool | Command | Fails CI on | Exit behavior |
+|---|---|---|---|---|
+| Node.js (backend, frontend) | `npm audit` | `npm audit --audit-level=high` | Any `high` or `critical` advisory without an approved exception | Non-zero exit when an unexcepted finding meets or exceeds the threshold; CI job fails |
+| Python (analytics service) | `pip-audit` | `pip-audit --strict --requirement requirements.txt` | Any known vulnerability without an approved exception | Non-zero exit on any finding; CI job fails |
+| Rust (Soroban contract) | `cargo audit` | `cargo audit` | Any advisory without an approved exception | Non-zero exit on any finding; CI job fails |
+| Container base images | `trivy image` | `trivy image --severity HIGH,CRITICAL --exit-code 1` | Any `HIGH` or `CRITICAL` vulnerability without an approved exception | Non-zero exit (`--exit-code 1`); CI job fails |
+
+Rules that apply to all ecosystems:
+
+- **No masked exit codes.** Audit commands must not be followed by `|| true`, `| tee`, or `;` in a way that discards the exit status. Pipelines use `set -o pipefail` (or `bash -o pipefail -c`) so the audit's exit code propagates to the CI job.
+- **Thresholds are explicit.** The threshold is passed on the command line (e.g. `--audit-level=high`, `--severity HIGH,CRITICAL`) rather than relying on tool defaults, so a tool upgrade cannot silently change what fails CI.
+- **Findings below the threshold are reported, not ignored.** `low` and `moderate` findings are still printed in the report for visibility but do not fail the job.
+- **Exceptions are explicit and reviewed.** A finding that meets the threshold fails CI unless it is covered by an approved exception (see below). Exceptions never change the threshold itself.
+
+### Audit report fields
+
+Each audit report (and each CI failure summary) identifies, for every finding:
+
+| Field | Description |
+|---|---|
+| `package` | Name of the vulnerable dependency (and the ecosystem/version range affected) |
+| `severity` | Normalized severity: `low`, `moderate`, `high`, or `critical` |
+| `fix_status` | One of `fix_available` (with the fixed version), `no_fix_available`, or `not_applicable` (e.g. dev-only or unreachable code path, with justification) |
+| `exception` | The approved exception ID when the finding is excepted, otherwise `none` |
+
+Example report line:
+
+```
+package=lodash severity=high fix_status=fix_available(4.17.21) exception=none
+package=some-lib severity=moderate fix_status=no_fix_available exception=SEC-EXC-014
+```
+
+A finding with `exception=none` that meets or exceeds the threshold fails CI. A finding with an approved exception ID is reported but does not fail CI, and the exception is listed in the report so reviewers can see why it was allowed.
+
+### Exception approval process
+
+Exceptions are tracked in the repository (e.g. `security/audit-exceptions.yaml`) and must include:
+
+1. **Exception ID** — unique identifier referenced in the audit report (e.g. `SEC-EXC-014`).
+2. **Package and advisory** — the dependency name and advisory/CVE identifier.
+3. **Justification** — why the finding is not exploitable or cannot be fixed now (e.g. no fix released, vulnerable path unreachable).
+4. **Compensating control** — any mitigation in place.
+5. **Owner and approver** — a named owner and a security reviewer who approved the exception.
+6. **Expiry date** — exceptions expire (maximum 90 days) and must be re-reviewed; an expired exception no longer suppresses the finding and CI fails again.
+
+Exceptions are reviewed in pull requests like any other code change. Adding or extending an exception requires approval from a security reviewer; self-approved exceptions are rejected by CI. When a fix becomes available, the exception must be removed and the dependency upgraded rather than extended.
 
 ---
 
 ## Validation summary
+=======
 
 | Variable | Required | Validated by | Rule |
 |---|---|---|---|

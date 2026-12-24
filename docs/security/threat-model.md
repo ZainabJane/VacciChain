@@ -130,8 +130,10 @@ Every trust boundary in scope is listed below with a pointer to the section that
 | B-S2 | Spoofing | Attacker forges a JWT to claim `issuer` role | JWTs signed with `JWT_SECRET` (HS256); `authMiddleware` validates `sub`, `role`, `wallet`, `exp` claims | Low — depends on `JWT_SECRET` secrecy |
 | B-S3 | Spoofing | Attacker submits a crafted SEP-10 transaction with a fake server signature | `verifyChallenge` checks server signature against `SEP10_SERVER_KEY` before accepting | Low |
 | B-T1 | Tampering | Attacker injects malicious wallet address into `/vaccination/issue` body | `wallet.js` middleware validates Stellar public key format (starts with `G`, 56 chars); Soroban contract re-validates | Low |
-| B-T2 | Tampering | Attacker tampers with audit log to hide actions | Audit log is append-only NDJSON; no delete endpoint exists | Medium — filesystem access enables tampering; use write-once storage in production |
+| B-T2 | Tampering | Attacker tampers with audit log to hide actions | Audit log is append-only NDJSON; no delete endpoint exists; access is restricted to the `admin` and `auditor` roles (§4.8); integrity is verified by hash-chain recomputation (§4.8) | Medium — filesystem access enables tampering; use write-once storage in production |
 | B-R1 | Repudiation | Issuer denies calling `/vaccination/issue` | `auditLog.js` middleware records every mutating request with wallet, role, endpoint, timestamp, and response status | Low |
+| B-I3 | Information Disclosure | Ordinary application users (patient, issuer, verifier) read or bulk-export audit records to harvest wallet/action history | Audit read/export endpoints require the `admin` or `auditor` role; patient/issuer JWTs and verifier API keys are rejected; exports are bounded and paginated (§4.8) | Low — covered by role tests |
+| B-T5 | Tampering | Unauthorized caller attempts to write, truncate, or delete audit records | No write/delete endpoint exists for audit records; any unauthorized read or write attempt is rejected and emits an operational security signal (§4.8) | Low |
 | B-I1 | Information Disclosure | Secret keys leaked via error responses or logs | `config.js` validates env vars at startup; logger uses structured JSON (no raw error stack to client); request/error log serializers redact sensitive headers (`Authorization`, `X-API-Key`, cookies) and payload fields (`secret`, `secretKey`, `signedTx`, `jwt`, `apiKey`), and health endpoints omit internal detail (issue #58) | Low — redaction covered by automated tests asserting representative secrets never appear in emitted log records |
 | B-I2 | Information Disclosure | CORS misconfiguration exposes API to arbitrary origins | CORS configured in `app.js`; verify allowed origins are restricted in production | Medium — confirm production CORS allowlist |
 | B-D1 | Denial of Service | Flood `/auth/sep10` to exhaust Horizon account sequence numbers | Rate limiters on auth, public verification, onboarding, and batch verification use a trusted client identity resolver: `req.ip` is only trusted when the request comes from a configured trusted proxy (`TRUSTED_PROXIES` / Express `trust proxy`), otherwise the socket address is used. Responses include documented `Retry-After` and `RateLimit-*` headers (issue #55) | Low — spoofed `X-Forwarded-For` from untrusted peers is ignored; covered by tests |
@@ -518,6 +520,50 @@ No scope grants access to patient PII, free-text notes, audit logs, admin routes
 - Over-quota key → `429` with `Retry-After`; no upstream call is made.
 - Response-shape test → verification responses contain exactly the allowlisted fields and no PII.
 - Log/audit test → full API key values never appear in logs or audit records.
+### 4.8 Audit Log Access Controls (issue #200)
+
+The audit log records wallet addresses, roles, endpoints, and action history, so it is treated as sensitive operational data. Access is limited to explicitly privileged roles, and every unauthorized access attempt is both blocked and surfaced as a security signal.
+
+**Access roles**
+
+| Role | Read audit records | Export audit records | Verify integrity | Write/delete audit records |
+|---|---|---|---|---|
+| `admin` | Yes | Yes | Yes | No (append-only via middleware only) |
+| `auditor` | Yes | Yes | Yes | No |
+| `issuer` | No | No | No | No |
+| `patient` | No | No | No | No |
+| Verifier API key | No | No | No | No |
+| Unauthenticated | No | No | No | No |
+
+- Audit read/export/verify routes are mounted behind `authMiddleware` plus an `auditAccessMiddleware` that requires `req.user.role` to be `admin` or `auditor`. Patient and issuer JWTs and verifier API keys are rejected with `403`.
+- There is no API path to write, modify, truncate, or delete audit records. Records are appended only by `auditLog.js` middleware on mutating requests.
+- Ordinary application users cannot list, search, or bulk-download audit records; any such request is denied.
+
+**Retention policy**
+
+- Audit records are retained for a documented minimum period (default 365 days, configurable via `AUDIT_RETENTION_DAYS`) and are never deleted on demand through the API.
+- Rotation is size- and age-based; rotated segments are shipped to the append-only sink (OR-5) before local pruning.
+- Pruning only removes segments older than the retention window and only after the segment's integrity has been verified and its sink copy confirmed.
+
+**Export procedure**
+
+- Exports are available only to `admin` and `auditor` roles via the audit export endpoint.
+- Exports are bounded (maximum record count and time range per request), paginated, and streamed; oversized or unbounded requests are rejected.
+- Every export request is itself recorded in the audit log (actor, role, filter range, record count) and emits an operational security signal.
+- Exported files are treated as sensitive: they contain wallet addresses and action history, must be transferred over TLS, and must not be committed to source control or shared outside the authorized role.
+
+**Integrity-verification procedure**
+
+- Each audit record includes a hash chain link to the previous record; the verification routine recomputes the chain from the first retained record and reports the first mismatching record id.
+- Verification is run on a schedule (and before any pruning or export) by an `admin` or `auditor`, and on demand via the integrity-verify endpoint.
+- A verification failure (broken chain, missing segment, unexpected gap) raises an operator alert and blocks pruning until resolved.
+- Verification results are recorded in the audit log.
+
+**Operational security signal on unauthorized access**
+
+- Any unauthorized read, export, or write/delete attempt against audit endpoints (wrong role, missing/invalid credentials, or attempt to mutate the log) is rejected and emits a structured security signal (`audit_access_denied`) containing actor identity if known, role, endpoint, source address, and timestamp.
+- The signal is written to the operational security log/alert channel (not only the audit log) so it is visible to operators even if the audit log is under attack, and is rate-limited to avoid alert flooding.
+- Repeated denials from the same actor or source raise an elevated alert for operator review.
 
 ---
 
@@ -531,6 +577,8 @@ No scope grants access to patient PII, free-text notes, audit logs, admin routes
 | OR-3 | JWT storage in frontend — if stored in localStorage, vulnerable to XSS | **High** | Frontend | Move to `httpOnly` cookie or confirm current storage is safe |
 | OR-4 | Admin key is a single point of failure; compromise enables malicious issuer addition and contract upgrade | **Medium** (reduced from High) | DevOps | Mitigation in progress (#198): admin and issuer signing keys are held in managed KMS/HSM custody and never exported to application tasks; tasks request short-lived signing authorization that is recorded in the audit log (§4.8). Remaining: complete migration of all environments, verify key-export policy is enforced, and monitor `iss_add` and `upgraded` events |
 | OR-5 | Audit log on local filesystem — writable by process; hash chaining detects tampering but not wholesale replacement | **Medium** | Backend / Infra | Ship to append-only log sink (e.g., Loki, CloudWatch Logs); document and test rotation, retention, integrity verification, and failure handling |
+| OR-4 | Admin key is a single point of failure; compromise enables malicious issuer addition and contract upgrade | **High** | DevOps | Store in hardware wallet or cloud HSM; monitor `iss_add` and `upgraded` events |
+| OR-5 | Audit log on local filesystem — writable by process; hash chaining detects tampering but not wholesale replacement | **Medium** | Backend / Infra | Access controls, retention, export, and integrity-verification procedures are defined in §4.8 (issue #200); ship to append-only log sink (e.g., Loki, CloudWatch Logs) and test rotation, retention, integrity verification, and failure handling |
 | OR-6 | No rate limiting on Python analytics service | **Medium** | Python service | Add `slowapi` or nginx rate limiting in front of the service |
 | OR-7 | CORS allowlist not verified for production — may be open | **Medium** | Backend | Restrict `Access-Control-Allow-Origin` to known frontend domain |
 | OR-8 | Soroban RPC outage has no circuit breaker — prolonged outage blocks all writes with no user feedback | **Low** | Backend | Add circuit breaker or health-check endpoint |
@@ -580,6 +628,8 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] OR-3: JWT stored in `httpOnly` cookie, not localStorage
 - [ ] OR-4: Admin and issuer keys in managed KMS/HSM custody with no export to tasks; signing authorization recorded in audit log (§4.8); event monitoring configured
 - [ ] OR-5: Audit log shipped to tamper-evident sink; rotation, retention, integrity verification, and failure handling documented and tested
+- [ ] OR-4: Admin key in HSM or hardware wallet; event monitoring configured
+- [ ] OR-5: Audit log access restricted to `admin`/`auditor` roles with unauthorized access blocked and signaled (§4.8); shipped to tamper-evident sink; rotation, retention, integrity verification, and failure handling documented and tested
 - [ ] OR-6: Rate limiting on analytics service
 - [ ] OR-7: CORS restricted to production frontend domain
 - [ ] OR-10: Independent audit complete; scope, pinned source revision, WASM hash, and findings recorded; critical/high findings fixed and independently verified
@@ -702,3 +752,4 @@ Scheduled reviews with no changes still get a row noting "No changes — reviewe
 | 2026-04-28 | 1.3 | — | System-wide threat-model review (issue #185): added boundary inventory (§3.1), extended boundary analysis for browser wallets, APIs, RPC providers, contract, analytics, database, CI, and AWS (§4.8), new open risks OR-16–OR-19, and high-risk findings register with owners, due dates, and remediation issues (§5.1) |
 | 2026-04-28 | 1.3 | — | Added managed signing decision, signing authorization auditability, and residual risks (§4.8); updated asset table and OR-4 (issue #198) |
 | 2026-04-28 | 1.3 | — | Added patient consent security boundary (§4.8, #208) and third-party verifier access controls (§4.9, #209); added OR-16, OR-17 |
+| 2026-04-28 | 1.3 | — | Added audit log access controls: roles, retention, export, integrity verification, and unauthorized-access security signal (§4.8, #200) |

@@ -5,6 +5,12 @@ const StellarSdk = require('@stellar/stellar-sdk');
 const authMiddleware = require('../middleware/auth');
 const { adminAuthMiddleware } = require('../middleware/auth');
 const { queryAuditLog, audit } = require('../middleware/auditLog');
+const {
+  auditAccessMiddleware,
+  AUDIT_ACCESS_ROLES,
+  emitAuditSecuritySignal,
+} = require('../middleware/auditAccess');
+const { verifyAuditChain, exportAuditLog } = require('../middleware/auditLog');
 const { insertApiKey, listApiKeys, revokeApiKey, updateApiKeyScopes } = require('../indexer/db');
 const { rotateKey, reloadFromEnv } = require('../jwtKeys');
 const {
@@ -349,6 +355,36 @@ router.get('/issuers', adminAuthMiddleware, adminOnly, async (req, res) => {
 });
 
 // ── Audit log ─────────────────────────────────────────────────────────────────
+//
+// Audit access control procedure (backlog #200)
+// ----------------------------------------------
+// Roles (see AUDIT_ACCESS_ROLES in middleware/auditAccess):
+//   - audit:read   — query and export audit records (read-only)
+//   - audit:verify — run integrity verification of the audit hash chain
+//   - audit:admin  — manage audit retention/purge and grant audit roles
+//   - admin        — implicitly holds all audit roles
+// Ordinary application users hold none of these roles. Every audit endpoint
+// below is guarded by auditAccessMiddleware, which returns 403 and emits an
+// operational security signal (audit.security_signal) on any unauthorized
+// read or write attempt.
+//
+// Retention:
+//   Audit records are protected data: they are never deleted by the generic
+//   retention purge job (see RETENTION_POLICIES). Audit retention is governed
+//   by the audit-specific policy returned from GET /admin/retention/policies
+//   and can only be shortened through an audited, admin-approved purge.
+//
+// Export:
+//   GET /admin/audit/export requires the audit:read role. Exports are
+//   themselves recorded in the audit log (action: audit.export) so bulk
+//   exfiltration is traceable. Exports are capped by the same limit/offset
+//   pagination as queries; large exports must be paged.
+//
+// Integrity verification:
+//   GET /admin/audit/verify requires the audit:verify role. It recomputes the
+//   hash chain over the stored audit records and reports the first broken
+//   link (if any). A failed verification emits a security signal and should
+//   be treated as a tampering incident.
 
 /**
  * @swagger
@@ -381,13 +417,15 @@ router.get('/issuers', adminAuthMiddleware, adminOnly, async (req, res) => {
  *       401:
  *         description: Unauthorized
  *       403:
- *         description: Forbidden - admin required
+ *         description: Forbidden - audit:read role required
  */
 
 /**
  * GET /admin/audit
+ * Requires the audit:read role. Unauthorized attempts return 403 and emit a
+ * security signal.
  */
-router.get('/audit', adminAuthMiddleware, adminOnly, (req, res) => {
+router.get('/audit', adminAuthMiddleware, auditAccessMiddleware('audit:read'), (req, res) => {
   const { actor, from, to } = req.query;
   const limit  = Math.min(parseInt(req.query.limit  || '100', 10), 1000);
   const offset = Math.max(parseInt(req.query.offset || '0',   10), 0);
@@ -402,6 +440,81 @@ router.get('/audit', adminAuthMiddleware, adminOnly, (req, res) => {
   const entries = queryAuditLog({ actor, from, to });
   const page    = entries.slice(offset, offset + limit);
   res.json({ total: entries.length, offset, limit, entries: page });
+});
+
+/**
+ * GET /admin/audit/export
+ * Requires the audit:read role. Exports audit records (JSON or NDJSON) for
+ * the requested filters. Every export is itself audited so bulk exfiltration
+ * is traceable. Unauthorized attempts return 403 and emit a security signal.
+ */
+router.get('/audit/export', adminAuthMiddleware, auditAccessMiddleware('audit:read'), (req, res) => {
+  const { actor, from, to, format = 'json' } = req.query;
+  const limit  = Math.min(parseInt(req.query.limit  || '1000', 10), 10000);
+  const offset = Math.max(parseInt(req.query.offset || '0',    10), 0);
+
+  if (from && isNaN(new Date(from).getTime())) {
+    return res.status(400).json({ error: 'Invalid "from" date' });
+  }
+  if (to && isNaN(new Date(to).getTime())) {
+    return res.status(400).json({ error: 'Invalid "to" date' });
+  }
+  if (format !== 'json' && format !== 'ndjson') {
+    return res.status(400).json({ error: 'format must be "json" or "ndjson"' });
+  }
+
+  try {
+    const exported = exportAuditLog({ actor, from, to, limit, offset, format });
+    audit({
+      actor: req.user.wallet,
+      action: 'audit.export',
+      result: 'success',
+      meta: { actor_filter: actor, from, to, format, limit, offset, count: exported.count },
+    });
+    res.json(exported);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'audit.export',
+      result: 'failure',
+      meta: { error: err.message },
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
+});
+
+/**
+ * GET /admin/audit/verify
+ * Requires the audit:verify role. Recomputes the audit hash chain and reports
+ * whether it is intact. A broken chain emits a security signal.
+ */
+router.get('/audit/verify', adminAuthMiddleware, auditAccessMiddleware('audit:verify'), (req, res) => {
+  try {
+    const result = verifyAuditChain();
+    if (!result.valid) {
+      emitAuditSecuritySignal({
+        actor: req.user.wallet,
+        action: 'audit.verify',
+        reason: 'integrity_check_failed',
+        meta: { broken_at: result.broken_at, checked: result.checked },
+      });
+    }
+    audit({
+      actor: req.user.wallet,
+      action: 'audit.verify',
+      result: result.valid ? 'success' : 'failure',
+      meta: { checked: result.checked, valid: result.valid },
+    });
+    res.json(result);
+  } catch (err) {
+    audit({
+      actor: req.user.wallet,
+      action: 'audit.verify',
+      result: 'failure',
+      meta: { error: err.message },
+    });
+    sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
+  }
 });
 
 // ── API key management ────────────────────────────────────────────────────────
@@ -885,7 +998,7 @@ router.post('/providers', adminAuthMiddleware, adminOnly, (req, res) => {
  * Returns the documented data classes, retention periods and deletion
  * constraints. Audit and recovery records are flagged as protected.
  */
-router.get('/retention/policies', adminAuthMiddleware, adminOnly, (_req, res) => {
+router.get('/retention/policies', adminAuthMiddleware, auditAccessMiddleware('audit:admin'), (_req, res) => {
   res.json({ policies: RETENTION_POLICIES });
 });
 
@@ -988,6 +1101,8 @@ router.post('/issuer-anomalies/:id/review', adminAuthMiddleware, adminOnly, (req
   const priorStatus = existing.review_status;
   const nextStatus = action === 'dismiss' ? 'dismissed' : 'escalated';
   const reviewedAt = new Date().toISOString();
+router.post('/retention/purge', adminAuthMiddleware, auditAccessMiddleware('audit:admin'), validate(purgeRetentionSchema), (req, res) => {
+  const { data_classes: dataClasses, dry_run: dryRun = false } = req.body || {};
 
   try {
     const updated = reviewAnomalyAlert(id, {

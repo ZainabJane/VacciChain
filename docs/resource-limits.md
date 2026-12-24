@@ -172,6 +172,77 @@ must consume **0** RPC calls (they short-circuit on the idempotency record).
 The load test asserts the observed RPC call count stays within this budget and
 that the `backend` container remains within its CPU/memory limits (see the
 per-service breakdown above) throughout the burst.
+## Rate-limit thresholds
+
+Rate limits protect the API, analytics, and RPC-facing paths from connection
+bursts and expensive unauthenticated work. Limits are applied per client
+identity (authenticated subject where present, otherwise source IP) and are
+enforced **before** any expensive work (database reads, Horizon fan-out, Soroban
+calls) so that rejected requests cost only header/body inspection.
+
+| Path | Limit | Window | Scope | On exceed |
+|---|---|---|---|---|
+| `POST /api/verify/batch` | 10 requests | 1 min | per client | HTTP 429 `rate_limited`, `Retry-After` set |
+| `GET /api/verify/:id` | 60 requests | 1 min | per client | HTTP 429 `rate_limited`, `Retry-After` set |
+| Analytics query endpoints | 20 requests | 1 min | per client | HTTP 429 `rate_limited`, `Retry-After` set |
+| RPC-facing proxy paths | 30 requests | 1 min | per client | HTTP 429 `rate_limited`, `Retry-After` set |
+| Unauthenticated requests (any path) | 30 requests | 1 min | per source IP | HTTP 429 `rate_limited`, `Retry-After` set |
+| Concurrent in-flight requests | 20 | — | per client | HTTP 429 `rate_limited` (no queueing) |
+| Request body size | 256 KB | — | per request | HTTP 413 `payload_too_large` before parsing |
+
+### Safe error behaviour
+
+- Over-limit requests return a **typed, machine-readable error** (`rate_limited`
+  or `payload_too_large`) with a `Retry-After` header; they never return a 5xx,
+  never leak internal state, and never partially process the request.
+- Rejections happen before parsing, storage access, or outbound calls, so an
+  abusive client cannot amplify cost by retrying.
+- Rate-limit counters are bounded in memory (fixed-size keyed buckets with
+  expiry); a flood of distinct client keys cannot grow the limiter without
+  bound — oldest idle buckets are evicted first.
+- Oversized payloads and over-limit batches are rejected at the edge, so the
+  backend never buffers or deserialises them.
+
+### Protection of authenticated critical operations
+
+- Authenticated critical operations (record creation, issuer registration,
+  revocation, and batch verification submitted by a valid issuer) are placed in
+  a **separate, reserved bucket** that is not shared with anonymous traffic.
+- Anonymous and analytics/RPC-facing traffic is capped independently, so a
+  connection burst or expensive unauthenticated query pattern cannot consume
+  the capacity reserved for authenticated writes.
+- When the anonymous bucket is saturated, authenticated requests continue to be
+  served; the limiter sheds load from the abusive class first.
+- Critical operations are never queued behind rate-limited anonymous requests:
+  rejection is immediate rather than deferred, so latency for authenticated
+  callers stays flat under abuse.
+
+## Resource-exhaustion abuse tests
+
+`backend/tests/abuse/` (and the contract resource tests above) exercise the
+following abuse classes. Each test asserts both that the limit is enforced and
+that the failure mode is safe.
+
+| Abuse class | Test coverage | Expected outcome |
+|---|---|---|
+| Connection bursts | Concurrent request storm against verify, analytics, and RPC paths | Excess requests get HTTP 429 with `Retry-After`; no 5xx; process stays healthy |
+| Oversized payloads | Bodies at 256 KB, 256 KB + 1 B, and multi-MB | At-limit accepted; above-limit rejected with HTTP 413 before parsing |
+| Batch inputs | 0, 1, 50, 51, and 1000-item batches | 50 accepted; 51+ rejected with HTTP 413 `batch_too_large`; no items processed |
+| Expensive query patterns | Deep pagination walks, repeated analytics aggregations, RPC fan-out bursts | Rate limited per the table above; response size capped at 1 MB; no unbounded memory growth |
+| Slow / stalled clients | Requests that stall mid-body or mid-response | Per-item and per-request timeouts fire; slots are released; other clients unaffected |
+| Distinct-key floods | Many unique client identities in a short window | Limiter memory stays bounded; eviction keeps the service responsive |
+
+### Non-starvation assertions
+
+The abuse suite includes explicit assertions that authenticated critical
+operations are **not starved** while an abusive class is saturated:
+
+- With the anonymous bucket fully saturated, an authenticated record-creation
+  request still succeeds within its normal latency budget.
+- With analytics/RPC paths under a sustained burst, authenticated batch
+  verification continues to complete and returns ordered per-item results.
+- After the burst ends, rate-limit buckets drain and normal traffic resumes
+  without manual intervention.
 
 ## Adjusting limits
 

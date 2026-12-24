@@ -17,6 +17,7 @@
 services:
   nginx:
     image: nginx:1.25-alpine
+    user: "101:101"
     ports:
       - "${NGINX_HTTP_BIND:-0.0.0.0}:${NGINX_HTTP_PORT:-80}:80"
       - "${NGINX_HTTPS_BIND:-0.0.0.0}:${NGINX_HTTPS_PORT:-443}:443"
@@ -38,6 +39,25 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/log/nginx
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+        reservations:
+          cpus: "0.05"
+          memory: 16M
     logging:
       driver: json-file
       options:
@@ -53,10 +73,32 @@ services:
     image: certbot/certbot:latest
     profiles:
       - default
+    user: "1000:1000"
     volumes:
       - ./certs:/etc/letsencrypt
       - certbot_webroot:/var/www/certbot
     entrypoint: /bin/sh -c "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot; sleep 12h & wait $${!}; done"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/log/letsencrypt
+    deploy:
+      resources:
+        limits:
+          cpus: "0.10"
+          memory: 64M
+        reservations:
+          cpus: "0.01"
+          memory: 16M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
   frontend:
@@ -68,6 +110,7 @@ services:
       - VITE_DEMO_MODE=${DEMO_MODE:-true}
       - VITE_DEMO_BANNER_TEXT=${DEMO_BANNER_TEXT:-DEMO ENVIRONMENT — TEST NETWORK — DATA IS RESET PERIODICALLY}
       - VITE_STELLAR_NETWORK=${STELLAR_NETWORK:-testnet}
+    user: "101:101"
     depends_on:
       backend:
         condition: service_healthy
@@ -98,10 +141,10 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.10"
+          cpus: "0.25"
           memory: 64M
         reservations:
-          cpus: "0.01"
+          cpus: "0.05"
           memory: 16M
     logging:
       driver: json-file
@@ -120,6 +163,7 @@ services:
   backend:
     build: ./backend
     # No host port — only reachable via nginx on the internal network
+    user: "1000:1000"
     env_file: .env
     # Defaults below mirror the canonical inventory in docs/environment-variables.md
     # (and .env.example). Do not introduce new defaults here: update the
@@ -188,6 +232,17 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.05"
+          memory: 64M
     logging:
       driver: json-file
       options:
@@ -198,6 +253,7 @@ services:
   python-service:
     build: ./python-service
     # No host port — only reachable via nginx on the internal network
+    user: "1000:1000"
     env_file: .env
     # Defaults mirror docs/environment-variables.md; update the inventory first.
     env_file: ${COMPOSE_ENV_FILE:-.env}
@@ -250,6 +306,7 @@ services:
   # service singular as well so snapshots do not race each other.
   backup:
     build: ./backup
+    user: "1000:1000"
     env_file: .env
     # Defaults mirror docs/environment-variables.md; update the inventory first.
     env_file: ${COMPOSE_ENV_FILE:-.env}
@@ -364,6 +421,14 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+        reservations:
+          cpus: "0.01"
+          memory: 32M
     logging:
       driver: json-file
       options:

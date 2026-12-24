@@ -2,12 +2,22 @@ import asyncio
 import os
 import httpx
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from schemas import BatchVerifyRequest, BatchVerifyResponse, WalletResult
 
 router = APIRouter(tags=["Batch"])
 limiter = Limiter(key_func=get_remote_address)
+
+
+def _rate_limit_exceeded_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Return a safe, non-leaking 429 body for abusive batch traffic."""
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "Rate limit exceeded. Please retry later."},
+        headers={"Retry-After": "60"},
+    )
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://backend:4000")
 
@@ -50,6 +60,7 @@ BATCH_CONCURRENCY = _env_int("BATCH_CONCURRENCY", 5, 1, 20)
     },
 )
 @limiter.limit("30/minute")
+@limiter.limit("5/second")
 async def batch_verify(request: Request, body: BatchVerifyRequest):
     """
     Verify vaccination status for multiple wallets in a single request.
@@ -73,11 +84,15 @@ async def batch_verify(request: Request, body: BatchVerifyRequest):
           only per-wallet verification status is returned, never analytics data)
         - Individual wallet lookup failures do not fail the entire request
     """
+    # Enforce size limits before any expensive work (dedupe + fan-out).
     if len(body.wallets) > BATCH_MAX_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"Maximum {BATCH_MAX_SIZE} wallets per request",
         )
+
+    # Deduplicate while preserving order to avoid redundant backend fan-out.
+    unique_wallets = list(dict.fromkeys(body.wallets))
 
     request_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
     headers = {"X-Request-ID": request_id} if request_id else {}
@@ -87,19 +102,29 @@ async def batch_verify(request: Request, body: BatchVerifyRequest):
     async def verify_one(client: httpx.AsyncClient, wallet: str) -> WalletResult:
         async with semaphore:
             try:
-                res = await client.get(f"{BACKEND_URL}/v1/verify/{wallet}", timeout=10)
+                res = await client.get(
+                    f"{BACKEND_URL}/v1/verify/{wallet}",
+                    timeout=10,
+                    headers=headers,
+                )
+                if res.status_code >= 400:
+                    return WalletResult(
+                        wallet=wallet,
+                        error=f"Backend returned status {res.status_code}",
+                    )
                 data = res.json()
                 return WalletResult(
                     wallet=wallet,
                     vaccinated=data.get("vaccinated", False),
                     record_count=data.get("record_count", 0),
                 )
-            except Exception as e:
-                return WalletResult(wallet=wallet, error=str(e))
+            except Exception:
+                # Never leak internal exception details to callers.
+                return WalletResult(wallet=wallet, error="Verification unavailable")
 
     async with httpx.AsyncClient() as client:
         results: list[WalletResult] = await asyncio.gather(
-            *(verify_one(client, wallet) for wallet in body.wallets)
+            *(verify_one(client, wallet) for wallet in unique_wallets)
         )
 
     return BatchVerifyResponse(results=results, total=len(results))

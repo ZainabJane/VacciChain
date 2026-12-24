@@ -595,6 +595,32 @@ locals {
     target_group_healthy_threshold = var.target_group_healthy_threshold
     target_group_unhealthy_threshold = var.target_group_unhealthy_threshold
     target_group_deregistration_delay = var.target_group_deregistration_delay
+  # Hardened container runtime policy (Backlog 205). Mirrors the local
+  # production-like Compose settings: non-root users, read-only root
+  # filesystems, dropped capabilities, no privilege escalation, and explicit
+  # CPU/memory limits for every production container.
+  container_runtime_policy = {
+    read_only_root_filesystem = true
+    run_as_non_root           = true
+    allow_privilege_escalation = false
+    drop_capabilities         = ["ALL"]
+    add_capabilities          = []
+    no_new_privileges         = true
+  }
+
+  container_resource_limits = {
+    backend = {
+      cpu    = 1024
+      memory = 2048
+    }
+    frontend = {
+      cpu    = 512
+      memory = 1024
+    }
+    analytics = {
+      cpu    = 512
+      memory = 1024
+    }
   }
 }
 
@@ -792,6 +818,21 @@ module "ecs" {
   # Encryption at rest for EFS volumes shared by backend/analytics tasks (Backlog 188).
   efs_kms_key_arn = var.efs_kms_key_arn
   efs_encrypted   = var.storage_encrypted
+  backend_cpu     = local.container_resource_limits.backend.cpu
+  backend_memory  = local.container_resource_limits.backend.memory
+  frontend_cpu    = local.container_resource_limits.frontend.cpu
+  frontend_memory = local.container_resource_limits.frontend.memory
+  analytics_cpu   = local.container_resource_limits.analytics.cpu
+  analytics_memory = local.container_resource_limits.analytics.memory
+  desired_count   = local.backend_desired_count
+
+  # Hardened container runtime settings (Backlog 205).
+  read_only_root_filesystem  = local.container_runtime_policy.read_only_root_filesystem
+  run_as_non_root            = local.container_runtime_policy.run_as_non_root
+  allow_privilege_escalation = local.container_runtime_policy.allow_privilege_escalation
+  drop_capabilities          = local.container_runtime_policy.drop_capabilities
+  add_capabilities           = local.container_runtime_policy.add_capabilities
+  no_new_privileges          = local.container_runtime_policy.no_new_privileges
 
   # Persistence and proxy configuration passed to the backend tasks.
   backend_environment = local.backend_environment
@@ -974,4 +1015,10 @@ output "backup_bucket_name" {
 
 output "audit_log_group_name" {
   value = module.logs.log_group_name
+output "container_runtime_policy" {
+  value = local.container_runtime_policy
+}
+
+output "container_resource_limits" {
+  value = local.container_resource_limits
 }

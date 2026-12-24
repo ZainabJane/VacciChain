@@ -464,3 +464,110 @@ async def test_batch_verify_request_validation():
         res = await client.post("/batch/verify", json={"wallets": "not-a-list"})
         assert res.status_code == 422
 
+
+# ============================================================================
+# Abuse / Resource-Exhaustion Tests (Backlog #201)
+# ============================================================================
+
+VALID_WALLET = "GBUQWP3BOUZX34ULNQG23RQ6F4YUSXHTBYICQJ2JTLU5VTDA7LUYXJQ"
+
+
+def _assert_safe_error(res, allowed_statuses):
+    """Limits must return a safe, non-leaky error response."""
+    assert res.status_code in allowed_statuses, (
+        f"expected one of {allowed_statuses}, got {res.status_code}: {res.text[:200]}"
+    )
+    # No internal details leaked in the error body
+    body = res.text.lower()
+    for leak in ("traceback", "stack trace", "sqlalchemy", "internal server error"):
+        assert leak not in body
+
+
+@pytest.mark.asyncio
+async def test_connection_burst_does_not_starve_health():
+    """A burst of concurrent requests must not take down critical operations."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        burst = await asyncio.gather(
+            *[client.get("/health") for _ in range(50)],
+            return_exceptions=True,
+        )
+    # Every request either succeeded or was rejected with a safe limit error
+    for res in burst:
+        if isinstance(res, Exception):
+            continue
+        assert res.status_code in (200, 429, 503)
+
+    # Critical operation still available after the burst
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/health")
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_oversized_payload_rejected_safely():
+    """Oversized request bodies must be rejected with a safe error."""
+    huge = "A" * (2 * 1024 * 1024)  # 2 MiB payload
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.post("/batch/verify", json={"wallets": [huge]})
+    _assert_safe_error(res, (400, 413, 422))
+
+
+@pytest.mark.asyncio
+async def test_oversized_batch_input_rejected():
+    """Batch inputs far above the documented limit must be rejected safely."""
+    wallets = [VALID_WALLET] * 5000
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.post("/batch/verify", json={"wallets": wallets})
+    _assert_safe_error(res, (400, 413, 422))
+
+
+@pytest.mark.asyncio
+async def test_batch_verify_limit_does_not_starve_health(mock_backend_client):
+    """Rejected batch abuse must not block authenticated critical operations."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        abuse = await client.post("/batch/verify", json={"wallets": [VALID_WALLET] * 101})
+        _assert_safe_error(abuse, (400, 413, 422))
+
+        health = await client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_expensive_analytics_query_pattern(mock_fetch_events):
+    """Large analytics datasets must be handled without unbounded work."""
+    # Simulate a very large event stream with many distinct issuers
+    mock_fetch_events.return_value = [
+        {"payload": {"issuer": f"GISSUER{i % 500}", "vaccine_name": f"V{i % 50}"}, "ledger": i}
+        for i in range(20000)
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/analytics/anomalies")
+    # Either processed safely or rejected with a safe limit error
+    _assert_safe_error(res, (200, 400, 413, 429, 503))
+    if res.status_code == 200:
+        body = res.json()
+        assert "flagged_issuers" in body
+
+
+@pytest.mark.asyncio
+async def test_analytics_abuse_does_not_starve_health(mock_fetch_events):
+    """Repeated expensive analytics calls must not starve critical operations."""
+    mock_fetch_events.return_value = [
+        {"payload": {"issuer": f"GISSUER{i % 100}"}, "ledger": i} for i in range(5000)
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        results = await asyncio.gather(
+            *[client.get("/analytics/anomalies") for _ in range(10)],
+            return_exceptions=True,
+        )
+        for res in results:
+            if isinstance(res, Exception):
+                continue
+            _assert_safe_error(res, (200, 400, 413, 429, 503))
+
+        health = await client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+

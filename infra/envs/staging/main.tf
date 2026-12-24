@@ -207,6 +207,42 @@ variable "health_check_retries" {
   default     = 3
 }
 
+# Hardened container runtime policy (backlog #205).
+# Staging mirrors production least-privilege settings: non-root users,
+# read-only root filesystems, all Linux capabilities dropped, and explicit
+# CPU/memory limits for every container in the task definition.
+variable "container_runtime_policy" {
+  type = object({
+    run_as_non_root     = bool
+    read_only_root_fs   = bool
+    drop_all_capabilities = bool
+    cpu                 = number
+    memory              = number
+    writable_paths      = list(string)
+  })
+  description = "Least-privilege runtime settings applied to every staging container."
+  default = {
+    run_as_non_root       = true
+    read_only_root_fs     = true
+    drop_all_capabilities = true
+    cpu                   = 512
+    memory                = 1024
+    writable_paths        = ["/tmp"]
+  }
+  validation {
+    condition     = var.container_runtime_policy.run_as_non_root && var.container_runtime_policy.read_only_root_fs && var.container_runtime_policy.drop_all_capabilities
+    error_message = "container_runtime_policy must enforce non-root execution, a read-only root filesystem, and dropping all Linux capabilities."
+  }
+  validation {
+    condition     = var.container_runtime_policy.cpu > 0 && var.container_runtime_policy.memory > 0
+    error_message = "container_runtime_policy must define positive CPU and memory limits."
+  }
+  validation {
+    condition     = alltrue([for p in var.container_runtime_policy.writable_paths : startswith(p, "/")])
+    error_message = "container_runtime_policy.writable_paths entries must be absolute paths."
+  }
+}
+
 # Persistence strategy for the event index (backlog #52).
 # Staging mirrors production topology: a single ALB fronts the backend, so the
 # SQLite-based index is retained here for load/failure analysis. The selected
@@ -630,6 +666,8 @@ module "ecs" {
   storage_encryption_enabled = var.storage_encryption_enabled
   backup_encryption_enabled  = var.backup_encryption_enabled
   audit_log_encryption       = var.audit_log_encryption_enabled
+  # Hardened runtime policy (backlog #205) shared with production.
+  container_runtime_policy = var.container_runtime_policy
 }
 
 output "alb_dns_name" { value = module.ecs.alb_dns_name }
@@ -731,3 +769,4 @@ output "audit_log_bucket" {
   description = "Encrypted S3 bucket holding staging audit logs."
   value       = aws_s3_bucket.audit_logs.bucket
 }
+output "container_runtime_policy" { value = var.container_runtime_policy }

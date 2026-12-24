@@ -41,6 +41,7 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 20. [Encryption at Rest](#20-encryption-at-rest)
 20. [Container Integration Tests (Docker Compose)](#20-container-integration-tests-docker-compose)
 21. [Release Smoke Tests for Contract Network Identity](#21-release-smoke-tests-for-contract-network-identity)
+20. [Container Runtime Hardening Policy](#20-container-runtime-hardening-policy)
 
 ---
 
@@ -1976,6 +1977,61 @@ npm run smoke:release
 - The safe read-only method call fails or returns an unexpected response.
 
 A mismatch is a **NO-GO** for the release (see [section 2.1](#21-gono-go-gates)). Do not override the gate to ship a release; reconcile the network identifiers, contract ID, and artifact hash, then re-run the smoke tests until they pass.
+## 20. Container Runtime Hardening Policy
+
+Every production container (backend, frontend, python-service) runs with least privilege. The same runtime policy is applied in the local production-like Compose stack (`docker-compose.prod.yml`) and in the ECS task definitions (`infra/envs/production/task-definition*.json`), so a container that passes locally is configured identically in production.
+
+### 20.1 Required Runtime Settings
+
+| Setting | Requirement | Compose | ECS task definition |
+|---|---|---|---|
+| **User** | Non-root, numeric UID/GID (no `root`, no `0`) | `user: "10001:10001"` | `"user": "10001:10001"` |
+| **Filesystem** | Read-only root filesystem | `read_only: true` | `"readonlyRootFilesystem": true` |
+| **Capabilities** | Drop all Linux capabilities; add none | `cap_drop: [ALL]` | `"linuxParameters": {"capabilities": {"drop": ["ALL"]}}` |
+| **Privilege escalation** | Must be disabled | `security_opt: ["no-new-privileges:true"]` | `"privileged": false` (Fargate never grants `no-new-privileges` escalation) |
+| **Writable paths** | Only explicit, bounded tmpfs/volume mounts | `tmpfs: ["/tmp", "/app/.cache"]` | `"linuxParameters": {"tmpfs": [...]}` or an EFS mount |
+| **Resource limits** | CPU and memory capped per container | `deploy.resources.limits` | `"cpu"` / `"memory"` (task-level) and `"memoryReservation"` |
+| **PIDs** | Bounded process count | `pids_limit: 256` | `"linuxParameters": {"initProcessEnabled": true}` plus task sizing |
+
+**Writable paths by service:**
+
+- **backend** — `/tmp` (tmpfs) and `/data` (EFS mount for `vaccichain.db`, `audit.log`, `backups/`). Nothing else is writable.
+- **frontend** — `/tmp` and `/var/cache/nginx` (tmpfs); the served static assets are read-only.
+- **python-service** — `/tmp` and `/app/.cache` (tmpfs); no persistent writes.
+
+Any new writable path must be added to the Compose file, the ECS task definition, and the image test expectations in the same change.
+
+### 20.2 Resource Limits
+
+| Service | CPU (ECS units) | Memory (hard) | Memory reservation | Compose `limits` |
+|---|---|---|---|---|
+| backend | 2048 | 4096 MiB | 2048 MiB | `cpus: "2.0"`, `memory: 4g` |
+| frontend | 512 | 1024 MiB | 512 MiB | `cpus: "0.5"`, `memory: 1g` |
+| python-service | 1024 | 2048 MiB | 1024 MiB | `cpus: "1.0"`, `memory: 2g` |
+
+Limits are hard ceilings: a container that exceeds memory is killed and replaced by ECS (or restarted by Compose), and CPU is throttled rather than allowed to starve co-located tasks. Raising a limit requires a reviewed change to both the Compose file and the task definition.
+
+### 20.3 Image Tests
+
+Container image tests run in CI as part of the required `ci-required` check and fail the build if any production image violates the policy. They inspect the built image (not the Dockerfile text) and assert:
+
+- **User** — `docker inspect` reports a non-root `Config.User` with a numeric UID, and the image's default user is not `root`/`0`.
+- **Capabilities** — the runtime configuration drops `ALL` capabilities and adds none; no `CAP_SYS_ADMIN`, `CAP_NET_RAW`, or other elevated capability is present.
+- **Writable paths** — the root filesystem is read-only, and the only writable locations are the allowlisted tmpfs/volume paths for that service (a write to any other path fails).
+- **Resource limits** — CPU and memory limits are set and match the table in [section 20.2](#202-resource-limits); a missing or unbounded limit fails the test.
+
+Run the image tests locally before pushing:
+
+```bash
+# Build the production images, then run the runtime policy tests
+docker build -t vaccichain-backend:test ./backend
+docker build -t vaccichain-frontend:test ./frontend
+docker build -t vaccichain-python:test ./python-service
+
+npm run test:images
+```
+
+The same assertions are applied to the Compose and ECS definitions by a configuration test, so drift between `docker-compose.prod.yml` and the ECS task definitions is caught before deployment.
 
 ---
 

@@ -806,6 +806,17 @@ describe('Admin Issuer Endpoints', () => {
         distinctRecipients: 9,
       },
     };
+  // ── Audit log access controls ─────────────────────────────────────────────
+
+  describe('audit log access controls', () => {
+    const auditLogger = require('../src/audit/auditLogger');
+    const securitySignals = require('../src/security/securitySignals');
+
+    let auditorToken;
+
+    beforeAll(() => {
+      auditorToken = makeToken('auditor');
+    });
 
     beforeEach(() => {
       jest.clearAllMocks();
@@ -1005,6 +1016,143 @@ describe('Admin Issuer Endpoints', () => {
       const serialized = JSON.stringify(auditLogger.writeAuditRecord.mock.calls);
       expect(serialized).not.toContain(adminToken);
       expect(serialized).not.toContain(process.env.JWT_SECRET);
+      auditLogger.verifyAuditChain.mockResolvedValue({ valid: true, checked: 0 });
+      securitySignals.emitSecuritySignal.mockResolvedValue({ emitted: true });
+    });
+
+    describe('GET /v1/admin/audit', () => {
+      it('allows an admin to read audit records', async () => {
+        const res = await request(app)
+          .get('/v1/admin/audit')
+          .set('Authorization', `Bearer ${adminToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('records');
+        expect(Array.isArray(res.body.records)).toBe(true);
+      });
+
+      it('allows an auditor to read audit records', async () => {
+        const res = await request(app)
+          .get('/v1/admin/audit')
+          .set('Authorization', `Bearer ${auditorToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('records');
+      });
+
+      it('denies ordinary roles with 403 and emits a security signal', async () => {
+        for (const token of [patientToken, issuerToken]) {
+          securitySignals.emitSecuritySignal.mockClear();
+          const res = await request(app)
+            .get('/v1/admin/audit')
+            .set('Authorization', `Bearer ${token}`);
+
+          expect(res.status).toBe(403);
+          expect(res.body).not.toHaveProperty('records');
+          expect(securitySignals.emitSecuritySignal).toHaveBeenCalled();
+          const signal = securitySignals.emitSecuritySignal.mock.calls[0][0];
+          expect(signal).toMatchObject({ type: 'audit.access.denied' });
+        }
+      });
+
+      it('rejects unauthenticated reads with 401', async () => {
+        const res = await request(app).get('/v1/admin/audit');
+        expect(res.status).toBe(401);
+      });
+    });
+
+    describe('POST /v1/admin/audit/export', () => {
+      it('allows an admin to export audit records', async () => {
+        const res = await request(app)
+          .post('/v1/admin/audit/export')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ format: 'json' });
+
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('records');
+        expect(auditLogger.writeAuditRecord).toHaveBeenCalled();
+        const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+        expect(record).toMatchObject({ action: 'audit.export', outcome: 'success' });
+      });
+
+      it('denies export for ordinary roles with 403 and emits a security signal', async () => {
+        const res = await request(app)
+          .post('/v1/admin/audit/export')
+          .set('Authorization', `Bearer ${patientToken}`)
+          .send({ format: 'json' });
+
+        expect(res.status).toBe(403);
+        expect(securitySignals.emitSecuritySignal).toHaveBeenCalled();
+        const signal = securitySignals.emitSecuritySignal.mock.calls[0][0];
+        expect(signal).toMatchObject({ type: 'audit.export.denied' });
+      });
+
+      it('rejects unauthenticated export with 401', async () => {
+        const res = await request(app)
+          .post('/v1/admin/audit/export')
+          .send({ format: 'json' });
+        expect(res.status).toBe(401);
+      });
+    });
+
+    describe('audit write tampering protection', () => {
+      it('blocks ordinary users from writing audit records and emits a security signal', async () => {
+        const res = await request(app)
+          .post('/v1/admin/audit')
+          .set('Authorization', `Bearer ${patientToken}`)
+          .send({ action: 'issuer.add', outcome: 'success' });
+
+        expect(res.status).toBe(403);
+        expect(securitySignals.emitSecuritySignal).toHaveBeenCalled();
+        const signal = securitySignals.emitSecuritySignal.mock.calls[0][0];
+        expect(signal).toMatchObject({ type: 'audit.write.denied' });
+      });
+
+      it('rejects unauthenticated audit writes with 401', async () => {
+        const res = await request(app)
+          .post('/v1/admin/audit')
+          .send({ action: 'issuer.add', outcome: 'success' });
+        expect(res.status).toBe(401);
+      });
+    });
+
+    describe('GET /v1/admin/audit/verify', () => {
+      it('reports a valid hash chain to admins', async () => {
+        auditLogger.verifyAuditChain.mockResolvedValueOnce({ valid: true, checked: 5 });
+
+        const res = await request(app)
+          .get('/v1/admin/audit/verify')
+          .set('Authorization', `Bearer ${adminToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ valid: true, checked: 5 });
+        expect(auditLogger.verifyAuditChain).toHaveBeenCalled();
+      });
+
+      it('reports a broken hash chain with the broken position', async () => {
+        auditLogger.verifyAuditChain.mockResolvedValueOnce({
+          valid: false,
+          checked: 3,
+          brokenAt: 2,
+        });
+
+        const res = await request(app)
+          .get('/v1/admin/audit/verify')
+          .set('Authorization', `Bearer ${adminToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ valid: false, brokenAt: 2 });
+      });
+
+      it('denies integrity verification to ordinary roles', async () => {
+        const res = await request(app)
+          .get('/v1/admin/audit/verify')
+          .set('Authorization', `Bearer ${patientToken}`);
+
+        expect(res.status).toBe(403);
+        expect(auditLogger.verifyAuditChain).not.toHaveBeenCalled();
+        expect(securitySignals.emitSecuritySignal).toHaveBeenCalled();
+      });
     });
   });
 });

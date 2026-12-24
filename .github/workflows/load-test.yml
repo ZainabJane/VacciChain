@@ -188,6 +188,47 @@ jobs:
           console.log('\nAll load test thresholds passed.');
           EOF
 
+      - name: Run abuse tests (rate-limit and resource exhaustion)
+        working-directory: ./backend
+        run: |
+          k6 run \
+            -e BASE_URL=http://localhost:4000 \
+            -e ABUSE_VUS=50 \
+            -e ABUSE_DURATION=30s \
+            -e ABUSE_RAMP_UP=5s \
+            abuse-test.js \
+            --out json=abuse-test-results.json
+
+      - name: Verify abuse limits return safe errors
+        working-directory: ./backend
+        run: |
+          node -e '
+          const fs = require("fs");
+          const raw = fs.readFileSync("abuse-test-results.json", "utf8");
+          const lines = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+          const metrics = lines.filter((l) => l.type === "Point" && l.metric === "http_req_duration");
+          const statuses = lines.filter((l) => l.type === "Point" && l.metric === "http_req_failed");
+          const safeErrorChecks = lines.filter((l) => l.type === "Point" && l.metric === "checks");
+          if (metrics.length === 0) {
+            console.error("No abuse test metrics recorded");
+            process.exit(1);
+          }
+          const failedChecks = safeErrorChecks.filter((l) => l.data && l.data.value === 0);
+          if (failedChecks.length > 0) {
+            console.error(`Abuse test checks failed: ${failedChecks.length}`);
+            process.exit(1);
+          }
+          console.log(`Abuse test recorded ${metrics.length} requests with safe error handling`);
+          '
+
+      - name: Upload abuse test results
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: abuse-test-results
+          path: backend/abuse-test-results.json
+          retention-days: 30
+
   autoscaling-test:
     if: ${{ github.event.inputs.environment == 'staging' || github.event.inputs.run_autoscaling_test == 'true' }}
     runs-on: ubuntu-latest
@@ -303,6 +344,46 @@ jobs:
             exit 1
           fi
           echo "Scale-in verified within limits"
+
+      - name: Run abuse tests against staging
+        working-directory: ./backend
+        run: |
+          k6 run \
+            -e BASE_URL=${{ vars.STAGING_BASE_URL }} \
+            -e ABUSE_VUS=50 \
+            -e ABUSE_DURATION=60s \
+            -e ABUSE_RAMP_UP=10s \
+            abuse-test.js \
+            --out json=abuse-test-results.json
+
+      - name: Verify abuse limits return safe errors (staging)
+        working-directory: ./backend
+        run: |
+          node -e '
+          const fs = require("fs");
+          const raw = fs.readFileSync("abuse-test-results.json", "utf8");
+          const lines = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+          const metrics = lines.filter((l) => l.type === "Point" && l.metric === "http_req_duration");
+          const safeErrorChecks = lines.filter((l) => l.type === "Point" && l.metric === "checks");
+          if (metrics.length === 0) {
+            console.error("No abuse test metrics recorded");
+            process.exit(1);
+          }
+          const failedChecks = safeErrorChecks.filter((l) => l.data && l.data.value === 0);
+          if (failedChecks.length > 0) {
+            console.error(`Abuse test checks failed: ${failedChecks.length}`);
+            process.exit(1);
+          }
+          console.log(`Abuse test recorded ${metrics.length} requests with safe error handling`);
+          '
+
+      - name: Upload abuse test results (staging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: abuse-test-results-staging
+          path: backend/abuse-test-results.json
+          retention-days: 30
 
       - name: Upload autoscaling test results
         if: always()

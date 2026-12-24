@@ -22,3 +22,14 @@ flake8==7.0.0
 #     (e.g. `build-essential` on Debian/Ubuntu) before retrying pip.
 # Test credentials for the service are supplied via environment variables
 # (see docs/setup-guide.md); never commit real secrets to this repository.
+# Dependency audit configuration (Backlog #203)
+# CI runs: pip-audit --requirement python-service/requirements.txt --strict --format json
+# Threshold: fail CI on any vulnerability with severity >= medium (CVSS >= 4.0).
+# Low-severity findings are reported but do not fail the build.
+# Approved exceptions are tracked in python-service/audit-exceptions.txt with
+# format: <package>==<version> <vuln-id> <approver> <expiry-date> <reason>
+# Reports must include: package, severity, fix status (fixed version or "no fix"),
+# and the matching approved exception (if any).
+# Do not pipe audit output through commands that mask exit codes (e.g. `| tee`
+# without `set -o pipefail`); use `set -euo pipefail` in CI scripts.
+pip-audit==2.7.3

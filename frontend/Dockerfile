@@ -19,21 +19,43 @@ RUN npm run build
 
 FROM nginx:1.25.3-alpine@sha256:4d1e2f3a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e
 
-COPY --from=builder /app/dist /usr/share/nginx/html
+# Runtime hardening policy (Backlog 205):
+# - Runs as the unprivileged nginx user (uid 101), never root.
+# - Compatible with a read-only root filesystem: all writable state lives under
+#   /tmp (nginx temp paths, cache, pid file) and /var/log/nginx.
+# - Listens on an unprivileged port (8080) so no NET_BIND_SERVICE capability is needed.
+# - Capabilities are dropped at runtime via compose/ECS (cap_drop: ALL); the image
+#   itself never requires elevated capabilities.
+# - Resource limits (cpu/memory/pids) are enforced by the orchestrator (compose/ECS).
 
+COPY --from=builder /app/dist /usr/share/nginx/html
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-
-RUN chown -R nginx:nginx /usr/share/nginx/html \
+# Point nginx temp/cache/pid paths at /tmp so the root filesystem can be mounted read-only.
+RUN sed -i \
+        -e 's|^pid .*;|pid /tmp/nginx.pid;|' \
+        -e 's|^user .*;|# user directive removed: container runs as non-root nginx|' \
+        /etc/nginx/nginx.conf \
+    && sed -i \
+        -e 's|listen 80;|listen 8080;|' \
+        -e 's|listen \[::\]:80;|listen [::]:8080;|' \
+        /etc/nginx/conf.d/default.conf \
+    && mkdir -p /tmp/nginx \
+    && chown -R nginx:nginx /usr/share/nginx/html \
     && chown -R nginx:nginx /var/cache/nginx \
     && chown -R nginx:nginx /var/log/nginx \
     && chown -R nginx:nginx /etc/nginx/conf.d \
-    && touch /var/run/nginx.pid \
-    && chown nginx:nginx /var/run/nginx.pid
+    && chown -R nginx:nginx /tmp/nginx \
+    && touch /tmp/nginx.pid \
+    && chown nginx:nginx /tmp/nginx.pid \
+    && chmod 0644 /tmp/nginx.pid
 
 USER nginx
 
-EXPOSE 80
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]
