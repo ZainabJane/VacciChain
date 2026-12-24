@@ -15,6 +15,37 @@ Owners are responsible for keeping thresholds, severities, and these runbooks cu
 
 ---
 
+## Critical Alert Ownership and Escalation Matrix
+
+Every critical alert has a named owner, an escalation path, and an actionable runbook. Warning alerts follow the same ownership but page only during business hours.
+
+| Alert | Owner | Escalation Path | Runbook |
+| --- | --- | --- | --- |
+| `HighErrorRate` | Platform Team (`@platform-oncall`) | Primary on-call → Platform Team lead → Engineering Manager → Incident Commander (open incident) | [HighErrorRate](#higherrorrate) |
+| `StaleData` | Data Engineering (`@data-oncall`) | Primary on-call → Data Engineering lead → Engineering Manager → Incident Commander (open incident) | [StaleData](#staledata) |
+
+Escalation timing: page the primary on-call immediately; if unacknowledged within 15 minutes, escalate to the team lead; if unresolved after 30 minutes, escalate to the Engineering Manager and open an incident using the [incident response runbook](incident-response.md).
+
+---
+
+## Incident Response and Recovery Runbooks
+
+These runbooks cover infrastructure and operational incidents that may trigger or accompany the SLO alerts above. Each includes detection, mitigation, rollback, escalation, and evidence-preservation steps.
+
+| Scenario | Runbook |
+| --- | --- |
+| Network outage | [network-outage.md](network-outage.md) |
+| Compromised keys / credentials | [compromised-keys.md](compromised-keys.md) |
+| Database failure | [database-failure.md](database-failure.md) |
+| Bad deployment | [bad-deployment.md](bad-deployment.md) |
+| General incident response | [incident-response.md](incident-response.md) |
+
+### Tabletop Exercise
+
+Procedures are validated through periodic tabletop exercises. The most recent exercise, its findings, and follow-up actions are recorded in [tabletop-exercises.md](tabletop-exercises.md).
+
+---
+
 ## HighLatency
 
 - **Meaning:** The p95 request latency SLO is burning budget — p95 latency has exceeded 500 ms for more than 5 minutes.
@@ -128,3 +159,5 @@ Owners are responsible for keeping thresholds, severities, and these runbooks cu
 ## Testing Alerts
 
 All SLO alerts are validated with controlled failure injection in a non-production environment before being promoted. See the failure-injection test plan for the procedures used to trigger each alert and verify routing, severity, and runbook links.
+
+Notification routing for Slack, PagerDuty, and email is verified by the alert delivery tests. Tests assert that each critical alert routes to its configured destination and that webhook URLs and credentials are never printed or exposed in test output or logs.

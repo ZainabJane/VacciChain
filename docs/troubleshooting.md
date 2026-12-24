@@ -174,6 +174,18 @@ This guide documents common VacciChain setup and runtime errors, with exact symp
 - Reads: Authoritative live verification is unavailable while RPC/Horizon is unreachable. Endpoints that support it may return `cached` or `stale` data, clearly labeled as such; anything requiring live on-chain state returns `503 RPC_DEGRADED`.
 - Writes: New writes cannot be submitted and return `503 RPC_DEGRADED`. Writes already submitted but not yet verified return `TX_UNCONFIRMED` and must not be presented as confirmed.
 - Solution: Check `GET /health/ready`, verify RPC/Horizon endpoint configuration, and retry after connectivity is restored. Never assume an unconfirmed write succeeded.
+## Incident Response and Recovery Runbooks
+
+When an incident is in progress, stop troubleshooting ad hoc and follow the runbooks. Each runbook covers detection, mitigation, rollback, escalation, and evidence preservation.
+
+- [Incident Response Runbooks](runbooks/incident-response.md) — procedures for:
+  - Network outage
+  - Compromised keys
+  - Database failure
+  - Bad deployment
+- [Tabletop Exercise Record](runbooks/tabletop-exercise.md) — validation of the runbooks, findings, and recorded follow-up actions.
+
+Operators responding to an incident should open the relevant runbook first, then use the sections above only for the underlying error detail.
 
 ## Quick Hints
 

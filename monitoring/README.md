@@ -87,6 +87,43 @@ export PROMETHEUS_PASSWORD="$(openssl rand -base64 32)"
 - Anonymous access must remain disabled (`GF_AUTH_ANONYMOUS_ENABLED=false`); Grafana requires login for all routes.
 - Prometheus must be fronted by an authenticating reverse proxy (or equivalent) using `PROMETHEUS_USER` / `PROMETHEUS_PASSWORD`.
 - Do not publish listener ports on `0.0.0.0` or any public interface. Deployment validation rejects default passwords and public listener exposure, so a misconfigured deployment fails before it is promoted.
+### Alert ownership and escalation
+
+Every critical alert has a named owner, an escalation path, and an actionable runbook. Ownership is encoded in the `owner` label on the alert rule and enforced by CI validation.
+
+| Alert | Owner | Primary channel | Escalation path | Runbook |
+|---|---|---|---|---|
+| `ServiceDown` | Platform On-call | PagerDuty (P1) + Slack `#alerts-critical` | Primary on-call → Platform lead (15m) → Engineering manager (30m) | [runbooks/service-down.md](runbooks/service-down.md) |
+| `HighErrorRate` | Backend Team | PagerDuty (P1) + Slack `#alerts-critical` | Backend on-call → Backend lead (15m) → Platform lead (30m) | [runbooks/error-rate.md](runbooks/error-rate.md) |
+| `ServiceSlowResponse` | Backend Team | Slack `#alerts-warnings` + email | Backend on-call → Backend lead (next business day) | [runbooks/latency.md](runbooks/latency.md) |
+| `PollerLagHigh` | Data Team | Slack `#alerts-warnings` + email | Data on-call → Data lead (next business day) | [runbooks/poller-lag.md](runbooks/poller-lag.md) |
+| `StaleData` | Data Team | Slack `#alerts-warnings` + email | Data on-call → Data lead (next business day) | [runbooks/data-freshness.md](runbooks/data-freshness.md) |
+
+Escalation timings are configured in `alertmanager.yml` (`repeat_interval` and `group_wait` per route). Critical alerts page immediately; warnings are batched and delivered to Slack and email.
+
+### Notification routing tests
+
+Slack, PagerDuty, and email routing is covered by automated tests that validate the configured routes without exposing webhook credentials:
+
+```bash
+# Validate Alertmanager routing and notification config (no network calls)
+./monitoring/scripts/test-notifications.sh
+```
+
+The tests assert that each alert label set matches the expected receiver (`slack`, `pagerduty`, `email`), that critical alerts route to PagerDuty, and that any webhook URL, routing key, or SMTP password is redacted in test output and logs. Credentials are never printed, committed, or included in test reports.
+
+## Incident response runbooks
+
+Actionable procedures for major incidents live under `monitoring/runbooks/`:
+
+| Scenario | Runbook |
+|---|---|
+| Network outage | [runbooks/incident-network-outage.md](runbooks/incident-network-outage.md) |
+| Compromised keys | [runbooks/incident-compromised-keys.md](runbooks/incident-compromised-keys.md) |
+| Database failure | [runbooks/incident-database-failure.md](runbooks/incident-database-failure.md) |
+| Bad deployment | [runbooks/incident-bad-deployment.md](runbooks/incident-bad-deployment.md) |
+
+Each runbook covers detection, mitigation, rollback, escalation, and evidence preservation. Procedures are validated by a tabletop exercise; the most recent exercise and its follow-up actions are recorded in [runbooks/tabletop-exercise.md](runbooks/tabletop-exercise.md).
 
 ## Run
 

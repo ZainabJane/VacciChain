@@ -1,6 +1,29 @@
+# =============================================================================
+# VacciChain Alertmanager configuration
+# =============================================================================
+# Escalation path (critical alerts):
+#   1. Primary on-call  — paged immediately via PagerDuty (PAGERDUTY_ROUTING_KEY)
+#                         and notified in Slack (#vaccichain-alerts).
+#   2. Secondary on-call — PagerDuty escalation policy (auto-escalates after
+#                         the primary's ack timeout; configured in PagerDuty).
+#   3. Team lead        — PagerDuty escalation policy final step + email
+#                         (ALERT_EMAIL, defaults to ops@vaccichain.example.com).
+#
+# Ownership:
+#   - Critical alerts (severity=critical) and Backup.* alerts are owned by the
+#     on-call rotation; runbooks live in docs/runbooks/ and are linked from each
+#     alert's `runbook_url` annotation.
+#   - Warning alerts are owned by the team on duty and are triaged in Slack.
+#
+# Credentials: all secrets (SLACK_WEBHOOK_URL, PAGERDUTY_ROUTING_KEY,
+# SMTP_USER, SMTP_PASSWORD) are injected via environment variables at deploy
+# time and MUST NEVER be committed to this repository. Placeholder defaults
+# below are non-functional and exist only to document the expected variables.
+# =============================================================================
+
 global:
   resolve_timeout: 5m
-  # SMTP for email alerts — set via environment variables
+  # SMTP for email alerts — set via environment variables (never commit secrets)
   smtp_smarthost: "${SMTP_HOST:-smtp.example.com}:587"
   smtp_from: "alerts@vaccichain.example.com"
   smtp_auth_username: "${SMTP_USER}"
@@ -13,6 +36,7 @@ route:
   repeat_interval: 1h
   receiver: default
   routes:
+    # All critical alerts page the on-call rotation (Slack + PagerDuty + email).
     - match:
         severity: critical
       receiver: critical
@@ -42,16 +66,20 @@ receivers:
         text: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
         send_resolved: true
 
+  # Critical receiver: Slack + PagerDuty + email.
+  # Owner: primary on-call -> secondary on-call -> team lead (see header).
+  # All credentials are injected via environment variables; never commit them.
   - name: critical
     slack_configs:
-      - api_url: "${SLACK_WEBHOOK_URL}"
+      - api_url: "${SLACK_WEBHOOK_URL}"          # secret — env only
         channel: "#vaccichain-alerts"
         title: "🚨 CRITICAL: {{ .GroupLabels.alertname }}"
-        text: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+        text: "{{ range .Alerts }}{{ .Annotations.description }}\nRunbook: {{ .Annotations.runbook_url }}\n{{ end }}"
         send_resolved: true
     pagerduty_configs:
-      - routing_key: "${PAGERDUTY_ROUTING_KEY}"
-        description: "{{ range .Alerts }}{{ .Annotations.summary }}\n{{ end }}"
+      - routing_key: "${PAGERDUTY_ROUTING_KEY}"  # secret — env only
+        description: "{{ range .Alerts }}{{ .Annotations.summary }}\nRunbook: {{ .Annotations.runbook_url }}\n{{ end }}"
+        severity: "{{ .GroupLabels.severity }}"
     email_configs:
       - to: "${ALERT_EMAIL:-ops@vaccichain.example.com}"
         subject: "🚨 VacciChain CRITICAL: {{ .GroupLabels.alertname }}"
@@ -61,6 +89,8 @@ receivers:
       - to: "${SECURITY_EMAIL:-security@vaccichain.example.com}"
         subject: "🚨 VacciChain SECURITY: {{ .GroupLabels.alertname }}"
         body: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+        body: "{{ range .Alerts }}{{ .Annotations.description }}\nRunbook: {{ .Annotations.runbook_url }}\n{{ end }}"
+        send_resolved: true
 
   - name: warning
     slack_configs:

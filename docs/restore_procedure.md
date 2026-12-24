@@ -215,6 +215,15 @@ Restore evidence is a mandatory release gate (see the release qualification chec
 - Release evidence must include the latest successful restore drill record and its measured RPO/RTO values.
 - **Missing or failed restore evidence blocks production promotion.** If no successful drill record exists within the freshness window, or the latest record has `outcome: "failed"`, or measured RPO exceeds 24 hours, or measured RTO exceeds 2 hours, the release cannot be promoted to production until a passing drill is completed and recorded.
 - The gate is enforced by the release qualification check, which reads the evidence record and fails closed when the record is absent, stale, or unsuccessful.
+## Database Failure Incidents
+
+If the restore is being performed in response to a database failure incident (corruption, data loss, failed migration, or an unrecoverable backup), follow the incident runbook at [`monitoring/runbooks/database-failure.md`](../monitoring/runbooks/database-failure.md) alongside this procedure. The runbook covers detection, mitigation, rollback, escalation, and evidence preservation.
+
+Key points that apply to any restore done during an incident:
+
+- **Evidence preservation first**: before replacing the database file, preserve the failed database and its logs for post-incident analysis. Copy the current volume contents to a timestamped location (e.g. `docker run --rm -v vaccichain_db:/data -v $(pwd):/evidence alpine cp -a /data /evidence/db_$(date +%Y%m%d_%H%M%S)`) and capture `docker compose logs backend > backend_$(date +%Y%m%d_%H%M%S).log`. Do not delete or overwrite the failed file until the incident is closed.
+- **Escalation path**: if the failure is not resolved within the RTO target (≤ 2 hours), or if the most recent valid backup is older than the RPO target (≤ 24 hours), escalate to the on-call lead and the data owner per the escalation section of the database-failure runbook. Record the incident timeline and decisions in the incident tracker.
+- **Rollback**: if a restore or migration makes things worse, stop the backend and roll back to the previous known-good backup using the steps above, noting the rollback in the incident record.
 
 ## Troubleshooting
 - **Database Locked / Corrupted**: Ensure the backend service is fully stopped before copying the database over. `sql.js` loads the DB entirely into memory, so live replacement will fail or cause corruption when it flushes.

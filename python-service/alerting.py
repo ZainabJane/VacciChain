@@ -103,6 +103,37 @@ def build_review_metadata(anomaly: dict) -> dict[str, Any]:
     }
 
 
+def redact_secret(value: str, visible: int = 4) -> str:
+    """Mask a secret value, keeping only a short suffix for correlation."""
+    if not value:
+        return ""
+    if len(value) <= visible:
+        return "*" * len(value)
+    return "*" * (len(value) - visible) + value[-visible:]
+
+
+def redact_url(url: str) -> str:
+    """Mask a webhook URL, preserving only scheme and host for debugging."""
+    if not url:
+        return ""
+    try:
+        parsed = httpx.URL(url)
+        host = parsed.host or ""
+        return f"{parsed.scheme}://{host}/***"
+    except Exception:
+        return "***"
+
+
+def redact_email(address: str) -> str:
+    """Mask an email address, preserving only the domain."""
+    if not address:
+        return ""
+    if "@" not in address:
+        return "***"
+    _, domain = address.split("@", 1)
+    return f"***@{domain}"
+
+
 def _build_payload(anomaly: dict, webhook_type: str) -> dict[str, Any]:
     issuer = anomaly["issuer"]
     count = anomaly["total_issued"]
@@ -180,6 +211,13 @@ async def dispatch_alerts(flagged: list[dict]) -> None:
                     issuer=anomaly["issuer"],
                     webhook_type=ALERT_WEBHOOK_TYPE,
                     review_status=payload.get("review", {}).get("status", REVIEW_STATUS_PENDING),
+                    webhook_url=redact_url(ALERT_WEBHOOK_URL),
                 )
             except Exception as exc:
-                logger.error("alert_failed", issuer=anomaly["issuer"], error=str(exc))
+                logger.error(
+                    "alert_failed",
+                    issuer=anomaly["issuer"],
+                    webhook_type=ALERT_WEBHOOK_TYPE,
+                    webhook_url=redact_url(ALERT_WEBHOOK_URL),
+                    error=redact_secret(str(exc), visible=0),
+                )
