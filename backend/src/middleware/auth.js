@@ -120,12 +120,13 @@ function verifyBearer(req, allowedRoles) {
       // try the next active key
     }
   }
-  if (!decoded) {
+  if (!decoded || typeof decoded !== 'object') {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid or expired token' };
   }
 
   for (const claim of REQUIRED_CLAIMS) {
-    if (!decoded[claim]) {
+    const value = decoded[claim];
+    if (typeof value !== 'string' || value.trim() === '') {
       return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: `Missing or empty claim: ${claim}` };
     }
   }
@@ -137,6 +138,7 @@ function verifyBearer(req, allowedRoles) {
   const accountError = checkAccountBinding(decoded);
   if (accountError) return accountError;
   if (!allowedRoles.includes(decoded.role)) {
+  if (!Array.isArray(allowedRoles) || !allowedRoles.includes(decoded.role)) {
     return { status: 401, code: ERROR_CODES.TOKEN_INVALID, message: 'Invalid role claim' };
   }
 
@@ -262,6 +264,10 @@ function requireAdmin(req, res, next) {
   }
 
   req.user = decoded;
+    return sendError(req, res, result.status, result.code, result.message);
+  }
+
+  req.user = result.user;
   if (req.requestId) {
     req.user.requestId = req.requestId;
   }

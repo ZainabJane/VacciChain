@@ -13,6 +13,7 @@
 const MAX_PREVIOUS_KEYS = 5;
 const JWT_ALGORITHM = 'HS256';
 const TOKEN_TTL_SECONDS = 60 * 60;
+const MIN_SECRET_LENGTH = 32;
 
 function issuer() {
   return process.env.JWT_ISSUER || process.env.HOME_DOMAIN || 'localhost';
@@ -24,7 +25,21 @@ function audience() {
 
 function overlapSeconds() {
   const raw = Number(process.env.JWT_ROTATION_OVERLAP_SECONDS);
-  return Number.isFinite(raw) && raw >= 0 ? raw : TOKEN_TTL_SECONDS;
+  // Never allow an overlap longer than the token lifetime: a retired key must
+  // not outlive the tokens it signed.
+  if (!Number.isFinite(raw) || raw < 0) return TOKEN_TTL_SECONDS;
+  return Math.min(raw, TOKEN_TTL_SECONDS);
+}
+
+function assertSecret(secret, label) {
+  if (typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(`${label} must be at least ${MIN_SECRET_LENGTH} characters`);
+  }
+}
+
+function normalizeKid(kid, fallback) {
+  const value = typeof kid === 'string' ? kid.trim() : '';
+  return value || fallback;
 }
 
 let current = null;
@@ -51,6 +66,20 @@ function loadFromEnv() {
     .slice(0, MAX_PREVIOUS_KEYS)
     .map((s, i) => ({ kid: `prev-${i + 1}`, secret: s, retiredAt: null }))
     .filter((k) => !revokedKids.has(k.kid));
+  assertSecret(secret, 'JWT_SECRET');
+  const kid = normalizeKid(process.env.JWT_KEY_ID, '1');
+  const prevSecrets = (process.env.JWT_PREVIOUS_KEYS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, MAX_PREVIOUS_KEYS);
+  prevSecrets.forEach((s, i) => assertSecret(s, `JWT_PREVIOUS_KEYS[${i}]`));
+  current = { kid, secret };
+  // Previous keys from env have no known rotation time: they are accepted
+  // until removed from JWT_PREVIOUS_KEYS (operator-controlled cutoff).
+  previous = prevSecrets
+    .filter((s) => s !== secret)
+    .map((s, i) => ({ kid: `prev-${i + 1}`, secret: s, retiredAt: null }));
 }
 
 function ensureLoaded() {
@@ -116,6 +145,9 @@ function revokeKey(kid, { replacementSecret, replacementKid } = {}) {
 /** List of revoked key ids (never includes secret material). */
 function getRevokedKids() {
   return [...revokedKids];
+    (k) => k.retiredAt === null || (now >= k.retiredAt && now - k.retiredAt < cutoffMs),
+  );
+  return [{ ...current }, ...active.map((k) => ({ kid: k.kid, secret: k.secret }))];
 }
 
 /**
@@ -124,11 +156,16 @@ function getRevokedKids() {
  */
 function rotateKey({ newSecret, newKid } = {}) {
   ensureLoaded();
-  if (!newSecret || newSecret.length < 32) {
-    throw new Error('new_secret must be at least 32 characters');
+  assertSecret(newSecret, 'new_secret');
+  if (newSecret === current.secret) {
+    throw new Error('new_secret must differ from the current secret');
   }
   const kid = newKid || String(Number.parseInt(current.kid, 10) + 1 || Date.now());
   if (kid === current.kid || previous.some((k) => k.kid === kid) || revokedKids.has(kid)) {
+  const parsed = Number.parseInt(current.kid, 10);
+  const fallbackKid = Number.isFinite(parsed) ? String(parsed + 1) : `k-${Date.now()}`;
+  const kid = normalizeKid(newKid, fallbackKid);
+  if (kid === current.kid || previous.some((k) => k.kid === kid)) {
     throw new Error(`kid "${kid}" is already in use`);
   }
   previous = [{ ...current, retiredAt: Date.now() }, ...previous].slice(0, MAX_PREVIOUS_KEYS);
@@ -162,6 +199,7 @@ module.exports = {
   JWT_ALGORITHM,
   TOKEN_TTL_SECONDS,
   MAX_PREVIOUS_KEYS,
+  MIN_SECRET_LENGTH,
   getSigningKey,
   getVerificationKeys,
   isKeyInvalidated,

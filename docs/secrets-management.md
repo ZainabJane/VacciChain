@@ -178,6 +178,47 @@ Production configuration is validated at startup (and in CI before deploy) so th
    - any account has more than one active signer for the same role, or a signer weight that allows unilateral admin actions without the expected threshold.
 3. **Reject shared keys.** The same public key must not be used for two different roles, and no key may be shared between testnet and mainnet.
 4. **Fail closed.** Validation errors are fatal in production; they are logged with the key role and public key only — never the secret value.
+## Authentication Key Storage and Rotation
+
+The independent backend authentication assessment (Backlog #186) reviewed SEP-10 verification, JWT issuance, key storage, role mapping, and session lifecycle. The following controls are required for the authentication-related secrets listed below.
+
+### Key inventory and classification
+
+| Secret | Purpose | Storage requirement | Rotation cadence |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | Signs and verifies session JWTs | Secrets Manager / Vault only; injected at runtime | Quarterly, and immediately on suspected exposure |
+| `SEP10_SERVER_KEY` | Signs SEP-10 challenge transactions | Secrets Manager / Vault only; never in image or `.env` | Quarterly, coordinated with client challenge validation |
+| `ISSUER_SECRET_KEY` | Signs vaccination credentials | Secrets Manager / Vault only; restricted to issuer role | Quarterly, or per issuer policy |
+| `ADMIN_SECRET_KEY` | Contract administration | Secrets Manager / Vault only; break-glass access | Quarterly, or after any admin session |
+| `ADMIN_PUBLIC_KEY`, `VACCINATIONS_CONTRACT_ID` | Non-secret identifiers | May be plain config | N/A |
+
+### Required operational controls
+
+- **No flat-file or image storage**: Authentication keys must not be baked into container images, committed to git, or written to `.env` files outside local development. In development, use throwaway keys generated per developer.
+- **Least-privilege access**: Only the backend task role (or Vault role) may read `JWT_SECRET`, `SEP10_SERVER_KEY`, `ISSUER_SECRET_KEY`, and `ADMIN_SECRET_KEY`. Human access is read-only and audited.
+- **Single active signing key**: Rotate one authentication key at a time. For `JWT_SECRET`, deploy the new value and allow existing sessions to expire (or force re-authentication) rather than accepting both keys indefinitely.
+- **SEP-10 key rotation**: Publish the new `SEP10_SERVER_KEY` public key in the SEP-10 `SIGNING_KEY` response before switching the signing key, and keep the previous key valid only for the overlap window required by clients.
+- **Issuer/admin key rotation**: Update the on-chain signer/administrator before retiring the old key; never leave an old admin key authorized after rotation.
+- **Session invalidation**: Rotating `JWT_SECRET` invalidates all sessions. Confirm that clients re-authenticate via SEP-10 and that role mapping is re-evaluated from the token's `sub`/role claims, not cached.
+- **Audit logging**: Log key reads and rotation events (without secret values) to CloudTrail or Vault audit devices.
+
+### Verification after rotation
+
+```bash
+# Confirm the running container does not expose auth secrets in its environment
+docker exec vaccichain-backend env | grep -E 'JWT_SECRET|SEP10_SERVER_KEY|ISSUER_SECRET_KEY|ADMIN_SECRET_KEY'
+
+# Confirm no auth keys are present in the image or repo
+grep -rE 'JWT_SECRET|SEP10_SERVER_KEY|ISSUER_SECRET_KEY|ADMIN_SECRET_KEY' --include='*.tf' --include='*.tfvars' --include='Dockerfile*' .
+
+# Confirm SEP-10 challenge is signed by the new key
+curl -s "$API_URL/auth/sep10/challenge?account=$ACCOUNT" | jq -r '.transaction' | base64 -d | grep -o 'SIGNING_KEY.*'
+
+# Confirm old JWTs are rejected after JWT_SECRET rotation
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $OLD_TOKEN" "$API_URL/auth/me"
+```
+
+The first two commands should return no secret values; the last two should show the new signing key and a `401` for the retired token.
 
 ## Secret Rotation
 =======
@@ -195,6 +236,7 @@ All secrets must be rotatable without undocumented downtime. The table below lis
 | Terraform state credentials | staging, prod | New access key via profile/role, re-run `terraform init` | None |
 
 ### AWS Secrets Manager
+=======
 
 1. Update secret value:
    ```bash
@@ -483,6 +525,7 @@ Alternatives evaluated:
 - **Rotation schedule**: Rotate JWT_SECRET and keys quarterly; prefer managed signing keys with automatic rotation where supported
 - **No long-lived signing keys in tasks**: High-impact on-chain signing must go through the managed signer (KMS/Vault Transit/HSM), not task-injected secret keys
 - **Auditable signing**: Ensure every signing authorization is logged with task identity, key alias, payload hash, and decision
+- **Rotation schedule**: Rotate `JWT_SECRET`, `SEP10_SERVER_KEY`, `ISSUER_SECRET_KEY`, and `ADMIN_SECRET_KEY` quarterly, and immediately on suspected exposure (see [Authentication Key Storage and Rotation](#authentication-key-storage-and-rotation))
 
 ## Verification
 
@@ -582,3 +625,4 @@ A secret that has been pushed, built into an image, or attached to a release mus
 - [AWS KMS Asymmetric Signing](https://docs.aws.amazon.com/kms/latest/developerguide/asymmetric-key-specs.html)
 - [Vault Transit Secrets Engine](https://developer.hashicorp.com/vault/docs/secrets/transit)
 - [AWS CloudHSM](https://docs.aws.amazon.com/cloudhsm/)
+- [SEP-10 Stellar Authentication](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md)

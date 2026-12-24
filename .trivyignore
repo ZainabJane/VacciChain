@@ -1,9 +1,36 @@
 # Trivy ignore file for VacciChain Docker image scans.
-# Add any CVEs here that are confirmed false positives or not applicable.
-# Example:
-# CVE-2024-12345
-
-# Use a comment line for notes:
-# - The following entries were assessed and accepted as non-actionable for this repo.
-
-# TODO: add suppressions only after review.
+#
+# All suppressions in this file MUST comply with the Dependency Vulnerability
+# Response Policy (Backlog item 202). See docs/security/dependency-vulnerability-response-policy.md
+# for full details on ownership, severity-based remediation deadlines, and
+# exception handling.
+#
+# Policy requirements for every suppression entry:
+#   1. Rationale      - Why the finding is not actionable (false positive,
+#                       not applicable, or accepted risk with justification).
+#   2. Owner          - Named individual or team accountable for the exception.
+#   3. Expiry date    - ISO 8601 date (YYYY-MM-DD) after which the suppression
+#                       is invalid and must be re-reviewed. Maximum 90 days.
+#   4. Compensating controls - Mitigations in place while the exception is active.
+#
+# Entries missing any of the required fields will be rejected in review and
+# must be removed or completed before merge.
+#
+# Required entry format:
+#
+#   # CVE-YYYY-NNNNN
+#   #   Rationale: <why this finding is not actionable>
+#   #   Owner: <name or team>
+#   #   Expiry: YYYY-MM-DD
+#   #   Compensating controls: <mitigations in place>
+#   CVE-YYYY-NNNNN
+#
+# Severity-based remediation deadlines (for reference):
+#   - Critical (exploitable): 7 days
+#   - Critical (not exploitable): 30 days
+#   - High (exploitable): 14 days
+#   - High (not exploitable): 60 days
+#   - Medium: 90 days
+#   - Low: next scheduled dependency refresh
+#
+# TODO: add suppressions only after review and with all required fields above.

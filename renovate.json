@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Update cadence: Renovate runs weekly (before 3am on Monday). Docker digest-only updates are auto-merged; minor/major base image updates require approval. Terraform providers and modules are kept updated weekly and grouped for review.",
+  "description": "Update cadence: Renovate runs weekly (before 3am on Monday). Docker digest-only updates are auto-merged; minor/major base image updates require approval. Terraform providers and modules are kept updated weekly and grouped for review. Vulnerability alerts are assigned to the owning team (@dev-team), labelled by severity, and security updates bypass the weekly schedule so they can meet the remediation deadlines in the dependency vulnerability response policy (docs/dependency-vulnerability-policy.md). Exceptions require rationale, expiry, and compensating controls per that policy.",
   "extends": [
     "config:base",
     ":docker",
@@ -17,9 +17,15 @@
     }
   },
   "vulnerabilityAlerts": {
-    "labels": ["security"],
-    "assignees": ["@dev-team"]
+    "enabled": true,
+    "labels": ["security", "dependencies"],
+    "assignees": ["@dev-team"],
+    "schedule": ["at any time"],
+    "prCreation": "immediate",
+    "minimumReleaseAge": "0 days",
+    "automerge": false
   },
+  "osvVulnerabilityAlerts": true,
   "docker-compose": {
     "enabled": false
   },
@@ -61,6 +67,34 @@
       "groupName": "terraform providers and modules",
       "schedule": ["before 3am on Monday"],
       "automerge": false
+    },
+    {
+      "description": "Security updates for Node, Python, Rust, and container dependencies bypass the weekly schedule and are never auto-merged so they can be triaged against the policy remediation deadlines",
+      "matchDatasources": ["npm", "pypi", "crate", "docker"],
+      "matchUpdateTypes": ["patch", "minor", "major", "digest"],
+      "isVulnerabilityAlert": true,
+      "schedule": ["at any time"],
+      "prCreation": "immediate",
+      "minimumReleaseAge": "0 days",
+      "automerge": false,
+      "labels": ["security", "dependencies", "vulnerability"],
+      "assignees": ["@dev-team"]
+    },
+    {
+      "description": "Critical and high severity vulnerability alerts are labelled for urgent triage",
+      "matchDatasources": ["npm", "pypi", "crate", "docker"],
+      "isVulnerabilityAlert": true,
+      "vulnerabilitySeverity": ["critical", "high"],
+      "labels": ["security", "dependencies", "vulnerability", "severity:high"],
+      "prPriority": 10
+    },
+    {
+      "description": "Moderate and low severity vulnerability alerts are labelled for standard triage",
+      "matchDatasources": ["npm", "pypi", "crate", "docker"],
+      "isVulnerabilityAlert": true,
+      "vulnerabilitySeverity": ["moderate", "low"],
+      "labels": ["security", "dependencies", "vulnerability", "severity:low"],
+      "prPriority": 5
     }
   ],
   "schedule": [

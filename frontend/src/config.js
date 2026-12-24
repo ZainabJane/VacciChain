@@ -34,16 +34,19 @@ const MAINNET_HOST_PATTERN =
 const DEV_DEFAULTS = Object.freeze({
   apiBaseUrl: 'http://localhost:3000',
   analyticsBaseUrl: 'http://localhost:3001',
+  verificationBaseUrl: 'http://localhost:3000',
 });
 
 const TEST_DEFAULTS = Object.freeze({
   apiBaseUrl: 'http://localhost:3000',
   analyticsBaseUrl: 'http://localhost:3001',
+  verificationBaseUrl: 'http://localhost:3000',
 });
 
 const PROD_DEFAULTS = Object.freeze({
   apiBaseUrl: '',
   analyticsBaseUrl: '',
+  verificationBaseUrl: '',
 });
 
 /**
@@ -55,6 +58,22 @@ const DEMO_DEFAULTS = Object.freeze({
   apiBaseUrl: 'http://localhost:3000/demo',
   analyticsBaseUrl: 'http://localhost:3001/demo',
 });
+ * Allowlisted hosts for certificate verification URLs (used by PDF and QR
+ * exports). Only origins whose hostname appears in this list are accepted;
+ * arbitrary user-controlled hosts are rejected.
+ */
+const ALLOWED_VERIFICATION_HOSTS = Object.freeze([
+  'localhost',
+  '127.0.0.1',
+  'verify.example.com',
+  'certificates.example.com',
+]);
+
+/**
+ * Allowlisted path prefixes for certificate verification URLs. Exported
+ * certificates must only point at these verification routes.
+ */
+const ALLOWED_VERIFICATION_PATH_PREFIXES = Object.freeze(['/verify/', '/certificates/']);
 =======
 
 /**
@@ -121,6 +140,16 @@ function isMainnetUrl(value) {
     return MAINNET_HOST_PATTERN.test(hostname);
   } catch {
     return false;
+/**
+ * Parse a URL and return its origin, or null when the value is malformed.
+ */
+function parseOrigin(value) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
   }
 }
 
@@ -154,6 +183,42 @@ function validateDemoConfig({ apiBaseUrl, analyticsBaseUrl, apiKey }) {
     throw new Error(
       '[config] Demo mode requires an isolated demo credential. ' +
         'Set VITE_DEMO_API_KEY to a testnet-only key; never reuse production credentials.',
+ * Validate the verification base URL used for certificate/QR exports.
+ * Rejects malformed URLs, non-http(s) protocols, and hosts that are not in
+ * the allowlist. In production, localhost is also rejected.
+ */
+function validateVerificationBaseUrl(name, value, mode) {
+  const isProduction = mode === 'production';
+
+  if (!value) {
+    if (isProduction) {
+      throw new Error(
+        `[config] Missing required environment variable ${name} in production. ` +
+          `Set ${name} to an allowlisted verification URL before building.`,
+      );
+    }
+    return;
+  }
+
+  const origin = parseOrigin(value);
+  if (!origin) {
+    throw new Error(
+      `[config] Invalid URL for ${name}: "${value}". Expected an absolute http(s) URL.`,
+    );
+  }
+
+  const hostname = new URL(value).hostname.toLowerCase();
+  if (!ALLOWED_VERIFICATION_HOSTS.includes(hostname)) {
+    throw new Error(
+      `[config] ${name} host "${hostname}" is not in the verification allowlist. ` +
+        `Allowed hosts: ${ALLOWED_VERIFICATION_HOSTS.join(', ')}.`,
+    );
+  }
+
+  if (isProduction && isLocalhostUrl(value)) {
+    throw new Error(
+      `[config] ${name} points to localhost ("${value}") in production. ` +
+        `Set ${name} to an allowlisted non-localhost URL before building.`,
     );
   }
 }
@@ -212,9 +277,13 @@ const resolvedAnalyticsBaseUrl = normalizeBaseUrl(
   readEnv('VITE_ANALYTICS_BASE_URL') ||
     (DEMO_MODE ? DEMO_DEFAULTS.analyticsBaseUrl : DEFAULTS.analyticsBaseUrl),
 );
+const resolvedVerificationBaseUrl = normalizeBaseUrl(
+  readEnv('VITE_VERIFICATION_BASE_URL') || DEFAULTS.verificationBaseUrl,
+);
 
 validateBaseUrl('VITE_API_BASE_URL', resolvedApiBaseUrl, MODE);
 validateBaseUrl('VITE_ANALYTICS_BASE_URL', resolvedAnalyticsBaseUrl, MODE);
+validateVerificationBaseUrl('VITE_VERIFICATION_BASE_URL', resolvedVerificationBaseUrl, MODE);
 
 if (DEMO_MODE) {
   validateDemoConfig({
@@ -255,6 +324,11 @@ export const DEMO_BANNER_TEXT = DEMO_MODE
 export const DEMO_RESET_CONFIRMATION_TEXT = DEMO_MODE
   ? 'This is a test network demo. Resetting will permanently erase all demo records. Continue?'
   : '';
+ * Base URL for certificate verification pages. PDF and QR exports must use
+ * this constant (or the verificationUrl helper) so exported certificates
+ * only ever point at allowlisted origins.
+ */
+export const VERIFICATION_BASE_URL = resolvedVerificationBaseUrl;
 
 /**
  * Build a full URL for the Node API from a relative path.
@@ -280,12 +354,60 @@ export function analyticsUrl(path = '') {
   return `${ANALYTICS_BASE_URL}/${normalizedPath}`;
 }
 
+/**
+ * Build a trusted verification URL for a certificate identifier.
+ *
+ * The identifier is encoded and restricted to a safe character set so that
+ * exported PDFs and QR codes cannot be redirected to arbitrary hosts or
+ * carry injected query parameters. The resulting URL is validated against
+ * the verification origin allowlist before being returned.
+ *
+ * @param {string} certificateId Certificate identifier.
+ * @returns {string} Absolute verification URL.
+ */
+export function verificationUrl(certificateId = '') {
+  const rawId = String(certificateId).trim();
+  if (!rawId) {
+    throw new Error('[config] verificationUrl requires a non-empty certificate id.');
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(rawId)) {
+    throw new Error(
+      `[config] Invalid certificate id "${rawId}". Only letters, digits, ".", "_" and "-" are allowed.`,
+    );
+  }
+
+  const base = VERIFICATION_BASE_URL;
+  if (!base) {
+    throw new Error('[config] VERIFICATION_BASE_URL is not configured.');
+  }
+
+  const origin = parseOrigin(base);
+  if (!origin) {
+    throw new Error(`[config] VERIFICATION_BASE_URL is malformed: "${base}".`);
+  }
+  const hostname = new URL(base).hostname.toLowerCase();
+  if (!ALLOWED_VERIFICATION_HOSTS.includes(hostname)) {
+    throw new Error(
+      `[config] Refusing to build verification URL for untrusted host "${hostname}".`,
+    );
+  }
+
+  const candidate = `${origin}/verify/${encodeURIComponent(rawId)}`;
+  const parsed = new URL(candidate);
+  if (parsed.origin !== origin) {
+    throw new Error('[config] Refusing to build verification URL with a mismatched origin.');
+  }
+  return candidate;
+}
+
 export default {
   API_BASE_URL,
   ANALYTICS_BASE_URL,
   IS_DEMO_MODE,
   DEMO_BANNER_TEXT,
   DEMO_RESET_CONFIRMATION_TEXT,
+  VERIFICATION_BASE_URL,
   apiUrl,
   analyticsUrl,
+  verificationUrl,
 };

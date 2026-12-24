@@ -648,6 +648,8 @@ Due dates are targets for remediation to be merged and verified; any finding not
 | OR-16 | Consent enforcement depends on every read/issuance route being wired to the consent middleware; a new route added without it silently bypasses the boundary | **High** | Backend | Route-level consent tests in CI; code review checklist item for any new patient-scoped route |
 | OR-17 | Verifier API keys are long-lived bearer credentials; a leaked key grants bulk verification until revoked or expired | **Medium** | Backend | Enforce max key lifetime, per-key quotas, and immediate revocation; monitor anomalous verification volume per key |
 | OR-16 | Key reuse across roles or environments (testnet key in production, server-signing key with issuer/admin privileges) widens blast radius of a single compromise | **High** | DevOps / Security | Enforce least-privilege key separation (§4.8); maintain key inventory without secret values; production config validation rejects testnet and over-privileged keys |
+| OR-16 | Independent backend authentication assessment (SEP-10 verification, JWT issuance, key storage, role mapping, session lifecycle) not yet complete; scope, tested revision, and findings must be recorded | **Critical** | Security | Complete assessment (issue #186); record scope and tested revision; fix and regression-test all critical/high findings before production use |
+| OR-17 | Dependency vulnerabilities in Node, Python, Rust, and container dependencies lack a defined response policy (ownership, severity-based remediation deadlines, exception handling) | **High** | Security / Engineering | Adopt dependency vulnerability response policy (issue #202); triage findings with owner and due date; require rationale, expiry, and compensating controls for exceptions |
 
 ---
 
@@ -663,6 +665,8 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] OR-6: Rate limiting on analytics service
 - [ ] OR-7: CORS restricted to production frontend domain
 - [ ] OR-10: Independent audit complete; scope, pinned source revision, WASM hash, and findings recorded; critical/high findings fixed and independently verified
+- [ ] OR-16: Independent backend authentication assessment (issue #186) complete; scope and tested revision recorded; critical/high findings fixed and regression-tested before production use
+- [ ] OR-17: Dependency vulnerability response policy (issue #202) adopted; findings triaged with owner and due date; exceptions have rationale, expiry, and compensating controls
 - [ ] OR-11: Soulbound enforcement matrix (§4.5) negative tests green in CI
 - [ ] OR-12: Privacy review approves minimized on-chain schema (§4.6) and residual linkability risks documented
 - [ ] Input/collection bounds (§4.7) enforced with boundary tests passing
@@ -785,3 +789,21 @@ Scheduled reviews with no changes still get a row noting "No changes — reviewe
 | 2026-04-28 | 1.3 | — | Added patient consent security boundary (§4.8, #208) and third-party verifier access controls (§4.9, #209); added OR-16, OR-17 |
 | 2026-04-28 | 1.3 | — | Added audit log access controls: roles, retention, export, integrity verification, and unauthorized-access security signal (§4.8, #200) |
 | 2026-04-28 | 1.3 | — | Added least-privilege Stellar key separation, key inventory, and production config validation (§4.8, OR-16, issue #197) |
+| 2026-04-28 | 1.3 | — | Added independent backend authentication assessment risk OR-16 (#186) and dependency vulnerability response policy risk OR-17 (#202); added corresponding mainnet checklist items |
+
+---
+
+## 8. Independent Backend Authentication Assessment (issue #186)
+
+**Status:** Pending — must be completed before production use.
+
+**Review scope:** SEP-10 challenge generation and verification, JWT issuance and claim validation, secret key storage and handling, role mapping (patient / issuer / verifier / admin), and session lifecycle (expiry, revocation, nonce handling).
+
+**Tested revision:** _to be recorded at assessment time_ — pin the exact Git commit SHA (and container image digest, if applicable) of the backend under review.
+
+**Findings:** _to be recorded at assessment time_ — each finding must include severity, affected component, reproduction steps, and remediation owner.
+
+**Exit criteria:**
+- Scope and tested revision are recorded with actionable findings.
+- All critical/high findings are fixed and covered by regression tests before production use.
+- Residual medium/low findings are tracked in §5 with an owner and due date.

@@ -1,31 +1,129 @@
 version: 2
 updates:
+  # Dependency vulnerability response policy (see docs/DEPENDENCY_VULNERABILITY_RESPONSE_POLICY.md):
+  #  - Every dependency finding is triaged with an owner and a due date derived from
+  #    severity and exploitability (see the severity matrix in the policy).
+  #  - Security updates are routed to the owning team via the reviewers/labels below.
+  #  - Updates are grouped per ecosystem to keep review load manageable.
+  #  - Exceptions require a written rationale, an expiry date, and compensating controls.
   - package-ecosystem: "npm"
     directory: "/backend"
     schedule:
       interval: "weekly"
+    labels:
+      - "security"
+      - "dependencies"
+      - "team-backend"
+    reviewers:
+      - "team-backend"
+    groups:
+      npm-backend:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 10
 
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    labels:
+      - "security"
+      - "dependencies"
+      - "team-frontend"
+    reviewers:
+      - "team-frontend"
+    groups:
+      npm-frontend:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 10
 
   - package-ecosystem: "pip"
     directory: "/python-service"
     schedule:
       interval: "weekly"
+    labels:
+      - "security"
+      - "dependencies"
+      - "team-python"
+    reviewers:
+      - "team-python"
+    groups:
+      pip-python-service:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 10
 
   # Contracts Cargo ecosystem.
   # Dependency upgrade review policy (see contracts/DEPENDENCY_POLICY.md):
   #  - Upgrades require passing tests, a resource comparison, and release-note updates.
   #  - Soroban SDK and toolchain bumps are never auto-merged; they are grouped and
   #    reviewed manually alongside the CI advisory checks (cargo-audit / cargo-deny).
+  #  - Security advisories affecting contracts are triaged by team-contracts and
+  #    remediated within the severity deadlines defined in the response policy.
   - package-ecosystem: "cargo"
     directory: "/contracts"
     schedule:
       interval: "daily"
+    labels:
+      - "security"
+      - "dependencies"
+      - "team-contracts"
+    reviewers:
+      - "team-contracts"
+    groups:
+      cargo-contracts:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 10
+
+  # Container base images are owned by team-platform. Image findings are triaged
+  # with an owner and due date based on severity and exploitability, and rebuilt
+  # on the schedule below.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "security"
+      - "dependencies"
+      - "team-platform"
+    reviewers:
+      - "team-platform"
+    groups:
+      docker-images:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 10
 
   - package-ecosystem: "terraform"
     directory: "/infra"
     schedule:
       interval: "weekly"
+    labels:
+      - "security"
+      - "dependencies"
+      - "team-platform"
+    reviewers:
+      - "team-platform"
+    groups:
+      terraform-infra:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 10
+</content>

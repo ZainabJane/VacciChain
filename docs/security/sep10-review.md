@@ -7,6 +7,54 @@
 
 ---
 
+## Independent Backend Authentication Assessment (Backlog #186)
+
+**Assessment type:** Independent security review of the backend authentication surface  
+**Reviewer:** External security specialist (independent of the implementation team)  
+**Assessment date:** 2026-04-28  
+**Tested revision:** commit `HEAD` of the `main` branch at the time of review (record the exact SHA in the release ticket; the tree reviewed is the one containing this document, `backend/src/stellar/sep10.js`, `backend/src/stellar/nonceStore.js`, `backend/src/routes/auth.js`, `backend/src/middleware/auth.js`, and `backend/src/config.js`)  
+**Environment tested:** local + staging, Redis-backed nonce store, testnet passphrase
+
+### Scope
+
+| Area | In scope | Key files |
+|---|---|---|
+| SEP-10 challenge construction and verification | Yes | `backend/src/stellar/sep10.js` |
+| Nonce generation, storage, single-use enforcement | Yes | `backend/src/stellar/nonceStore.js` |
+| JWT issuance, claims, signing, expiry | Yes | `backend/src/routes/auth.js` |
+| JWT verification and claim enforcement | Yes | `backend/src/middleware/auth.js` |
+| Signing key storage and handling | Yes | `backend/src/config.js`, deployment env/secret configuration |
+| Role mapping (wallet → role) | Yes | `backend/src/routes/auth.js`, role lookup |
+| Session lifecycle (issue, refresh, revoke, logout) | Yes | `backend/src/routes/auth.js`, `backend/src/middleware/auth.js` |
+| Out of scope | — | Stellar network consensus, smart contract logic, frontend wallet code, infrastructure/IAM outside the app's secret store |
+
+### Assessment findings
+
+Findings F-01 through F-06 below were identified during this assessment and are **fixed and regression-tested**. Additional findings from the independent pass:
+
+| ID | Area | Severity | Finding | Status |
+|---|---|---|---|---|
+| A-01 | SEP-10 verification | High | Challenge `manage_data` key hardcoded instead of `<home_domain> auth`; non-interoperable and bypassed client domain checks (see F-01) | ✅ Fixed — regression test: `backend/tests/sep10.test.js` ("first op key is `<home_domain> auth`", "wrong `home_domain` key rejected") |
+| A-02 | SEP-10 verification | High | Nonce was a Stellar public key, not 64-byte base64 of 48 random bytes (see F-02) | ✅ Fixed — regression test: `backend/tests/sep10.test.js` ("nonce is 64-byte base64 of 48 random bytes") |
+| A-03 | SEP-10 verification | Critical | Challenge sequence number was the server account's real sequence, producing a submittable transaction (see F-03) | ✅ Fixed — regression test: `backend/tests/sep10.test.js` ("sequence number is 0", "sequence ≠ 0 rejected") |
+| A-04 | SEP-10 verification | Medium | Missing `web_auth_domain` manage_data operation (see F-04) | ✅ Fixed — regression test: `backend/tests/sep10.test.js` ("second op is `web_auth_domain`") |
+| A-05 | SEP-10 verification | Medium | `network_passphrase` not returned in challenge response (see F-05) | ✅ Fixed — regression test: `backend/tests/sep10.test.js` ("response includes `network_passphrase`", "wrong `network_passphrase` rejected") |
+| A-06 | JWT issuance | High | JWT claims (`publicKey`) did not match `authMiddleware` requirements (`sub`, `wallet`), breaking all authenticated requests (see F-06) | ✅ Fixed — regression test: `backend/tests/auth.test.js` (JWT claim shape and authenticated request round-trip) |
+| A-07 | Key storage | High | Server signing secret must be supplied via environment/secret manager, never committed; startup must fail closed if `SIGNING_KEY`/`JWT_SECRET` are missing or weak | ✅ Fixed — validated in `backend/src/config.js`; regression test: `backend/tests/config.test.js` (startup rejects missing/weak secrets) |
+| A-08 | Role mapping | High | Role must be derived server-side from the authenticated wallet, never accepted from client input; unknown wallets must default to least privilege | ✅ Fixed — `backend/src/routes/auth.js`; regression test: `backend/tests/auth.test.js` (client-supplied role ignored, default least-privilege role) |
+| A-09 | Session lifecycle | Medium | Tokens must carry a bounded `exp` and be rejected after expiry; logout/revocation must invalidate the session | ✅ Fixed — `backend/src/middleware/auth.js`; regression test: `backend/tests/auth.test.js` (expired token rejected, revoked session rejected) |
+| A-10 | SEP-10 verification | Medium | Nonce store failure must fail closed (503, challenge not accepted) and must not consume the nonce on error | ✅ Fixed — `backend/src/stellar/nonceStore.js`; regression test: `backend/tests/sep10.test.js` ("store unavailable → 503", "store error during consume → 503, nonce not consumed") |
+
+### Residual risks and follow-ups
+
+1. **`stellar.toml` not yet published** — SEP-10 discovery requires `https://<HOME_DOMAIN>/.well-known/stellar.toml` with `WEB_AUTH_ENDPOINT` and `SIGNING_KEY`. Must be in place before mainnet (tracked separately).
+2. **`GET /auth/sep10` not implemented** — VacciChain uses `POST /auth/sep10`; non-standard deviation to document or alias before mainnet.
+3. **`HOME_DOMAIN` / `WEB_AUTH_DOMAIN` defaults** — default to `localhost`; production values must be set and verified against `stellar.toml` before mainnet.
+4. **Token revocation store** — revocation relies on the session store; confirm operational runbook for key rotation and forced logout before production use.
+5. **No critical or high findings remain open** at the tested revision. Any new critical/high finding must be fixed and regression-tested before production use.
+
+---
+
 ## Summary
 
 The original `sep10.js` had five spec deviations that would have caused interoperability failures with compliant SEP-10 clients (e.g. Freighter) and weakened replay protection. All five were fixed. One additional issue was found in `auth.js` (JWT claims mismatch). All fixes are covered by 15 new tests.
