@@ -196,6 +196,59 @@ const MIGRATIONS = [
       DROP TABLE IF EXISTS checkpoints;
     `,
   },
+  {
+    version: 3,
+    name: 'reorg_and_idempotency',
+    up: `
+      -- Track the ledger at which each event was first observed so reorg
+      -- corrections can be scoped to a ledger range.
+      ALTER TABLE events ADD COLUMN indexed_at TEXT;
+      ALTER TABLE events ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE events ADD COLUMN removed_at TEXT;
+      ALTER TABLE events ADD COLUMN removed_reason TEXT;
+
+      CREATE INDEX IF NOT EXISTS idx_events_removed ON events(removed);
+      CREATE INDEX IF NOT EXISTS idx_events_contract ON events(contract_id);
+
+      -- Idempotency ledger for non-event records (e.g. vaccination mints).
+      -- A unique record_key guarantees replaying the same chain event never
+      -- creates a duplicate record.
+      CREATE TABLE IF NOT EXISTS indexed_records (
+        record_key   TEXT PRIMARY KEY,
+        record_type  TEXT NOT NULL,
+        event_id     TEXT NOT NULL,
+        ledger       INTEGER NOT NULL,
+        payload      TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL,
+        removed      INTEGER NOT NULL DEFAULT 0,
+        removed_at   TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_indexed_records_type ON indexed_records(record_type);
+      CREATE INDEX IF NOT EXISTS idx_indexed_records_event ON indexed_records(event_id);
+      CREATE INDEX IF NOT EXISTS idx_indexed_records_ledger ON indexed_records(ledger);
+
+      -- Reorg / correction journal: every correction is recorded so operators
+      -- can audit what was rolled back and why.
+      CREATE TABLE IF NOT EXISTS reorg_log (
+        id          TEXT PRIMARY KEY,
+        from_ledger INTEGER NOT NULL,
+        to_ledger   INTEGER NOT NULL,
+        reason      TEXT,
+        detail      TEXT,
+        created_at  TEXT NOT NULL
+      );
+    `,
+    down: `
+      DROP TABLE IF EXISTS reorg_log;
+      DROP INDEX IF EXISTS idx_indexed_records_ledger;
+      DROP INDEX IF EXISTS idx_indexed_records_event;
+      DROP INDEX IF EXISTS idx_indexed_records_type;
+      DROP TABLE IF EXISTS indexed_records;
+      DROP INDEX IF EXISTS idx_events_contract;
+      DROP INDEX IF EXISTS idx_events_removed;
+    `,
+  },
 ];
 
 /** Emit an actionable operator alert for a database problem. */
@@ -447,32 +500,206 @@ function closeDb() {
  * Upsert a batch of events and advance the checkpoint atomically.
  * Deduplicates by id (PRIMARY KEY conflict = ignore) and records each id in
  * processed_events so duplicate deliveries are detectable.
+ *
+ * Idempotency: replaying the same batch (duplicate, delayed or out-of-order
+ * deliveries) never creates duplicate rows. If an event id was previously
+ * marked removed by a reorg correction and is re-delivered, it is revived
+ * (removed flag cleared) rather than duplicated.
+ *
  * @param {Array<{id, event_type, ledger, timestamp, contract_id, payload}>} events
  * @param {{ checkpoint?: string, ledger?: number }} [opts]
+ * @returns {Promise<{ inserted: number, duplicates: number, revived: number }>}
  */
 async function upsertEvents(events, opts = {}) {
-  if (!events.length && !opts.checkpoint) return;
+  const summary = { inserted: 0, duplicates: 0, revived: 0 };
+  if (!events.length && !opts.checkpoint) return summary;
   await withWriteLock(() => {
     withTransaction(() => {
       if (events.length) {
+        const existsStmt = db.prepare('SELECT removed FROM events WHERE id = ?');
         const stmt = db.prepare(
-          'INSERT OR IGNORE INTO events (id, event_type, ledger, timestamp, contract_id, payload) VALUES (?,?,?,?,?,?)'
+          'INSERT OR IGNORE INTO events (id, event_type, ledger, timestamp, contract_id, payload, indexed_at, removed) VALUES (?,?,?,?,?,?,?,0)'
+        );
+        const reviveStmt = db.prepare(
+          'UPDATE events SET removed = 0, removed_at = NULL, removed_reason = NULL WHERE id = ?'
         );
         const markStmt = db.prepare(
           'INSERT OR IGNORE INTO processed_events (id, ledger, processed_at) VALUES (?,?,?)'
         );
         const now = new Date().toISOString();
         for (const e of events) {
-          stmt.run([e.id, e.event_type, e.ledger, e.timestamp, e.contract_id, JSON.stringify(e.payload)]);
+          const existing = existsStmt.exec([e.id]);
+          const alreadyPresent = existing.length > 0 && existing[0].values.length > 0;
+          if (alreadyPresent) {
+            const wasRemoved = existing[0].values[0][0] === 1;
+            if (wasRemoved) {
+              reviveStmt.run([e.id]);
+              summary.revived += 1;
+            } else {
+              summary.duplicates += 1;
+            }
+          } else {
+            stmt.run([e.id, e.event_type, e.ledger, e.timestamp, e.contract_id, JSON.stringify(e.payload), now]);
+            summary.inserted += 1;
+          }
           markStmt.run([e.id, e.ledger, now]);
         }
+        existsStmt.free();
         stmt.free();
+        reviveStmt.free();
         markStmt.free();
       }
       if (opts.checkpoint) {
         setCheckpoint(opts.checkpoint, opts.ledger != null ? opts.ledger : getLatestLedger());
       }
     });
+  });
+  return summary;
+}
+
+/**
+ * Idempotently index a derived record (e.g. a vaccination mint) keyed by a
+ * stable record identifier. Replaying the same record updates the payload in
+ * place instead of inserting a duplicate.
+ *
+ * @param {{ record_key: string, record_type: string, event_id: string, ledger: number, payload: object }} record
+ * @returns {Promise<{ inserted: boolean }>}
+ */
+async function upsertIndexedRecord(record) {
+  let inserted = false;
+  await withWriteLock(() => {
+    withTransaction(() => {
+      const existing = db.exec('SELECT record_key FROM indexed_records WHERE record_key = ?', [record.record_key]);
+      const present = existing.length > 0 && existing[0].values.length > 0;
+      const now = new Date().toISOString();
+      if (present) {
+        db.run(
+          `UPDATE indexed_records
+             SET record_type = ?, event_id = ?, ledger = ?, payload = ?, updated_at = ?, removed = 0, removed_at = NULL
+           WHERE record_key = ?`,
+          [record.record_type, record.event_id, record.ledger, JSON.stringify(record.payload), now, record.record_key]
+        );
+      } else {
+        db.run(
+          `INSERT INTO indexed_records (record_key, record_type, event_id, ledger, payload, created_at, updated_at, removed)
+           VALUES (?,?,?,?,?,?,?,0)`,
+          [record.record_key, record.record_type, record.event_id, record.ledger, JSON.stringify(record.payload), now, now]
+        );
+        inserted = true;
+      }
+    });
+  });
+  return { inserted };
+}
+
+/** Read an indexed record by its stable key, or null if absent/removed. */
+function getIndexedRecord(record_key) {
+  const res = db.exec('SELECT * FROM indexed_records WHERE record_key = ? AND removed = 0', [record_key]);
+  if (!res.length || !res[0].values.length) return null;
+  const { columns, values } = res[0];
+  const obj = {};
+  columns.forEach((col, i) => { obj[col] = values[0][i]; });
+  obj.payload = JSON.parse(obj.payload);
+  return obj;
+}
+
+/**
+ * Apply a reorg / correction: mark every event (and derived record) at or
+ * above `fromLedger` as removed, optionally re-inserting the replacement
+ * events supplied in `replacementEvents`. The correction is journaled in
+ * reorg_log and the named checkpoint is rewound to `fromLedger - 1` so the
+ * indexer re-fetches the canonical chain from that point.
+ *
+ * Finality assumption: events below the finality checkpoint are treated as
+ * immutable; corrections only ever touch ledgers >= fromLedger.
+ *
+ * @param {{ fromLedger: number, toLedger?: number, reason?: string, detail?: object, replacementEvents?: Array, checkpoint?: string }} opts
+ * @returns {Promise<{ removedEvents: number, removedRecords: number, insertedEvents: number }>}
+ */
+async function applyReorg({ fromLedger, toLedger, reason, detail, replacementEvents = [], checkpoint }) {
+  if (fromLedger == null || Number.isNaN(Number(fromLedger))) {
+    throw new Error('applyReorg requires a numeric fromLedger');
+  }
+  const from = Number(fromLedger);
+  const to = toLedger != null ? Number(toLedger) : null;
+  const result = { removedEvents: 0, removedRecords: 0, insertedEvents: 0 };
+
+  await withWriteLock(() => {
+    withTransaction(() => {
+      const now = new Date().toISOString();
+      const beforeEvents = db.exec('SELECT COUNT(*) FROM events WHERE removed = 0 AND ledger >= ?', [from])[0].values[0][0];
+      if (to != null) {
+        db.run(
+          'UPDATE events SET removed = 1, removed_at = ?, removed_reason = ? WHERE removed = 0 AND ledger >= ? AND ledger <= ?',
+          [now, reason || 'reorg', from, to]
+        );
+        db.run(
+          'UPDATE indexed_records SET removed = 1, removed_at = ? WHERE removed = 0 AND ledger >= ? AND ledger <= ?',
+          [now, from, to]
+        );
+      } else {
+        db.run(
+          'UPDATE events SET removed = 1, removed_at = ?, removed_reason = ? WHERE removed = 0 AND ledger >= ?',
+          [now, reason || 'reorg', from]
+        );
+        db.run(
+          'UPDATE indexed_records SET removed = 1, removed_at = ? WHERE removed = 0 AND ledger >= ?',
+          [now, from]
+        );
+      }
+      const afterEvents = db.exec('SELECT COUNT(*) FROM events WHERE removed = 0 AND ledger >= ?', [from])[0].values[0][0];
+      result.removedEvents = beforeEvents - afterEvents;
+
+      const removedRecordsRes = db.exec('SELECT COUNT(*) FROM indexed_records WHERE removed = 1 AND removed_at = ?', [now]);
+      result.removedRecords = removedRecordsRes.length ? removedRecordsRes[0].values[0][0] : 0;
+
+      db.run(
+        'INSERT INTO reorg_log (id, from_ledger, to_ledger, reason, detail, created_at) VALUES (?,?,?,?,?,?)',
+        [
+          `reorg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          from,
+          to != null ? to : from,
+          reason || 'reorg',
+          detail ? JSON.stringify(detail) : null,
+          now,
+        ]
+      );
+
+      if (replacementEvents.length) {
+        const stmt = db.prepare(
+          'INSERT OR IGNORE INTO events (id, event_type, ledger, timestamp, contract_id, payload, indexed_at, removed) VALUES (?,?,?,?,?,?,?,0)'
+        );
+        const markStmt = db.prepare(
+          'INSERT OR IGNORE INTO processed_events (id, ledger, processed_at) VALUES (?,?,?)'
+        );
+        for (const e of replacementEvents) {
+          stmt.run([e.id, e.event_type, e.ledger, e.timestamp, e.contract_id, JSON.stringify(e.payload), now]);
+          markStmt.run([e.id, e.ledger, now]);
+          result.insertedEvents += 1;
+        }
+        stmt.free();
+        markStmt.free();
+      }
+
+      if (checkpoint) {
+        setCheckpoint(checkpoint, Math.max(0, from - 1));
+      }
+    });
+  });
+
+  return result;
+}
+
+/** List recorded reorg corrections, newest first. */
+function listReorgs({ limit = 50 } = {}) {
+  const res = db.exec('SELECT * FROM reorg_log ORDER BY created_at DESC LIMIT ?', [limit]);
+  if (!res.length) return [];
+  const { columns, values } = res[0];
+  return values.map((row) => {
+    const obj = {};
+    columns.forEach((col, i) => { obj[col] = row[i]; });
+    if (obj.detail) obj.detail = JSON.parse(obj.detail);
+    return obj;
   });
 }
 
@@ -530,13 +757,16 @@ function recordAudit({ id, action, subject, detail, created_at }) {
  * Query events with optional filters.
  * @param {{ event_type?: string, limit?: number, offset?: number }} opts
  */
-function queryEvents({ event_type, limit = 100, offset = 0 } = {}) {
+function queryEvents({ event_type, limit = 100, offset = 0, includeRemoved = false } = {}) {
   let sql = 'SELECT * FROM events';
+  const clauses = [];
   const params = [];
+  if (!includeRemoved) clauses.push('removed = 0');
   if (event_type) {
-    sql += ' WHERE event_type = ?';
+    clauses.push('event_type = ?');
     params.push(event_type);
   }
+  if (clauses.length) sql += ` WHERE ${clauses.join(' AND ')}`;
   sql += ' ORDER BY ledger DESC LIMIT ? OFFSET ?';
   params.push(limit, offset);
 
@@ -556,7 +786,7 @@ function queryEvents({ event_type, limit = 100, offset = 0 } = {}) {
 
 /** Return the highest ledger sequence we've indexed (0 if none). */
 function getLatestLedger() {
-  const res = db.exec('SELECT MAX(ledger) as max_ledger FROM events');
+  const res = db.exec('SELECT MAX(ledger) as max_ledger FROM events WHERE removed = 0');
   if (!res.length || res[0].values[0][0] == null) return 0;
   return res[0].values[0][0];
 }
@@ -793,6 +1023,10 @@ module.exports = {
   runMigrations,
   getSchemaVersion,
   upsertEvents,
+  upsertIndexedRecord,
+  getIndexedRecord,
+  applyReorg,
+  listReorgs,
   queryEvents,
   getLatestLedger,
   isEventProcessed,

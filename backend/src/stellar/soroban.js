@@ -518,18 +518,83 @@ function buildBoundedTransaction(account, addOperations, options = {}) {
 }
 
 /**
+ * Test-friendly seam: an injectable RPC client factory and endpoint override.
+ * Integration tests can point the module at an isolated ledger (or a stub
+ * client) without mutating process-wide configuration.
+ */
+let rpcClientFactory = null;
+let rpcEndpointOverride = null;
+
+/**
+ * Install a custom RPC client factory (used by integration tests to target an
+ * isolated ledger or a fake client). Pass null/undefined to restore default.
+ * @param {Function|null} factory - (endpoint, requestId) => SorobanRpc.Server-like
+ */
+function setRpcClientFactory(factory) {
+  rpcClientFactory = typeof factory === 'function' ? factory : null;
+}
+
+/**
+ * Override the Soroban RPC endpoint for subsequent calls. Pass null/undefined
+ * to fall back to the configured SOROBAN_RPC_URL.
+ * @param {string|null} endpoint
+ */
+function setRpcEndpoint(endpoint) {
+  rpcEndpointOverride = endpoint || null;
+}
+
+/**
+ * Resolve the effective RPC endpoint (override wins over config).
+ */
+function getRpcEndpoint() {
+  return rpcEndpointOverride || SOROBAN_RPC_URL;
+}
+
+/**
  * Build a Soroban RPC server whose underlying HTTP client forwards the
  * correlation ID as an X-Request-ID header on every downstream call.
  * @param {string} [requestId] - Correlation ID for this workflow
  */
 function getRpcServer(requestId) {
-  const server = new StellarSdk.SorobanRpc.Server(SOROBAN_RPC_URL);
+  const endpoint = getRpcEndpoint();
   const correlationId = requestId || getRequestId();
+  const server = rpcClientFactory
+    ? rpcClientFactory(endpoint, correlationId)
+    : new StellarSdk.SorobanRpc.Server(endpoint);
   if (correlationId && server && server.httpClient && server.httpClient.defaults) {
     server.httpClient.defaults.headers = server.httpClient.defaults.headers || {};
     server.httpClient.defaults.headers['X-Request-ID'] = correlationId;
   }
   return server;
+}
+
+/**
+ * Probe the configured ledger/RPC endpoint and fail clearly when it is
+ * unreachable. Used by integration tests to distinguish "dependency down"
+ * from "assertion failed".
+ * @param {Object} [options]
+ * @param {number} [options.timeoutMs] - Bounded probe timeout
+ * @returns {Promise<{available: boolean, endpoint: string, error?: string}>}
+ */
+async function checkLedgerAvailability(options = {}) {
+  const endpoint = getRpcEndpoint();
+  const timeoutMs = options.timeoutMs || 5000;
+  try {
+    const rpc = getRpcServer();
+    const probe = async () => {
+      if (typeof rpc.getHealth === 'function') {
+        return rpc.getHealth();
+      }
+      if (typeof rpc.getLatestLedger === 'function') {
+        return rpc.getLatestLedger();
+      }
+      throw new Error('RPC client exposes no health or ledger probe method');
+    };
+    await withTimeout(probe, 'ledgerAvailability', { timeoutMs });
+    return { available: true, endpoint };
+  } catch (error) {
+    return { available: false, endpoint, error: error.message };
+  }
 }
 
 /**
@@ -1025,6 +1090,10 @@ async function getPendingAdmin() {
 
 module.exports = {
   getRpcServer,
+  getRpcEndpoint,
+  setRpcEndpoint,
+  setRpcClientFactory,
+  checkLedgerAvailability,
   invokeContract,
   simulateContract,
   mintVaccination,

@@ -16,6 +16,7 @@ on:
       - 'backend/**'
       - 'docker-compose.yml'
       - 'docker-compose.e2e.yml'
+      - '.github/workflows/e2e.yml'
 
 permissions:
   contents: read
@@ -133,9 +134,16 @@ jobs:
               process.exit(1);
             }
           '
+        run: npx playwright test e2e/issue-vaccination.spec.js e2e/issuer-mint-journey.spec.js --project=chromium
         working-directory: frontend
         env:
           CI: true
+          # Base URL used by the issuer mint journey specs (wallet + network mocks are
+          # installed in-browser via Playwright route interception / init scripts).
+          E2E_BASE_URL: http://localhost:3000
+          E2E_API_URL: http://localhost:3001
+          E2E_STELLAR_NETWORK: testnet
+          E2E_WALLET_MOCK: 'true'
 
       - name: Upload flake summary
         if: always()
@@ -168,7 +176,9 @@ jobs:
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: test-results
-          path: frontend/test-results/
+          path: |
+            frontend/test-results/
+            frontend/playwright-report/
           retention-days: 7
           if-no-files-found: ignore
 

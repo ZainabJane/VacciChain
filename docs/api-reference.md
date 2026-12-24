@@ -1137,6 +1137,81 @@ Breaking (requires the procedure below):
 > distinguishes a revoked record from an unavailable lookup. No request changes
 > are required. Clients pinned to v1 continue to receive the previous shape
 > until the v1 sunset date.
+## Indexer finality, replay, and reorg behavior
+
+The indexer ingests contract events from the Stellar ledger and projects them into
+the read models served by `GET /vaccination/:wallet` and `GET /verify/:wallet`.
+Because ledger responses can be duplicated, delayed, out of order, or temporarily
+unavailable, the indexer follows the rules below. These rules are asserted by the
+indexer replay and reorg/finality test suites.
+
+### Finality assumptions
+
+- **Ledger finality:** a ledger is treated as final once it is at least
+  `INDEXER_FINALITY_LAG` ledgers behind the latest ledger observed from the RPC
+  (default `2`). Events from ledgers within the lag window are applied
+  provisionally and may be corrected.
+- **Checkpoint persistence:** the indexer durably stores the last fully processed
+  ledger sequence and the cursor within that ledger. On restart it resumes from
+  the checkpoint; it never re-processes a ledger from the beginning unless the
+  checkpoint is missing or corrupt, in which case it restarts from the configured
+  start ledger.
+- **Monotonic progress:** the checkpoint only advances after all events in a
+  ledger have been applied. A crash mid-ledger leaves the checkpoint at the
+  previous ledger, so the partial ledger is replayed in full.
+- **Finality is per ledger, not per event:** an event is considered final when
+  its ledger is final. Provisional events are visible in read models but are
+  flagged internally so they can be rolled back.
+
+### Idempotent event processing
+
+- **Event identity:** each event is identified by `(ledger_sequence, tx_hash,
+  event_index)`. Processing the same event identity more than once is a no-op.
+- **Deduplication:** the indexer records processed event identities durably. A
+  duplicated event (same identity) never mints a second record, never emits a
+  second `revoke`, and never changes the projected state.
+- **Out-of-order delivery:** events may arrive in any order. Projections are
+  keyed by event identity and applied by ledger order; an event for an earlier
+  ledger that arrives after a later one is still applied, and the checkpoint is
+  not advanced past a gap. Gaps are filled by re-fetching the missing ledger
+  range.
+- **Delayed delivery:** a delayed event is applied when it arrives if its ledger
+  is not yet final; if its ledger is already final and the event was previously
+  applied, it is ignored as a duplicate.
+- **Idempotency across restarts:** replaying a ledger range after a restart
+  produces the same projected state as processing it once, because event
+  identities are deduplicated.
+
+### Reorg and correction behavior
+
+- **Reorg detection:** if the RPC reports a different ledger hash for a ledger
+  sequence than the one previously observed, the indexer treats the range from
+  the first differing ledger onward as reorged.
+- **Rollback:** provisional events from reorged ledgers are rolled back by
+  removing their projections (records, revocations) and restoring the previous
+  state. Final ledgers are never rolled back; a reorg that would require
+  rolling back a final ledger is treated as an error and surfaced as
+  `status: "unavailable"` until resolved.
+- **Re-application:** after rollback, the indexer re-fetches the canonical
+  ledger range and re-applies events idempotently. The resulting state reflects
+  the canonical chain.
+- **Correction visibility:** while a reorg is being reconciled, affected
+  wallets may temporarily report `status: "unavailable"` with `verified: false`.
+  They never report `verified: true` for state that is being corrected.
+- **Revocation corrections:** a `revoke` event that is rolled back restores the
+  record to its pre-revocation state; a `revoke` event that appears in the
+  canonical chain is applied exactly once.
+
+### Temporary unavailability
+
+- **RPC failures:** when the RPC or contract is unreachable, times out, or
+  returns an error, the indexer does not advance the checkpoint and retries with
+  backoff. Read endpoints return `status: "unavailable"` with `verified: false`
+  for wallets whose state cannot be confirmed.
+- **Partial responses:** a ledger response that is missing events or fails
+  validation is discarded and re-fetched; it is never partially applied.
+- **No false positives:** unavailability, reorg reconciliation, and replay are
+  never collapsed into a positive verification result.
 
 ---
 

@@ -25,6 +25,40 @@ const sendWithBody = (method, url) => {
   const req = request(app)[method.toLowerCase()](url);
   return ['POST', 'PUT', 'PATCH'].includes(method) ? req.send({ probe: 'value' }) : req;
 };
+// Machine-readable inventory of private routes consumed by the authorization matrix test.
+// A route is private when any of its handlers is a known auth/role guard; the required
+// principal is derived from the guard name so new private routes are covered automatically.
+const GUARD_PRINCIPALS = [
+  ['requireAdmin', 'admin'],
+  ['requireIssuer', 'issuer'],
+  ['requireVerifier', 'verifier'],
+  ['requirePatient', 'patient'],
+  ['requireAuth', 'authenticated'],
+  ['authenticate', 'authenticated'],
+  ['authMiddleware', 'authenticated'],
+];
+
+function principalFor(handlers) {
+  const names = handlers.map((h) => (h && h.name) || '');
+  for (const [guard, principal] of GUARD_PRINCIPALS) {
+    if (names.some((n) => n === guard || n.startsWith(guard))) return principal;
+  }
+  return null;
+}
+
+const privateRoutes = Object.entries(ROUTERS).flatMap(([mount, files]) => files.flatMap((f) =>
+  require(`../src/routes/${f}`).stack.filter((l) => l.route).flatMap((l) => {
+    const handlers = [l.route.stack].flat().map((layer) => layer.handle);
+    const principal = principalFor(handlers);
+    if (!principal) return [];
+    return Object.keys(l.route.methods).map((m) => ({
+      method: m.toUpperCase(),
+      path: `/${mount}${l.route.path}`.replace(/\/$/, ''),
+      principal,
+    }));
+  })));
+
+module.exports = { privateRoutes };
 
 describe.each(endpoints)('%s %s', (method, route) => {
   const url = route.replace(/:\w+/g, 'x');
@@ -57,4 +91,15 @@ describe.each(INFRA_ROUTES)('infrastructure route %s', (route) => {
     expect(res.headers.location).toBeUndefined();
     expect(res.headers.deprecation).toBeUndefined();
   });
+});
+
+it('exposes a machine-readable list of private routes with their required principal', () => {
+  expect(Array.isArray(privateRoutes)).toBe(true);
+  for (const entry of privateRoutes) {
+    expect(entry).toEqual({
+      method: expect.any(String),
+      path: expect.stringMatching(/^\//),
+      principal: expect.any(String),
+    });
+  }
 });

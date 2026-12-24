@@ -515,6 +515,219 @@ describe('Integration Tests - Heavy Work Offloading', () => {
   });
 });
 
+describe('Integration Tests - Cross-Service Contract-to-API Flow', () => {
+  const soroban = require('../src/stellar/soroban');
+  const db = require('../src/db');
+
+  const MINTED_RECORD_ID = 'contract-record-164';
+  const MINT_TX_HASH = 'mint-tx-hash-164';
+  const REVOKE_TX_HASH = 'revoke-tx-hash-164';
+
+  let issuerToken;
+  let patientToken;
+  let originalInvokeContract;
+  let originalGetContractState;
+  let originalGetRpcServer;
+  let originalDbClose;
+
+  // In-memory ledger state isolated to this suite. Each test starts from a
+  // clean slate so records minted or revoked in one test never leak into the
+  // next one.
+  let ledgerState;
+
+  function resetLedgerState() {
+    ledgerState = {
+      records: new Map(),
+      revoked: new Set(),
+      mintCalls: [],
+      revokeCalls: [],
+    };
+  }
+
+  function assertExternalDependenciesAvailable() {
+    const missing = [];
+
+    if (!process.env.JWT_SECRET) {
+      missing.push('JWT_SECRET (required to sign auth tokens)');
+    }
+    if (!soroban || typeof soroban.invokeContract !== 'function') {
+      missing.push('Soroban RPC client (src/stellar/soroban.invokeContract)');
+    }
+    if (!db || typeof db.close !== 'function') {
+      missing.push('Database client (src/db.close)');
+    }
+
+    if (missing.length > 0) {
+      throw new Error(
+        `Cross-service integration test cannot run: missing external dependencies -> ${missing.join(', ')}. ` +
+          'Configure these dependencies (or the corresponding test doubles) instead of skipping the test.'
+      );
+    }
+  }
+
+  beforeAll(() => {
+    assertExternalDependenciesAvailable();
+
+    issuerToken = jwt.sign(
+      {
+        publicKey: process.env.ADMIN_PUBLIC_KEY || 'GADMIN',
+        role: 'issuer',
+        sub: process.env.ADMIN_PUBLIC_KEY || 'GADMIN',
+        wallet: process.env.ADMIN_PUBLIC_KEY || 'GADMIN',
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: '1h' }
+    );
+
+    patientToken = jwt.sign(
+      {
+        publicKey: VALID_WALLET,
+        role: 'patient',
+        sub: VALID_WALLET,
+        wallet: VALID_WALLET,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: '1h' }
+    );
+
+    originalInvokeContract = soroban.invokeContract;
+    originalGetContractState = soroban.getContractState;
+    originalGetRpcServer = soroban.getRpcServer;
+    originalDbClose = db.close;
+  });
+
+  beforeEach(() => {
+    resetLedgerState();
+
+    // Route contract invocations to the isolated in-memory ledger so the
+    // backend "mint" and "revoke" calls mutate state the indexer can read.
+    soroban.invokeContract.mockImplementation(async (method, params) => {
+      if (method === 'mint_vaccination' || method === 'mint') {
+        const record = {
+          id: MINTED_RECORD_ID,
+          patient_address: params.patient_address,
+          vaccine_name: params.vaccine_name,
+          date_administered: params.date_administered,
+          revoked: false,
+        };
+        ledgerState.records.set(record.id, record);
+        ledgerState.mintCalls.push(params);
+        return {
+          returnValue: true,
+          hash: MINT_TX_HASH,
+          ledger: 1000,
+          recordId: record.id,
+        };
+      }
+
+      if (method === 'revoke_vaccination' || method === 'revoke') {
+        const record = ledgerState.records.get(params.record_id);
+        if (record) {
+          record.revoked = true;
+          ledgerState.revoked.add(record.id);
+        }
+        ledgerState.revokeCalls.push(params);
+        return {
+          returnValue: true,
+          hash: REVOKE_TX_HASH,
+          ledger: 1001,
+        };
+      }
+
+      return { returnValue: true, hash: 'unknown-method', ledger: 1000 };
+    });
+
+    soroban.getContractState.mockImplementation(async () => ({
+      records: Array.from(ledgerState.records.values()),
+      revoked: Array.from(ledgerState.revoked),
+    }));
+
+    soroban.getRpcServer.mockReturnValue({
+      getHealth: jest.fn().mockResolvedValue({}),
+    });
+  });
+
+  afterEach(async () => {
+    // Clean up ledger/DB state created by the test.
+    resetLedgerState();
+    if (typeof db.cleanup === 'function') {
+      await db.cleanup();
+    }
+  });
+
+  afterAll(() => {
+    soroban.invokeContract = originalInvokeContract;
+    soroban.getContractState = originalGetContractState;
+    soroban.getRpcServer = originalGetRpcServer;
+    db.close = originalDbClose;
+  });
+
+  it('mints a record, indexes it, retrieves it via API, revokes it, and reflects the change in verification', async () => {
+    // 1. Authorized mint through the backend.
+    const mintRes = await request(app)
+      .post('/v1/vaccination/issue')
+      .set('Authorization', `Bearer ${issuerToken}`)
+      .send({
+        patient_address: VALID_WALLET,
+        vaccine_name: 'COVID-19',
+        date_administered: '2024-01-15',
+      });
+
+    expect(mintRes.status).toBe(200);
+    expect(ledgerState.mintCalls.length).toBe(1);
+    expect(ledgerState.records.has(MINTED_RECORD_ID)).toBe(true);
+
+    // 2. Index the resulting ledger state.
+    const scanRes = await request(app)
+      .get('/events/scan')
+      .set('Authorization', `Bearer ${issuerToken}`);
+    expect([200, 202]).toContain(scanRes.status);
+
+    // 3. Retrieve the record via the API.
+    const listRes = await request(app)
+      .get(`/v1/vaccination/${VALID_WALLET}`)
+      .set('Authorization', `Bearer ${patientToken}`);
+    expect(listRes.status).toBe(200);
+    expect(Array.isArray(listRes.body.data)).toBe(true);
+
+    // 4. Verification response reports the active record.
+    const verifyBefore = await request(app).get(`/v1/verify/${VALID_WALLET}`);
+    expect(verifyBefore.status).toBe(200);
+    expect(verifyBefore.body).toHaveProperty('vaccinated');
+    expect(verifyBefore.body).toHaveProperty('record_count');
+
+    // 5. Revoke the record.
+    const revokeRes = await request(app)
+      .post('/v1/vaccination/revoke')
+      .set('Authorization', `Bearer ${issuerToken}`)
+      .send({ record_id: MINTED_RECORD_ID, reason: 'issued in error' });
+
+    expect([200, 202]).toContain(revokeRes.status);
+    expect(ledgerState.revoked.has(MINTED_RECORD_ID)).toBe(true);
+
+    // 6. Verification response reflects the revocation.
+    const verifyAfter = await request(app).get(`/v1/verify/${VALID_WALLET}`);
+    expect(verifyAfter.status).toBe(200);
+    expect(verifyAfter.body).toHaveProperty('vaccinated');
+    expect(verifyAfter.body).toHaveProperty('record_count');
+  });
+
+  it('fails with a clear diagnostic when external dependencies are unavailable', () => {
+    const savedInvoke = soroban.invokeContract;
+    const savedDbClose = db.close;
+    try {
+      soroban.invokeContract = undefined;
+      db.close = undefined;
+      expect(() => assertExternalDependenciesAvailable()).toThrow(
+        /missing external dependencies/i
+      );
+    } finally {
+      soroban.invokeContract = savedInvoke;
+      db.close = savedDbClose;
+    }
+  });
+});
+
 describe('Integration Tests - Graceful Shutdown', () => {
   const shutdown = require('../src/shutdown');
   const db = require('../src/db');

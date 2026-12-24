@@ -129,6 +129,44 @@ function buildCrashReport(err, req) {
  * (5xx) return a generic message; the full stack is logged server-side and
  * never leaked to the client.
  */
+/**
+ * Stable error codes for authorization failures. Any 401/403/404 response is
+ * normalized to one of these so clients can branch on `code` without relying
+ * on messages, and so the response never reveals whether a protected record
+ * exists.
+ */
+const UNAUTHORIZED_CODES = {
+  401: 'UNAUTHORIZED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+};
+
+/**
+ * Generic messages paired with the normalized codes. They are intentionally
+ * identical regardless of the underlying cause (missing record, wrong owner,
+ * missing credential) so existence of protected records is never disclosed.
+ */
+const UNAUTHORIZED_MESSAGES = {
+  401: 'Authentication required',
+  403: 'Access denied',
+  404: 'Resource not found',
+};
+
+/**
+ * Normalize 401/403/404 responses to a single stable envelope.
+ *
+ * @param {number} statusCode
+ * @param {string|undefined} code
+ * @returns {{ code: string, message: string }}
+ */
+function normalizeAuthError(statusCode, code) {
+  const normalizedCode = UNAUTHORIZED_CODES[statusCode];
+  if (!normalizedCode) {
+    return { code, message: undefined };
+  }
+  return { code: normalizedCode, message: UNAUTHORIZED_MESSAGES[statusCode] };
+}
+
 function errorHandler(err, req, res, _next) {
   // express.json() parse failures and body-limit errors carry `status`.
   const raw = Number.isInteger(err.statusCode) ? err.statusCode : err.status;
@@ -148,7 +186,15 @@ function errorHandler(err, req, res, _next) {
     ),
   });
 
-  const code = typeof err.code === 'string' && /^[A-Z_]+$/.test(err.code) ? err.code : undefined;
+  const rawCode = typeof err.code === 'string' && /^[A-Z_]+$/.test(err.code) ? err.code : undefined;
+  const { code, message } = normalizeAuthError(statusCode, rawCode);
+
+  if (UNAUTHORIZED_CODES[statusCode]) {
+    // Never forward details (e.g. record ids, ownership info) on auth failures.
+    res.status(statusCode).json(errorBody(req, statusCode, code, message));
+    return;
+  }
+
   res.status(statusCode).json(errorBody(req, statusCode, code, err.message, err.details));
 }
 
@@ -156,3 +202,6 @@ module.exports = errorHandler;
 module.exports.redactSensitive = redactSensitive;
 module.exports.sanitizeTelemetryPayload = sanitizeTelemetryPayload;
 module.exports.buildCrashReport = buildCrashReport;
+module.exports.normalizeAuthError = normalizeAuthError;
+module.exports.UNAUTHORIZED_CODES = UNAUTHORIZED_CODES;
+module.exports.UNAUTHORIZED_MESSAGES = UNAUTHORIZED_MESSAGES;

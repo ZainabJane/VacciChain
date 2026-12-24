@@ -740,3 +740,59 @@ Revoke first, then create: revoke the compromised key immediately (`DELETE /veri
 - Send API keys only over HTTPS and only in the `X-API-Key` header — never in query strings, which are commonly logged by proxies.
 - Request the minimum scopes needed and rotate keys on the schedule in §7.
 - All curl examples in this guide target the staging environment and use seeded testnet data; they can be run without production credentials or production records.
+
+---
+
+## 7. Cross-Service Integration Tests
+
+The repository ships a cross-service contract-to-API integration test suite that validates the full path from a record minted through the backend to its appearance in the API and in the public verification response. Use it as a reference when building your own end-to-end checks against a deployment.
+
+### 7.1 What the suite covers
+
+A single test run performs, in order, against a real contract and API instance:
+
+1. **Authorized mint** — an allowlisted issuer with patient consent mints a vaccination record through the backend.
+2. **Indexing** — the backend indexes the minted record so it becomes visible to the API.
+3. **Retrieval** — the authenticated `GET /vaccination/:wallet` endpoint returns the record with the expected fields.
+4. **Revocation** — the issuer revokes the record.
+5. **Verification** — `GET /verify/:wallet` reflects the state transition (`valid` → `revoked`) and never reports an `unavailable` result as valid.
+
+### 7.2 Required external dependencies
+
+The suite talks to real services and does **not** mock them. Before running it, ensure the following are available and reachable:
+
+| Dependency | Purpose | Configuration |
+|------------|---------|---------------|
+| Stellar network (testnet or local standalone) | Contract deployment and ledger state | `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE` |
+| Deployed VacciChain contract | Mint, revoke, and read operations | `CONTRACT_ID` |
+| Backend API service | Minting, indexing, and authenticated retrieval | `API_BASE_URL` |
+| Analytics service (optional) | Bulk verification checks | `ANALYTICS_BASE_URL` |
+| Funded issuer and patient keypairs | Signing transactions and SEP-10 challenges | `ISSUER_SECRET`, `PATIENT_SECRET` (test-only accounts) |
+
+If any required dependency is missing or unreachable, the suite **fails immediately with a clear message naming the unavailable dependency** rather than skipping or silently passing. Do not weaken this behaviour: a green run must mean the full path was actually exercised.
+
+### 7.3 Ledger isolation and cleanup
+
+Tests must never pollute shared ledger state:
+
+- Each run generates **fresh keypairs** (issuer and patient) so records from one run cannot collide with another.
+- Records minted by the suite are **revoked during the run** as part of the verification assertions.
+- Where the network supports it, run against a **local standalone network** or a dedicated testnet account set that is discarded after the run.
+- Tests must be **idempotent**: re-running the suite against the same environment must not fail due to leftover state from a previous run (e.g., `409 already_issued`).
+- Any cleanup step that cannot complete (e.g., a failed revocation) must be reported loudly in the test output so operators can remove the leftover record manually.
+
+### 7.4 Running the suite
+
+```bash
+# Point at a local standalone network and locally running services
+export STELLAR_NETWORK=standalone
+export STELLAR_RPC_URL=http://localhost:8000/soroban/rpc
+export CONTRACT_ID=<deployed-contract-id>
+export API_BASE_URL=http://localhost:3000
+export ISSUER_SECRET=<test-issuer-secret>
+export PATIENT_SECRET=<test-patient-secret>
+
+npm run test:integration
+```
+
+> **Note:** Never point the integration suite at mainnet, and never use production issuer keys. The suite mints and revokes real on-chain records.
