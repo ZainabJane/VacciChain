@@ -56,6 +56,17 @@ variable "tags" {
   default = {}
 }
 
+# Environment parity metadata. These values are surfaced as outputs so the
+# environment parity check (scripts/parity-check) can compare staging and
+# production network configuration and flag unexpected drift. Intentional
+# staging/production differences must be documented in the parity allowlist
+# (infra/parity/allowlist.yaml) rather than hardcoded here.
+variable "environment" {
+  type        = string
+  description = "Environment name (e.g. staging, production) used for parity reporting."
+  default     = "unknown"
+}
+
 data "aws_availability_zones" "available" { state = "available" }
 
 resource "aws_vpc" "this" {
@@ -255,3 +266,19 @@ output "flow_log_id"     { value = try(aws_flow_log.this[0].id, null) }
 output "service_discovery_namespace_id"   { value = aws_service_discovery_private_dns_namespace.this.id }
 output "service_discovery_namespace_name" { value = aws_service_discovery_private_dns_namespace.this.name }
 output "service_discovery_security_group_id" { value = aws_security_group.service_discovery.id }
+
+# Parity-comparable network settings. The parity check consumes these outputs
+# to detect accidental divergence between environments.
+output "parity_network_settings" {
+  value = {
+    environment                = var.environment
+    cidr                       = var.cidr
+    az_count                   = var.az_count
+    allowed_egress_cidrs       = var.allowed_egress_cidrs
+    allowed_egress_ports       = var.allowed_egress_ports
+    internal_api_ports         = var.internal_api_ports
+    denied_egress_cidrs        = var.denied_egress_cidrs
+    enable_aws_vpc_endpoints   = var.enable_aws_vpc_endpoints
+    service_discovery_namespace = aws_service_discovery_private_dns_namespace.this.name
+  }
+}

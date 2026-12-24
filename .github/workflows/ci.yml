@@ -555,6 +555,11 @@ jobs:
   # cannot be bypassed without an approved, unexpired exception.
   terraform-policy:
     name: Terraform security policy checks
+  # Backlog #128: environment parity checks between staging and production.
+  # Compares environment variables, routing, task resources, and service
+  # dependencies, allowing only explicitly documented differences.
+  env-parity:
+    name: Environment parity check (staging vs production)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -619,6 +624,23 @@ jobs:
             terraform-policy-staging.json
             terraform-policy-production.json
           retention-days: 90
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Run environment parity check
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          python scripts/check_env_parity.py --report artifacts/env-parity-report.md
+          cat artifacts/env-parity-report.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload environment parity report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: env-parity-report
+          path: artifacts/env-parity-report.md
+          retention-days: 30
 
   # Gate job: the single stable required status check for branch protection.
   # Configure "ci-required" as the sole required status check in
@@ -627,6 +649,7 @@ jobs:
     name: ci-required
     runs-on: ubuntu-latest
     needs: [contract, reproducible-wasm, backend, frontend, python, terraform-policy]
+    needs: [contract, reproducible-wasm, backend, frontend, python, env-parity]
     if: always()
     permissions:
       contents: read
@@ -639,6 +662,7 @@ jobs:
                 "${{ needs.frontend.result }}"  != "success" || \
                 "${{ needs.python.result }}"    != "success" || \
                 "${{ needs.terraform-policy.result }}" != "success" ]]; then
+                "${{ needs.env-parity.result }}" != "success" ]]; then
             echo "One or more test jobs failed."
             exit 1
           fi

@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "description": "Documented, intentional differences between staging and production environments. The env-parity check treats any difference listed here as expected; any difference not listed here is flagged as drift.",
+  "environments": {
+    "staging": "staging",
+    "production": "production"
+  },
+  "entries": [
+    {
+      "key": "STELLAR_NETWORK",
+      "category": "environment_variable",
+      "staging": "testnet",
+      "production": "mainnet",
+      "justification": "Staging must never transact against the Stellar mainnet; it targets testnet for safe integration testing."
+    },
+    {
+      "key": "HORIZON_URL",
+      "category": "environment_variable",
+      "staging": "https://horizon-testnet.stellar.org",
+      "production": "https://horizon.stellar.org",
+      "justification": "Horizon endpoint must match the network targeted by STELLAR_NETWORK."
+    },
+    {
+      "key": "SOROBAN_RPC_URL",
+      "category": "environment_variable",
+      "staging": "https://soroban-testnet.stellar.org",
+      "production": "https://soroban.stellar.org",
+      "justification": "Soroban RPC endpoint must match the network targeted by STELLAR_NETWORK."
+    },
+    {
+      "key": "STELLAR_NETWORK_PASSPHRASE",
+      "category": "environment_variable",
+      "staging": "Test SDF Network ; September 2015",
+      "production": "Public Global Stellar Network ; September 2015",
+      "justification": "Network passphrase is derived from the target Stellar network and must differ between testnet and mainnet."
+    },
+    {
+      "key": "VPC_CIDR",
+      "category": "routing",
+      "staging": "10.1.0.0/16",
+      "production": "10.2.0.0/16",
+      "justification": "Staging and production VPCs use non-overlapping CIDR ranges so peering and shared transit gateways remain unambiguous."
+    },
+    {
+      "key": "desired_count",
+      "category": "task_resources",
+      "staging": 1,
+      "production": 2,
+      "justification": "Staging runs a single task to reduce cost; production runs two tasks for availability during rolling deployments."
+    },
+    {
+      "key": "persistence_backend",
+      "category": "service_dependency",
+      "staging": "sqlite-efs",
+      "production": "postgres-rds",
+      "justification": "Staging uses SQLite on EFS for lightweight, disposable state; production uses managed Postgres on RDS for durability and concurrency."
+    },
+    {
+      "key": "SERVICE_DISCOVERY_NAMESPACE",
+      "category": "service_dependency",
+      "staging": "staging.internal",
+      "production": "production.internal",
+      "justification": "Each environment resolves internal services through its own private DNS namespace to prevent cross-environment traffic."
+    },
+    {
+      "key": "BACKEND_URL",
+      "category": "environment_variable",
+      "staging": "https://api.staging.example.com",
+      "production": "https://api.example.com",
+      "justification": "Backend base URL is environment-specific and must point at the matching environment's API."
+    }
+  ]
+}

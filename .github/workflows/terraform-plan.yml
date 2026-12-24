@@ -113,6 +113,42 @@ jobs:
         working-directory: ${{ matrix.dir }}
         run: terraform validate -no-color
 
+  parity:
+    name: Environment parity check
+    runs-on: ubuntu-latest
+    needs: discover
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run environment parity check
+        id: parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/check_env_parity.py \
+            --base-dir infra \
+            --environments staging,production \
+            --allowlist infra/parity-allowlist.yaml \
+            --report parity-report.md || status=$?
+          echo "status=${status}" >> "$GITHUB_OUTPUT"
+          if [ -f parity-report.md ]; then
+            cat parity-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No parity report was generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "${status}"
+
+      - name: Upload parity report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: env-parity-report
+          path: parity-report.md
+          retention-days: 14
+          if-no-files-found: ignore
+
   plan:
     name: Plan (${{ matrix.dir }})
     runs-on: ubuntu-latest
@@ -120,6 +156,7 @@ jobs:
       - fmt
       - validate
       - validate-modules
+      - parity
     strategy:
       fail-fast: false
       matrix:

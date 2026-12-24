@@ -875,3 +875,124 @@ Deployment validation enforces the following and aborts the deployment when any 
 | `PROMETHEUS_USER` | yes | deploy validation | non-empty string; default usernames rejected |
 | `PROMETHEUS_PASSWORD` | yes | deploy validation | non-empty string, min 16 chars; default passwords rejected |
 | `MONITORING_BIND_ADDRESS` | yes (production) | deploy validation | private or loopback address; wildcard/public bindings rejected |
+
+---
+
+## Environment parity checks
+
+Staging and production are expected to run the same configuration. Accidental divergence — a missing variable, a different rate limit, a routing change, a smaller task size, or a dropped dependency — is a common source of "works in staging, breaks in production" incidents. The parity check compares the two environments and produces a report of every difference, so that only **intentional, documented** differences remain.
+
+### What is compared
+
+| Area | What is compared | Examples |
+|---|---|---|
+| Environment variables | Every variable in the [validation summary](#validation-summary), plus presence/absence of required variables | `RATE_LIMIT_VERIFY`, `AUDIT_LOG_FAILURE_MODE`, `TRUST_PROXY`, `BATCH_CONCURRENCY` |
+| Routing / network | Network selection, endpoints, ingress and egress rules, allowlists | `STELLAR_NETWORK`, `HORIZON_URL`, `SOROBAN_RPC_URL`, `ALLOWED_ORIGINS`, `EGRESS_ALLOWLIST`, `INTERNAL_API_ALLOWLIST`, `NAT_GATEWAY_ENABLED` |
+| Task resources | Compute and scaling settings for each service | `AUTOSCALING_ENABLED`, `AUTOSCALING_MIN_TASKS`, `AUTOSCALING_MAX_TASKS`, `AUTOSCALING_TARGET_CPU_PERCENT`, `AUTOSCALING_SCALE_OUT_COOLDOWN_SECONDS`, `AUTOSCALING_SCALE_IN_COOLDOWN_SECONDS`, `DATABASE_POOL_SIZE` |
+| Service dependencies | Which backing services each environment depends on and how they are configured | `DATABASE_URL` vs `DATABASE_PATH`, `RATE_LIMIT_STORE`, `REDIS_URL`, `BACKEND_URL`, `ALERT_WEBHOOK_TYPE`, `ALERT_WEBHOOK_URL` |
+
+Secret values are never printed. The report shows only whether a secret is **set** or **unset** in each environment, and whether the two agree.
+
+### Report format
+
+The check prints a table of differences, one row per item, followed by a summary:
+
+```
+Environment parity report — staging vs production
+
+  AREA      KEY                          STAGING            PRODUCTION         STATUS
+  env       RATE_LIMIT_VERIFY            60                 30                 DRIFT
+  env       AUDIT_LOG_FAILURE_MODE       fail-closed        fail-open          SECURITY DRIFT
+  env       JWT_SECRET                   set                set                OK
+  env       REDIS_URL                    unset              set                DRIFT (allowlisted)
+  routing   STELLAR_NETWORK              testnet            mainnet            DRIFT (allowlisted)
+  routing   HORIZON_URL                  https://horizon-testnet...  https://horizon...  DRIFT (allowlisted)
+  resources AUTOSCALING_MAX_TASKS        2                  4                  DRIFT (allowlisted)
+  deps      RATE_LIMIT_STORE             memory             redis              DRIFT (allowlisted)
+
+Summary: 8 difference(s) — 2 unexpected, 6 allowlisted, 0 missing required variable(s)
+```
+
+Status values:
+
+- `OK` — identical in both environments.
+- `DRIFT` — differs and is **not** allowlisted. Fails CI.
+- `SECURITY DRIFT` — differs on a security-control variable (see below) and is **not** allowlisted. Fails CI.
+- `DRIFT (allowlisted)` — differs, but an allowlist entry with a justification exists.
+- `MISSING` — a required variable is absent in one or both environments. Fails CI.
+
+### Security-control drift
+
+A subset of variables is treated as security controls. Any difference in these fails CI unless explicitly allowlisted with a justification:
+
+- `AUDIT_LOG_FAILURE_MODE` (must be `fail-closed` in production)
+- `AUDIT_LOG_VERIFY_ON_START`, `AUDIT_LOG_FAIL_ON_INTEGRITY_ERROR`, `AUDIT_LOG_INTEGRITY_KEY` (set/unset)
+- `TRUST_PROXY`
+- `RATE_LIMIT_SEP10`, `RATE_LIMIT_VERIFY`, `RATE_LIMIT_ONBOARDING`, `RATE_LIMIT_BATCH_VERIFY`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_STORE`
+- `BATCH_MAX_SIZE`, `BATCH_CONCURRENCY`, `VERIFY_MAX_RECORDS`, `VERIFY_MAX_BATCH_SIZE`, `VERIFY_MAX_PAGE_SIZE`
+- `ALLOWED_ORIGINS`, `EGRESS_ALLOWLIST`, `INTERNAL_API_ALLOWLIST`
+- `RETENTION_*` windows and `RETENTION_DRY_RUN`
+- `SINGLE_WRITER_MODE`
+
+### Running the check locally
+
+The check is a standalone script that reads the resolved configuration of both environments (from the deployment manifests / environment files) and compares them:
+
+```bash
+# Compare the staging and production environment files
+node scripts/check-env-parity.js \
+  --staging .env.staging \
+  --production .env.production \
+  --allowlist config/env-parity-allowlist.json
+
+# Machine-readable output for CI
+node scripts/check-env-parity.js \
+  --staging .env.staging \
+  --production .env.production \
+  --allowlist config/env-parity-allowlist.json \
+  --format json
+```
+
+The script exits with code `0` when every difference is allowlisted and no required variable is missing, and with code `1` otherwise. Run it before promoting a change to production.
+
+### Allowlisting an intentional difference
+
+Differences that are intentional — for example, staging pointing at the testnet while production points at mainnet — must be recorded in `config/env-parity-allowlist.json` with a justification. Entries without a justification are rejected.
+
+```json
+[
+  {
+    "key": "STELLAR_NETWORK",
+    "staging": "testnet",
+    "production": "mainnet",
+    "justification": "Staging must never touch mainnet; testnet is the only safe target for pre-production testing.",
+    "owner": "platform-team",
+    "reviewBy": "2025-12-31"
+  },
+  {
+    "key": "AUTOSCALING_MAX_TASKS",
+    "staging": "2",
+    "production": "4",
+    "justification": "Production serves live traffic and needs headroom; staging is sized for functional testing only.",
+    "owner": "platform-team",
+    "reviewBy": "2025-12-31"
+  }
+]
+```
+
+Guidelines for allowlist entries:
+
+- One entry per differing key; the entry must match the observed values in both environments, so a later change to either value re-triggers the check.
+- `justification` is required and must explain **why** the difference is safe.
+- `owner` and `reviewBy` are required so stale entries are revisited.
+- Security-control drift should be allowlisted only with a documented risk acceptance; prefer aligning the environments instead.
+
+### CI behaviour
+
+The parity check runs in CI on every pull request that touches configuration, deployment manifests, or infrastructure code. CI **fails** when:
+
+- a required variable is missing in either environment (`MISSING`), or
+- there is unexpected security-control drift (`SECURITY DRIFT`), or
+- there is any unallowlisted difference (`DRIFT`).
+
+Allowlisted differences are reported for visibility but do not fail the build.

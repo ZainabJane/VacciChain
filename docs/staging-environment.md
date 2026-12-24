@@ -655,6 +655,75 @@ Staging carries the same SLO definitions as production so alerts can be validate
 
 Alerts are validated with the controlled failure injection described in [Failure Injection](#failure-injection-rollback--slo-alert-testing) — a failing release must trip the error-rate and latency alarms before it is promoted.
 
+## Environment Parity Checks
+
+Staging is intended to be a faithful mirror of production so that what passes
+here will behave the same in production. To catch accidental divergence, CI runs
+an **environment parity check** that compares the resolved staging and
+production configuration and fails the build when they drift.
+
+The check compares:
+
+- **Environment variables** — required variables must be present in both
+  environments; a variable that exists in production but is missing in staging
+  (or vice versa) is flagged.
+- **Routing** — ALB listener rules, target group paths, and host-based routing
+  must match between environments.
+- **Task resources** — ECS task CPU/memory, container definitions, and health
+  check settings must match.
+- **Service dependencies** — downstream services, queues, and external endpoints
+  a service depends on must be declared consistently in both environments.
+- **Security controls** — TLS policy, encryption settings, private subnet
+  placement, and secret scoping are compared and any unexpected drift is treated
+  as a failure.
+
+The check runs in CI on every pull request and on merges to `main`. It fails when
+a required variable is missing or when a security control differs from production
+without being explicitly allowed.
+
+### Intentional Differences (Allowlist)
+
+Some differences between staging and production are deliberate. These are
+recorded, with a reason, in the parity allowlist
+([`config/environment-parity-allowlist.yaml`](../config/environment-parity-allowlist.yaml)).
+The check ignores only the entries listed there; everything else must match.
+
+| Area | Staging | Production | Why it differs |
+|---|---|---|---|
+| Stellar network endpoints | Testnet RPC/Horizon (`https://soroban-testnet.stellar.org`, `https://horizon-testnet.stellar.org`) and testnet passphrase | Mainnet RPC/Horizon and mainnet passphrase | Staging must never touch mainnet resources |
+| VPC CIDR | Staging CIDR block | Production CIDR block | Separate, non-overlapping networks per environment |
+| ECS desired count | Lower task count | Production task count | Staging carries no traffic SLA and is cost-optimized |
+| Persistence backend | Ephemeral / reset weekly | Durable production datastore | Staging state is wiped on the weekly reset |
+
+### Security Controls Must Mirror Production
+
+Staging must mirror production security controls. The following are **not**
+allowed to differ and are checked on every run:
+
+- **TLS policy** — the ALB listener TLS policy must match production.
+- **Encryption** — at-rest encryption for state buckets, logs, and secrets must
+  match production.
+- **Private subnets** — services must run in private subnets with the same
+  network isolation as production.
+- **Secret scoping** — secrets must be scoped to the `staging` environment and
+  must never resolve production secrets.
+
+Any drift in these controls fails the parity check and blocks the merge.
+
+### Adding a New Intentional Difference
+
+If a new difference between staging and production is genuinely required:
+
+1. Add an entry to
+   [`config/environment-parity-allowlist.yaml`](../config/environment-parity-allowlist.yaml)
+   identifying the setting and the environments involved.
+2. Include a clear **reason** explaining why the difference is intentional.
+3. Reference the allowlist entry in the pull request description.
+
+Differences that are not in the allowlist are treated as accidental divergence
+and fail CI. Security-control differences are never allowlisted without explicit
+maintainer review.
+
 ## Secrets Management in Staging
 
 Staging uses the same AWS Secrets Manager setup as production, but with its own

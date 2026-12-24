@@ -15,6 +15,92 @@ variable "service_discovery_namespace" {
   default = "internal"
 }
 
+# ── Task resource settings (parameterized for environment parity checks) ──────
+# Frontend and analytics task sizes are exposed as variables so staging and
+# production can be compared explicitly instead of relying on hardcoded values.
+variable "frontend_cpu" {
+  type    = number
+  default = 256
+}
+
+variable "frontend_memory" {
+  type    = number
+  default = 512
+}
+
+variable "analytics_cpu" {
+  type    = number
+  default = 256
+}
+
+variable "analytics_memory" {
+  type    = number
+  default = 512
+}
+
+# ── Health-check settings (shared across all services) ────────────────────────
+# Exposed so environment parity checks can flag unexpected drift in probe
+# intervals, timeouts, retries or start periods.
+variable "health_check_interval" {
+  type    = number
+  default = 30
+}
+
+variable "health_check_timeout" {
+  type    = number
+  default = 5
+}
+
+variable "health_check_retries" {
+  type    = number
+  default = 3
+}
+
+variable "health_check_start_period" {
+  type    = number
+  default = 30
+}
+
+# ── Service discovery ─────────────────────────────────────────────────────────
+# Name of the backend service registered in the service discovery namespace.
+# Analytics resolves the backend via this name; parameterized so both
+# environments can be compared.
+variable "backend_service_discovery_name" {
+  type    = string
+  default = "backend"
+}
+
+# ── Environment variables ─────────────────────────────────────────────────────
+# Additional environment variables injected into the backend container. Used to
+# declare environment-specific configuration (e.g. feature flags, routing
+# overrides) that the parity check compares between staging and production.
+variable "backend_extra_environment" {
+  description = "Additional environment variables for the backend container."
+  type        = map(string)
+  default     = {}
+}
+
+variable "frontend_extra_environment" {
+  description = "Additional environment variables for the frontend container."
+  type        = map(string)
+  default     = {}
+}
+
+variable "analytics_extra_environment" {
+  description = "Additional environment variables for the analytics container."
+  type        = map(string)
+  default     = {}
+}
+
+# ── Service dependencies ──────────────────────────────────────────────────────
+# Explicit list of service names the analytics service depends on. Exposed so
+# dependency drift between environments is detectable.
+variable "analytics_depends_on_services" {
+  description = "Service names the analytics service depends on (for parity checks)."
+  type        = list(string)
+  default     = ["backend"]
+}
+
 # Persistence strategy: "sqlite-efs" (single writer, EFS-backed SQLite) or
 # "postgres-rds" (multi-writer, RDS-backed). See docs/persistence-strategy.md.
 variable "persistence_backend" {
@@ -571,6 +657,7 @@ resource "aws_ecs_task_definition" "backend" {
       ] : [
         { name = "DATABASE_URL", value = "postgres://${aws_db_instance.db[0].username}@${aws_db_instance.db[0].endpoint}/${aws_db_instance.db[0].db_name}" },
       ],
+      [for k, v in var.backend_extra_environment : { name = k, value = v }],
     )
     logConfiguration = {
       logDriver = "awslogs"
@@ -582,10 +669,10 @@ resource "aws_ecs_task_definition" "backend" {
     }
     healthCheck = {
       command     = ["CMD-SHELL", "wget -qO- http://localhost:4000/ready || exit 1"]
-      interval    = 30
-      timeout     = 5
-      retries     = 3
-      startPeriod = 30
+      interval    = var.health_check_interval
+      timeout     = var.health_check_timeout
+      retries     = var.health_check_retries
+      startPeriod = var.health_check_start_period
     }
   }])
 }
@@ -629,8 +716,8 @@ resource "aws_ecs_task_definition" "frontend" {
   family                   = "${var.name}-frontend"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 512
+  cpu                      = var.frontend_cpu
+  memory                   = var.frontend_memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
 
@@ -639,6 +726,7 @@ resource "aws_ecs_task_definition" "frontend" {
     image     = var.frontend_image
     essential = true
     portMappings = [{ containerPort = 80, protocol = "tcp" }]
+    environment = [for k, v in var.frontend_extra_environment : { name = k, value = v }]
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -649,10 +737,10 @@ resource "aws_ecs_task_definition" "frontend" {
     }
     healthCheck = {
       command     = ["CMD-SHELL", "wget -qO- http://localhost:80/ready || exit 1"]
-      interval    = 30
-      timeout     = 5
-      retries     = 3
-      startPeriod = 30
+      interval    = var.health_check_interval
+      timeout     = var.health_check_timeout
+      retries     = var.health_check_retries
+      startPeriod = var.health_check_start_period
     }
   }])
 }
@@ -691,8 +779,8 @@ resource "aws_ecs_task_definition" "analytics" {
   family                   = "${var.name}-python-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 512
+  cpu                      = var.analytics_cpu
+  memory                   = var.analytics_memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
 
@@ -701,9 +789,12 @@ resource "aws_ecs_task_definition" "analytics" {
     image     = var.analytics_image
     essential = true
     portMappings = [{ containerPort = 8001, protocol = "tcp" }]
-    environment = [
-      { name = "BACKEND_URL", value = "http://backend.${var.service_discovery_namespace}:4000" },
-    ]
+    environment = concat(
+      [
+        { name = "BACKEND_URL", value = "http://${var.backend_service_discovery_name}.${var.service_discovery_namespace}:4000" },
+      ],
+      [for k, v in var.analytics_extra_environment : { name = k, value = v }],
+    )
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -714,10 +805,10 @@ resource "aws_ecs_task_definition" "analytics" {
     }
     healthCheck = {
       command     = ["CMD-SHELL", "wget -qO- http://localhost:8001/ready || exit 1"]
-      interval    = 30
-      timeout     = 5
-      retries     = 3
-      startPeriod = 30
+      interval    = var.health_check_interval
+      timeout     = var.health_check_timeout
+      retries     = var.health_check_retries
+      startPeriod = var.health_check_start_period
     }
   }])
 }
@@ -825,4 +916,46 @@ output "database_endpoint" {
 output "task_role_arn" { value = aws_iam_role.task.arn }
 output "break_glass_role_arn" {
   value = var.enable_break_glass ? aws_iam_role.break_glass[0].arn : null
+}
+
+# ── Parity-check outputs ──────────────────────────────────────────────────────
+# Structured summary of the environment-specific settings that the parity check
+# compares between staging and production.
+output "parity_snapshot" {
+  description = "Comparable snapshot of task resources, routing, secrets and dependencies."
+  value = {
+    task_resources = {
+      backend   = { cpu = var.backend_cpu, memory = var.backend_memory }
+      frontend  = { cpu = var.frontend_cpu, memory = var.frontend_memory }
+      analytics = { cpu = var.analytics_cpu, memory = var.analytics_memory }
+    }
+    desired_count = {
+      backend   = var.persistence_backend == "sqlite-efs" ? 1 : var.desired_count
+      frontend  = var.desired_count
+      analytics = var.desired_count
+    }
+    health_check = {
+      interval     = var.health_check_interval
+      timeout      = var.health_check_timeout
+      retries      = var.health_check_retries
+      start_period = var.health_check_start_period
+    }
+    routing = {
+      canary_weight         = var.backend_canary_weight
+      trust_proxy_hops      = var.trust_proxy_hops
+      trusted_proxy_cidrs   = var.trusted_proxy_cidrs
+      service_discovery_ns  = var.service_discovery_namespace
+      backend_service_name  = var.backend_service_discovery_name
+    }
+    secrets = sort(keys(var.secret_arns))
+    environment = {
+      backend   = sort(keys(var.backend_extra_environment))
+      frontend  = sort(keys(var.frontend_extra_environment))
+      analytics = sort(keys(var.analytics_extra_environment))
+    }
+    dependencies = {
+      analytics = sort(var.analytics_depends_on_services)
+    }
+    persistence_backend = var.persistence_backend
+  }
 }
