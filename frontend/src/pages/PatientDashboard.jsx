@@ -10,6 +10,8 @@ import RoleBadge from '../components/RoleBadge';
 import NFTCardSkeleton from '../components/NFTCardSkeleton';
 import EmptyState from '../components/EmptyState';
 import CopyButton from '../components/CopyButton';
+import RecordDetailModal from '../components/RecordDetailModal';
+
 import QRCodeModal from '../components/QRCodeModal';
 import ConsentScreen from '../components/ConsentScreen';
 import DemoBanner from '../components/DemoBanner';
@@ -176,6 +178,7 @@ export default function PatientDashboard() {
   const { records, loading, error, refetch, page = 1, totalPages = 1, total = records.length, setPage } = useVaccination(publicKey);
   const { consented, giveConsent, loading: consentLoading } = useConsent();
   const { showToast } = useToast();
+  const { consented, giveConsent, revokeConsent, refreshConsent, loading: consentLoading } = useConsent();
   const [qrRecord, setQrRecord] = useState(null);
   const [showConsentSettings, setShowConsentSettings] = useState(false);
   const [consentConfirmation, setConsentConfirmation] = useState(null);
@@ -345,9 +348,8 @@ export default function PatientDashboard() {
           </span>
         )}
       </div>
-      <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '1.5rem', wordBreak: 'break-all' }}>
-        Wallet: {publicKey}
-        <CopyButton text={publicKey} label="wallet address" />
+      <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
+        {t('patient.walletConnected', 'Wallet connected')}
       </p>
 
       <p>{t('recordState.help')}</p>
@@ -439,7 +441,7 @@ export default function PatientDashboard() {
 
       {qrRecord && (
         <QRCodeModal
-          url={`${window.location.origin}/verify?wallet=${encodeURIComponent(publicKey)}&token=${encodeURIComponent(qrRecord.token_id)}`}
+          url={`${window.location.origin}/verify?token=${encodeURIComponent(qrRecord.token_id)}`}
           onClose={() => setQrRecord(null)}
         />
       )}

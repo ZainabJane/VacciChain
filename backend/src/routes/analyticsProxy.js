@@ -16,9 +16,10 @@
  */
 
 const express = require('express');
-const http = require('http');
+const https = require('https');
 const authMiddleware = require('../middleware/auth');
 const { validateUrl, isPrivateAddress } = require('../utils/urlValidator');
+const tlsConfig = require('../config/tls');
 
 const router = express.Router();
 
@@ -71,6 +72,15 @@ function validateUpstreamConfig() {
   }
 
   return { ok: true };
+ * Upstream scheme.  Only HTTPS is permitted: certificate validation cannot be
+ * disabled via runtime configuration, and plaintext HTTP is rejected.
+ */
+const ANALYTICS_SCHEME = (process.env.ANALYTICS_SCHEME || 'https').toLowerCase();
+
+if (ANALYTICS_SCHEME !== 'https') {
+  throw new Error(
+    `Unsupported ANALYTICS_SCHEME '${ANALYTICS_SCHEME}': analytics proxy requires HTTPS.`,
+  );
 }
 
 /** Paths the proxy is permitted to forward (without the /analytics prefix). */
@@ -337,7 +347,10 @@ function proxyToAnalytics(path, query, res) {
   const queryString = new URLSearchParams(query || {}).toString();
   const upstreamPath = `/analytics${path}${queryString ? `?${queryString}` : ''}`;
 
+  // Centralized TLS configuration: verification is always enabled and cannot
+  // be overridden by ordinary runtime configuration.
   const options = {
+    ...tlsConfig.getUpstreamTlsOptions(),
     hostname: ANALYTICS_HOST,
     port: ANALYTICS_PORT,
     path: upstreamPath,
@@ -376,6 +389,7 @@ function proxyToAnalytics(path, params, res) {
       return;
     }
 
+  const upstream = https.request(options, (upstreamRes) => {
     // Pass through the status code and content-type only — strip any
     // internal headers the analytics service might send.
     res.status(upstreamRes.statusCode || 502);
@@ -399,7 +413,7 @@ function proxyToAnalytics(path, params, res) {
   upstream.on('error', (err) => {
     release();
     if (!res.headersSent) {
-      // Do not expose internal hostnames or OS error codes.
+      // Do not expose internal hostnames, OS error codes or TLS details.
       res.status(502).json({ error: 'Analytics service unavailable.' });
     }
   });

@@ -61,6 +61,64 @@ const SENSITIVE_KEY_PATTERNS = [
   'diagnosis',
   'medication',
   'prescription',
+  // Additional patient identifiers and vaccination record fields
+  // (see docs/privacy/data-minimization-policy.md)
+  'patient',
+  'memberid',
+  'member_id',
+  'healthcard',
+  'health_card',
+  'insuranceid',
+  'insurance_id',
+  'nationalid',
+  'national_id',
+  'passport',
+  'zipcode',
+  'zip_code',
+  'postalcode',
+  'postal_code',
+  'streetaddress',
+  'street_address',
+  'emergencycontact',
+  'emergency_contact',
+  'guardian',
+  'caregiver',
+  'gender',
+  'sex',
+  'ethnicity',
+  'race',
+  'allergy',
+  'allergies',
+  'condition',
+  'conditions',
+  'notes',
+  'clinicalnotes',
+  'clinical_notes',
+  'site',
+  'clinic',
+  'provider',
+  'providerid',
+  'provider_id',
+  'administeredby',
+  'administered_by',
+  'route',
+  'sitename',
+  'site_name',
+  'vis',
+  'ndc',
+  'cvx',
+  'series',
+  'doseNumber',
+  'dose_number',
+  'dosenumber',
+  'expirationdate',
+  'expiration_date',
+  'expirydate',
+  'expiry_date',
+  'verificationcode',
+  'verification_code',
+  'qrpayload',
+  'qr_payload',
 ];
 
 // Patterns for redacting sensitive values embedded in free-form strings.
@@ -128,6 +186,17 @@ const TELEMETRY_KEY_PATTERNS = [
   'crash_report',
   'errorreport',
   'error_report',
+  // Patient identifier key=value / key: value pairs in free-form strings
+  {
+    regex:
+      /\b(patient[_-]?id|patient[_-]?name|mrn|ssn|social[_-]?security|dob|date[_-]?of[_-]?birth|birth[_-]?date|member[_-]?id|health[_-]?card|insurance[_-]?id|national[_-]?id|lot[_-]?number|lot|dose[_-]?number|vaccine[_-]?id|immunization[_-]?id|record[_-]?id|verification[_-]?code)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi,
+    replacement: `$1$2${REDACTED}`,
+  },
+  // ISO-8601 dates (e.g. dates of birth / administration dates)
+  {
+    regex: /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g,
+    replacement: REDACTED,
+  },
 ];
 
 const MAX_DEPTH = 8;
@@ -238,8 +307,9 @@ export function redact(value, depth = 0, seen = new WeakSet()) {
     return redactedError;
   }
 
+  // Dates are patient data (e.g. DOB, administration date); never emit raw values.
   if (value instanceof Date) {
-    return value.toISOString();
+    return REDACTED;
   }
 
   if (Array.isArray(value)) {
@@ -367,13 +437,18 @@ export function redactCrashReport(report) {
 /**
  * Convenience wrapper that redacts arguments and forwards to console.
  * Use instead of console.* for diagnostics that may contain sensitive data.
+ * Arguments are converted to redacted strings so no live object references
+ * (which could carry unredacted patient data) are handed to the console.
  */
+const toRedactedArg = (arg) =>
+  typeof arg === 'string' ? redactString(arg) : redactToString(arg);
+
 export const safeConsole = {
-  log: (...args) => console.log(...args.map((a) => redact(a))),
-  info: (...args) => console.info(...args.map((a) => redact(a))),
-  warn: (...args) => console.warn(...args.map((a) => redact(a))),
-  error: (...args) => console.error(...args.map((a) => redact(a))),
-  debug: (...args) => console.debug(...args.map((a) => redact(a))),
+  log: (...args) => console.log(...args.map(toRedactedArg)),
+  info: (...args) => console.info(...args.map(toRedactedArg)),
+  warn: (...args) => console.warn(...args.map(toRedactedArg)),
+  error: (...args) => console.error(...args.map(toRedactedArg)),
+  debug: (...args) => console.debug(...args.map(toRedactedArg)),
 };
 
 /**

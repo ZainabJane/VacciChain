@@ -1,3 +1,4 @@
+const https = require('https');
 const StellarSdk = require('@stellar/stellar-sdk');
 const config = require('../config');
 const logger = require('../logger');
@@ -258,7 +259,6 @@ function resolveSigner(role, secretKey) {
     sign: async (payload) => keypair.sign(payload),
   };
 }
-=======
 // Roles that are permitted to sign contract invocations.
 const SIGNING_ROLES = Object.freeze({
   ISSUER: 'issuer',
@@ -340,6 +340,44 @@ function validateSigningKey(secretKey, role) {
   if (environment === 'mainnet' && inventoryEntry && inventoryEntry.environment === 'testnet') {
     throw new SorobanPermanentError('Testnet signing keys are not permitted on mainnet');
   }
+=======
+// Issue #189: certificate validation must never be disabled at runtime.
+// Any insecure TLS override (e.g. NODE_TLS_REJECT_UNAUTHORIZED=0) is rejected
+// outright rather than silently honoured.
+const INSECURE_TLS_ENV_VARS = [
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'SOROBAN_TLS_REJECT_UNAUTHORIZED',
+  'STELLAR_TLS_REJECT_UNAUTHORIZED',
+];
+
+function assertTlsVerificationEnabled() {
+  for (const name of INSECURE_TLS_ENV_VARS) {
+    const value = process.env[name];
+    if (value === undefined || value === '') continue;
+    const normalized = String(value).trim().toLowerCase();
+    if (normalized === '0' || normalized === 'false' || normalized === 'no') {
+      throw new SorobanPermanentError(
+        `Insecure TLS configuration rejected: ${name}=${value}. ` +
+        'Certificate validation cannot be disabled (issue #189).'
+      );
+    }
+  }
+  if (typeof process.env.NODE_TLS_REJECT_UNAUTHORIZED === 'undefined') {
+    // Default to strict verification when unset.
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
+  }
+}
+
+/**
+ * Build the HTTPS agent used for all outbound Soroban RPC calls.
+ * Always verifies peer certificates; there is no runtime switch to disable it.
+ */
+function buildVerifiedHttpsAgent() {
+  assertTlsVerificationEnabled();
+  return new https.Agent({
+    rejectUnauthorized: true,
+    keepAlive: true,
+  });
 }
 
 // Fee in stroops (1 XLM = 10_000_000 stroops). Minimum is 100.
@@ -557,6 +595,11 @@ function getRpcEndpoint() {
  */
 function getRpcServer(requestId) {
   const endpoint = getRpcEndpoint();
+  assertTlsVerificationEnabled();
+  const server = new StellarSdk.SorobanRpc.Server(SOROBAN_RPC_URL, {
+    allowHttp: false,
+    httpsAgent: buildVerifiedHttpsAgent(),
+  });
   const correlationId = requestId || getRequestId();
   const server = rpcClientFactory
     ? rpcClientFactory(endpoint, correlationId)
@@ -564,6 +607,8 @@ function getRpcServer(requestId) {
   if (correlationId && server && server.httpClient && server.httpClient.defaults) {
     server.httpClient.defaults.headers = server.httpClient.defaults.headers || {};
     server.httpClient.defaults.headers['X-Request-ID'] = correlationId;
+    // Hard-block any attempt to relax TLS verification on the shared client.
+    server.httpClient.defaults.httpsAgent = buildVerifiedHttpsAgent();
   }
   return server;
 }
@@ -1094,6 +1139,8 @@ module.exports = {
   setRpcEndpoint,
   setRpcClientFactory,
   checkLedgerAvailability,
+  assertTlsVerificationEnabled,
+  buildVerifiedHttpsAgent,
   invokeContract,
   simulateContract,
   mintVaccination,

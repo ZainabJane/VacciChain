@@ -69,6 +69,8 @@ Cross-field failures name every variable involved so the contradiction is obviou
 | Rate limits | `RATE_LIMIT_SEP10` and `RATE_LIMIT_VERIFY` must be positive integers | `RATE_LIMIT_VERIFY=0` |
 | Webhook type ↔ secret | `PAGERDUTY_ROUTING_KEY` required when `ALERT_WEBHOOK_TYPE=pagerduty`; `ALERT_EMAIL_TO` required when `ALERT_WEBHOOK_TYPE=email` | `ALERT_WEBHOOK_TYPE=pagerduty` with no routing key |
 | Webhook URL | `ALERT_WEBHOOK_URL` must be HTTPS when set | `ALERT_WEBHOOK_URL=http://hooks.example.com` |
+| CORS origins | `ALLOWED_ORIGINS` entries must be explicit `http(s)` origins with no wildcards; required in production | `ALLOWED_ORIGINS=*` or `ALLOWED_ORIGINS=https://*.example.com` |
+| TLS enforcement | `TLS_ENFORCE` cannot be `false` in production; `NODE_TLS_REJECT_UNAUTHORIZED=0` is rejected | `NODE_ENV=production` with `TLS_ENFORCE=false` |
 
 ### Examples of contradictory configurations
 
@@ -354,6 +356,15 @@ Validation performed by the deployment tooling:
 
 ## Backend server
 
+### `ALLOWED_ORIGINS`
+- Required: yes in production (no default is applied when `NODE_ENV=production`); no in development
+- Default (development only): `http://localhost:3000`
+- Format: comma-separated list of explicit origins, each a scheme + host + optional port (e.g. `https://app.vaccichain.example,https://admin.vaccichain.example`). No path, query, fragment, or trailing slash.
+- Description: Browser origins permitted to make cross-origin requests to the backend. Every entry is validated at startup: malformed entries, non-`http(s)` schemes, and wildcard entries (`*`, `https://*.example.com`) are rejected and the process exits with code `1` before the port is bound.
+- Credentialed access rule: the backend sends `Access-Control-Allow-Credentials: true` for allowlisted origins. A wildcard origin (`*`) is therefore **never** accepted — neither alone nor combined with credentials — and startup fails if one is present. Requests from origins not in the list receive no `Access-Control-Allow-Origin` header and are denied by the browser.
+- Production rule: in production the allowlist must be explicit and non-empty; omitting `ALLOWED_ORIGINS` is a startup error rather than a fallback to localhost.
+- Example: `ALLOWED_ORIGINS=https://app.vaccichain.example,https://admin.vaccichain.example`
+
 ### `PORT`
 - Owner: backend
 - Required: no
@@ -374,6 +385,37 @@ Validation performed by the deployment tooling:
 - Example (known proxy range): `TRUST_PROXY=10.0.0.0/8,192.168.1.10`
 
 > **Note:** `TRUST_PROXY` is documented once, here. The rate-limiting section below refers back to this entry rather than redefining it.
+
+---
+
+## Encryption in transit (TLS)
+
+All production traffic paths — browser → edge/load balancer, edge → backend, backend → analytics, backend → PostgreSQL/Redis, and backend → Stellar Horizon / Soroban RPC / alert webhooks — must use TLS. The termination boundaries and the validated traffic paths are documented in `docs/tls.md`.
+
+### `TLS_ENFORCE`
+- Required: no
+- Default: `true` when `NODE_ENV=production`, `false` otherwise
+- Format: boolean (`true` | `false`)
+- Description: When enabled, the backend rejects plaintext (`http://`) requests with `403` and requires `X-Forwarded-Proto: https` from a trusted proxy (see `TRUST_PROXY`). In production this value is forced to `true` at startup and cannot be turned off by environment configuration.
+- Example: `TLS_ENFORCE=true`
+
+### `TLS_CA_BUNDLE_PATH`
+- Required: no
+- Default: unset (system trust store)
+- Format: file path to a PEM bundle
+- Description: Additional CA certificates trusted for outbound TLS connections (e.g. an internal CA used by the analytics service or the PostgreSQL server). The bundle is loaded at startup; an unreadable or malformed bundle aborts startup.
+- Example: `TLS_CA_BUNDLE_PATH=/etc/ssl/certs/internal-ca.pem`
+
+### `TLS_MIN_VERSION`
+- Required: no
+- Default: `TLSv1.2`
+- Allowed values: `TLSv1.2` | `TLSv1.3`
+- Description: Minimum TLS protocol version accepted for inbound and outbound connections. Values below `TLSv1.2` are rejected at startup.
+- Example: `TLS_MIN_VERSION=TLSv1.2`
+
+### Certificate validation
+
+Outbound TLS connections (Horizon, Soroban RPC, webhooks, PostgreSQL, Redis, analytics) always verify the peer certificate chain and hostname. There is **no** runtime environment variable to disable certificate validation: `NODE_TLS_REJECT_UNAUTHORIZED=0`, `TLS_INSECURE`, `TLS_SKIP_VERIFY`, and similar flags are ignored, and the backend refuses to start if `NODE_TLS_REJECT_UNAUTHORIZED` is set to `0` in production. Local development against self-signed endpoints must use `TLS_CA_BUNDLE_PATH` instead.
 
 ---
 
@@ -743,7 +785,9 @@ Retention is enforced by scheduled purge jobs. Each data class has its own reten
 - Format: valid HTTP/HTTPS URL, no trailing slash
 - Secret: no
 - Description: Base URL the analytics service uses to call the backend API. When running outside Docker, point this at the backend host.
+- Description: Base URL the analytics service uses to call the backend API. When running outside Docker, point this at the backend host. In production this must be an `https://` URL; the analytics service verifies the backend certificate and refuses plaintext connections when `TLS_ENFORCE=true`.
 - Example: `BACKEND_URL=http://localhost:4000`
+- Example (production): `BACKEND_URL=https://backend.internal.vaccichain.example`
 
 ---
 
@@ -1191,7 +1235,10 @@ Exceptions are reviewed in pull requests like any other code change. Adding or e
 | `PORT` | no | Zod (backend) | positive integer, default 4000 |
 | `BATCH_MAX_SIZE` | no | Zod (backend) | integer 1–1000, default 100 |
 | `BATCH_CONCURRENCY` | no | Zod (backend) | integer 1–32, default 5 |
-| `ALLOWED_ORIGINS` | no | Zod (backend) | comma-separated URLs, default `http://localhost:3000` |
+| `ALLOWED_ORIGINS` | yes (production) / no (development) | Zod (backend) | comma-separated explicit origins; no wildcards; default `http://localhost:3000` in development only |
+| `TLS_ENFORCE` | no | Zod (backend) | boolean; forced `true` in production, default `false` otherwise |
+| `TLS_CA_BUNDLE_PATH` | no | runtime | readable PEM bundle path; unset uses system trust store |
+| `TLS_MIN_VERSION` | no | Zod (backend) | enum: `TLSv1.2` \| `TLSv1.3`, default `TLSv1.2` |
 | `SOROBAN_FEE` | no | Zod (backend) | positive integer (stroops), default 100 |
 | `SOROBAN_TIP` | no | Zod (backend) | non-negative integer (stroops), default 0 |
 | `BODY_LIMIT` | no | Zod (backend) | size string, default `10kb` |

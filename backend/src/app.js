@@ -49,7 +49,62 @@ const app = express();
 // Trust only the configured number of proxy hops so client identity (and thus
 // rate-limit keys) cannot be spoofed via forwarding headers.
 app.set('trust proxy', config.TRUST_PROXY);
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean);
+// CORS allowlist is validated at startup by config (see config/index.js).
+// Never falls back to a wildcard; credentialed access is only granted to
+// explicitly configured origins.
+const allowedOrigins = config.ALLOWED_ORIGINS;
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * Determine whether a request's Origin (or, when absent, Referer) matches the
+ * configured allowlist. Requests with neither header are treated as
+ * non-browser clients and are not subject to CSRF checks.
+ *
+ * @param {import('express').Request} req
+ * @returns {{ trusted: boolean, origin: string | null }}
+ */
+function checkRequestOrigin(req) {
+  const originHeader = req.headers.origin;
+  if (originHeader) {
+    return { trusted: allowedOrigins.includes(originHeader), origin: originHeader };
+  }
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      const parsed = new URL(referer);
+      const origin = parsed.origin;
+      return { trusted: allowedOrigins.includes(origin), origin };
+    } catch (_err) {
+      // Malformed Referer — treat as untrusted.
+      return { trusted: false, origin: referer };
+    }
+  }
+  return { trusted: true, origin: null };
+}
+
+/**
+ * CSRF protection for state-changing requests. Authentication state is
+ * bearer-token based (Authorization header), which browsers do not attach
+ * automatically cross-site; this middleware adds defense-in-depth by
+ * rejecting state-changing requests whose Origin/Referer is not allowlisted.
+ */
+function csrfProtection(req, res, next) {
+  if (SAFE_METHODS.has(req.method)) return next();
+  const { trusted, origin } = checkRequestOrigin(req);
+  if (!trusted) {
+    logger.warn('Rejected state-changing request from untrusted origin', {
+      requestId: req.requestId,
+      method: req.method,
+      route: req.path,
+      origin,
+    });
+    return res.status(403).json({
+      error: 'Forbidden',
+      message: 'Request origin is not allowed',
+    });
+  }
+  return next();
+}
 
 // Initialize server-side feature-flag policy (ownership, targeting, expiry,
 // emergency-disable). Flags are evaluated only after authentication and
@@ -142,7 +197,8 @@ app.use((req, res, next) => {
 app.use(cors({
   exposedHeaders: ['API-Version', 'Deprecation', 'Link', 'Sunset'],
   origin: (origin, callback) => {
-    // Allow requests with no origin (like mobile apps or curl requests)
+    // Allow requests with no origin (like mobile apps or curl requests).
+    // Only explicitly allowlisted origins are reflected; never a wildcard.
     if (!origin || allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
@@ -158,6 +214,7 @@ app.use(cors({
 // globally here, before any route or error handler, so every response — including
 // 404s and 500s — carries the policy. Do not duplicate header logic elsewhere.
 app.use(securityHeaders);
+app.use(csrfProtection);
 app.use(express.json({ limit: config.BODY_LIMIT }));
 // Request ID must be assigned before audit logging so every audit entry
 // can be correlated with the originating request. It also establishes the
@@ -397,3 +454,5 @@ module.exports = app;
 module.exports.beginDrain = beginDrain;
 module.exports.isShuttingDown = isShuttingDown;
 module.exports.getInFlightCount = () => inFlightRequests;
+module.exports.allowedOrigins = allowedOrigins;
+module.exports.csrfProtection = csrfProtection;

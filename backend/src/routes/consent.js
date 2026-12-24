@@ -15,6 +15,18 @@ const {
 const router = express.Router();
 
 /**
+ * CSRF posture (#192):
+ * Consent endpoints never read or write cookies. Authentication state is
+ * carried exclusively in the `Authorization: Bearer <jwt>` header, which a
+ * cross-site form or simple request cannot attach. State-changing routes
+ * (POST/DELETE) additionally rely on the app-level origin validation
+ * middleware, which rejects requests whose Origin/Referer is untrusted.
+ * Do not introduce cookie-based sessions or credentials on this router
+ * without adding a CSRF token check.
+ */
+=======
+
+/**
  * @swagger
  * /v1/patient/consent/{wallet}:
  *   get:
@@ -108,6 +120,8 @@ router.post(
   validate(recordConsentSchema),
   enforceConsentPolicy('consent:write', (req) => req.user.publicKey),
   (req, res, next) => {
+router.post('/consent', authMiddleware, validate(recordConsentSchema), (req, res, next) => {
+  // Bearer-token auth only; no cookie-based state is consulted here (#192).
   const { publicKey } = req.user;
 
   let existing = null;
@@ -168,6 +182,11 @@ router.delete(
     const { publicKey } = req.user;
     const existing = getConsent(publicKey);
     const current = deriveConsentState(existing);
+router.delete('/consent', authMiddleware, (req, res) => {
+  // Bearer-token auth only; no cookie-based state is consulted here (#192).
+  const { publicKey } = req.user;
+  const existing = getConsent(publicKey);
+  const current = deriveConsentState(existing);
 
     if (current.state === CONSENT_STATES.ABSENT || current.state === CONSENT_STATES.REVOKED) {
       return res.json({

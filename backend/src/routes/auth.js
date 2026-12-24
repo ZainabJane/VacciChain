@@ -15,6 +15,35 @@ const { AppError } = require('../errors');
 
 const router = express.Router();
 
+// #192: Authentication state is transported as a bearer JWT in the response
+// body (never as a cookie), so ambient-credential CSRF does not apply to the
+// API itself. State-changing auth endpoints are still guarded against
+// cross-site requests by rejecting untrusted Origin headers.
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+function isTrustedOrigin(origin) {
+  if (!origin) return true; // non-browser clients (no Origin header)
+  if (ALLOWED_ORIGINS.length === 0) return true; // no allowlist configured
+  return ALLOWED_ORIGINS.includes(origin);
+}
+
+function requireTrustedOrigin(req, res, next) {
+  const origin = req.get('origin');
+  if (!isTrustedOrigin(origin)) {
+    audit({
+      actor: req.ip || 'unknown',
+      action: 'auth.csrf_blocked',
+      result: 'failure',
+      meta: { origin, path: req.path },
+    });
+    return sendError(req, res, 403, ERROR_CODES.FORBIDDEN, 'Untrusted origin');
+  }
+  return next();
+}
+
 /**
  * @swagger
  * /auth/sep10:
@@ -67,7 +96,7 @@ const router = express.Router();
  *       500:
  *         description: Internal server error
  */
-router.post('/sep10', sep10Limiter, validate(sep10Schema), async (req, res, next) => {
+router.post('/sep10', requireTrustedOrigin, sep10Limiter, validate(sep10Schema), async (req, res, next) => {
   const { public_key } = req.body;
 
   // Defense in depth: the schema validates shape, but never trust a key that
@@ -157,6 +186,7 @@ router.post('/sep10', sep10Limiter, validate(sep10Schema), async (req, res, next
  *               type: integer
  */
 router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, async (req, res, next) => {
+router.post('/verify', requireTrustedOrigin, verifyLimiter, validate(verifySchema), bruteForceGuard, async (req, res) => {
   const { transaction, nonce } = req.body;
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
 
@@ -216,6 +246,8 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
       privileged: role !== 'patient',
     });
 
+    // #192: Return the JWT in the response body only (bearer transport).
+    // Do not set an auth cookie, which would introduce CSRF exposure.
     res.json({ token, wallet: publicKey, role });
   } catch (err) {
     // Attempt to extract wallet from the transaction for per-wallet tracking
@@ -242,3 +274,5 @@ router.post('/verify', verifyLimiter, validate(verifySchema), bruteForceGuard, a
 });
 
 module.exports = router;
+module.exports.requireTrustedOrigin = requireTrustedOrigin;
+module.exports.isTrustedOrigin = isTrustedOrigin;

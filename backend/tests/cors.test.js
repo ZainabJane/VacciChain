@@ -104,4 +104,72 @@ describe('CORS', () => {
     // POST is allowed; response may be 400 for validation but CORS should pass
     expect(res.headers['access-control-allow-origin']).toBe(ALLOWED);
   });
+
+  it('does not set credentials header for disallowed origin', async () => {
+    const res = await request(app).get('/health').set('Origin', BLOCKED);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('handles requests with no Origin header', async () => {
+    const res = await request(app).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('does not reflect malformed Origin values', async () => {
+    const malformed = [
+      '',
+      'not-a-url',
+      'http://',
+      '://missing-scheme',
+      'javascript:alert(1)',
+      `${ALLOWED}.evil.example.com`,
+      `${ALLOWED}/path`,
+      `${ALLOWED}@evil.example.com`,
+      'null',
+    ];
+
+    for (const origin of malformed) {
+      const res = await request(app).get('/health').set('Origin', origin);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+    }
+  });
+
+  it('rejects preflight from disallowed origin', async () => {
+    const res = await request(app)
+      .options('/health')
+      .set('Origin', BLOCKED)
+      .set('Access-Control-Request-Method', 'POST');
+
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('never returns wildcard origin with credentials enabled', async () => {
+    const origins = [ALLOWED, BLOCKED, 'null', 'not-a-url', ''];
+
+    for (const origin of origins) {
+      const res = await request(app).get('/health').set('Origin', origin);
+      const allowedOrigin = res.headers['access-control-allow-origin'];
+      const credentials = res.headers['access-control-allow-credentials'];
+
+      if (allowedOrigin !== undefined) {
+        expect(allowedOrigin).not.toBe('*');
+        expect(allowedOrigin).not.toContain('*');
+      }
+      if (credentials === 'true') {
+        expect(allowedOrigin).toBeDefined();
+        expect(allowedOrigin).not.toBe('*');
+      }
+    }
+  });
+
+  it('rejects wildcard entries in ALLOWED_ORIGINS configuration', () => {
+    jest.resetModules();
+    process.env.ALLOWED_ORIGINS = '*';
+    expect(() => require('../src/app')).toThrow();
+  });
 });

@@ -157,6 +157,8 @@ Every trust boundary in scope is listed below with a pointer to the section that
 | B-E2 | Elevation of Privilege | Verifier API key used to call authenticated patient/issuer routes | Verifier routes use `verifierApiKey` middleware, not JWT; separate middleware chains | Low |
 | B-E3 | Elevation of Privilege | `ADMIN_SECRET_KEY` used for `register_patient` on behalf of patient | `register_patient` calls `patient.require_auth()` on-chain — backend cannot satisfy this with admin key alone. **Frontend must build an unsigned tx and have the patient sign via Freighter before mainnet.** | **High — must fix before mainnet** |
 | B-E4 | Elevation of Privilege | A compromised key is reused across roles or environments (e.g., testnet issuer key accepted on mainnet, or server-signing key able to act as issuer/admin) | Separate least-privilege keys per role (admin, issuer, server-signing, SEP-10) and per environment (testnet, mainnet); key inventory records role, environment, custody method, and permitted operations without secret values; production config validation rejects testnet keys and keys whose configured role grants unnecessary signer privileges (issue #197, §4.8) | Low — residual risk limited to the single compromised role/environment |
+| B-S4 | Spoofing | Cross-site request forgery — a malicious origin causes a logged-in user's browser to issue a state-changing request with ambient credentials | Credential transport is bearer-based (JWT in `Authorization: Bearer`, verifier key in `X-API-Key`), not cookie-based, so browsers do not attach credentials automatically to cross-site requests. Defence-in-depth: state-changing routes reject requests whose `Origin`/`Referer` is not in the configured allowlist, and any future cookie-based session must use `SameSite=Strict`/`Lax` plus a CSRF token. See §4.8 | Low — no ambient cookie credentials today; residual risk only if cookie auth is introduced without the controls in §4.8 |
+=======
 
 ### 4.3 Frontend (React / Freighter)
 
@@ -678,6 +680,39 @@ Before any recovery implementation begins, the following must be completed and r
 - [ ] Support-staff procedure and dual-control requirements documented and trained
 
 Until every box is checked, recovery remains a documented policy only; no endpoints, UI, or support tooling for recovery may be shipped.
+### 4.8 CSRF Analysis: Credential Transport and Controls (issue #192)
+
+**Credential transport (confirmed):** the backend does **not** use cookie-based authentication state. All authenticated requests carry explicit credentials in headers:
+
+| Caller | Credential | Transport | Browser auto-attaches? |
+|---|---|---|---|
+| Patient / issuer | SEP-10 JWT | `Authorization: Bearer <jwt>` | No — must be set by application JS |
+| Verifier | API key | `X-API-Key: <key>` | No — must be set by application JS |
+| Analytics service | none today (see A-S1 / OR-2) | — | — |
+
+Because no session cookie is issued or read, a cross-site page cannot cause the browser to attach authentication state to a forged request: a cross-origin `fetch`/form submission without the `Authorization` header is unauthenticated and is rejected by `authMiddleware` / `issuerMiddleware` / `verifierApiKey`. CSRF is therefore **not exploitable against the current design**. The controls below are required to keep it that way and to cover the case where cookie-based sessions are introduced (e.g. OR-3, moving the JWT to an `httpOnly` cookie).
+
+**State-changing endpoints (must be protected if cookie auth is ever added):**
+
+| Method | Path | Auth | Effect |
+|---|---|---|---|
+| POST | `/auth/sep10` | none (challenge/verify) | Issues JWT; consumes nonce |
+| POST | `/vaccination/issue` | issuer JWT | Mints on-chain record |
+| POST | `/vaccination/revoke` | issuer JWT | Revokes on-chain record |
+| POST | `/patients/register` | patient JWT (target: patient-signed tx, OR-1) | Registers patient |
+| POST | `/batch/verify` | verifier API key | Bulk read (no state change, but rate-limited) |
+| POST | `/admin/issuers` (add/remove) | admin JWT | Mutates issuer allowlist |
+
+**Applicable CSRF controls:**
+
+1. **Origin/Referer validation on state-changing requests.** For every non-`GET`/`HEAD`/`OPTIONS` request, the backend compares the `Origin` header (falling back to the `Referer` origin) against the configured frontend allowlist (the same list used for CORS, OR-7). Requests with a missing or non-allowlisted origin are rejected with `403` before any handler runs. Requests with neither `Origin` nor `Referer` (e.g. server-to-server) are only accepted when they carry an explicit `Authorization`/`X-API-Key` credential, since those cannot be forged by a browser.
+2. **No ambient credentials.** Continue to require `Authorization: Bearer` / `X-API-Key` headers; never accept a JWT from a cookie or query string.
+3. **SameSite cookies (if cookie auth is introduced).** Any session cookie must be set with `HttpOnly`, `Secure`, and `SameSite=Strict` (or `Lax` where top-level navigation must work), and scoped to the API path.
+4. **CSRF tokens (if cookie auth is introduced).** Cookie-authenticated state-changing requests must also carry a per-session synchronizer token (double-submit cookie or header token) validated server-side; token mismatch returns `403`.
+5. **CORS allowlist.** `Access-Control-Allow-Origin` restricted to the production frontend domain with `Access-Control-Allow-Credentials` **not** enabled unless cookie auth is adopted (OR-7).
+6. **Content-Type enforcement.** State-changing endpoints accept only `application/json`, preventing simple cross-site form submissions (`application/x-www-form-urlencoded`, `multipart/form-data`, `text/plain`) from reaching handlers.
+
+**Tests (acceptance criterion):** automated tests assert that state-changing endpoints (`/vaccination/issue`, `/vaccination/revoke`, `/patients/register`, `/admin/issuers`, `/auth/sep10`) reject requests with a foreign `Origin` (e.g. `https://evil.example`) and with no credential, returning `403`/`401` without mutating state; and that a request with an allowlisted origin plus a valid bearer credential succeeds. These tests must remain green if cookie auth is introduced, at which point the CSRF-token assertions become mandatory.
 
 ---
 
@@ -739,6 +774,8 @@ Due dates are targets for remediation to be merged and verified; any finding not
 | OR-17 | Privacy impact of linking wallet addresses to vaccination data on a public ledger has not been formally assessed and approved | **Critical** | Product + Legal | Complete the privacy impact assessment covering linkability, retention, consent, erasure limits, and mitigations; obtain product and legal sign-off on whether the current public-chain model is acceptable (issue #215, see `docs/security/privacy-impact-assessment.md`) |
 | OR-18 | Telemetry redaction covers logs only — metrics labels, trace attributes, and crash reports may leak wallet addresses, tokens, or vaccination fields | **High** | Backend / Observability | Apply the deny-by-allowlist redaction policy in §4.8 to metrics, traces, and crash reports; add automated tests inspecting representative telemetry payloads (issue #216) |
 | OR-16 | Lost-wallet recovery policy (§4.8) is defined but not approved; no recovery path exists for patients who lose wallet access | **High** | Product + Security | Complete the §4.8.5 approval gate before implementing any recovery flow; keep recovery strictly off-chain and never record-modifying |
+| OR-16 | If JWT storage moves to `httpOnly` cookies (OR-3), authentication becomes ambient and CSRF becomes applicable | **Medium** | Backend + Frontend | When adopting cookie auth, enforce `SameSite=Strict`/`Lax`, `Secure`, `HttpOnly`, add CSRF tokens, and keep Origin/Referer validation (§4.8) |
+=======
 
 ---
 
@@ -769,6 +806,8 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] OR-16: Security contact and vulnerability disclosure policy published in repository metadata and documentation; simulated report triaged without requesting sensitive patient data or unnecessary exploit details
 - [ ] OR-17: Privacy impact assessment for immutable records completed and approved by product and legal stakeholders
 - [ ] OR-18: Telemetry redaction (§4.8) applied to metrics, traces, and crash reports with automated payload tests passing
+- [ ] OR-16: CSRF controls (§4.8) verified — Origin/Referer validation on state-changing routes, no cookie-based credentials without SameSite + CSRF tokens, cross-origin state-change tests green
+=======
 - [ ] Database integrity checks enabled at startup and readiness; operator alerting wired for corruption
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
 - [ ] OR-16: Bounded mutation-testing job (§4.8) green in CI; every surviving meaningful mutation in scope is either covered by a test or justified in `## Mutation Testing Survivors`
@@ -902,3 +941,5 @@ Scheduled reviews with no changes still get a row noting "No changes — reviewe
 - Residual medium/low findings are tracked in §5 with an owner and due date.
 | 2026-04-28 | 1.3 | — | Added telemetry redaction controls (§4.8, #216), references to the vulnerability disclosure process (#213) and privacy impact assessment (#215), and risks OR-16–OR-18 |
 | 2026-04-28 | 1.3 | — | Added patient account and lost-wallet recovery policy, threats, identity-proofing process, and approval gate (§4.8, OR-16; issue #225) |
+| 2026-04-28 | 1.3 | — | Added CSRF analysis: credential transport, state-changing endpoints, and CSRF controls (§4.8, OR-16, issue #192) |
+=======

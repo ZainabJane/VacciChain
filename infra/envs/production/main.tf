@@ -534,9 +534,59 @@ locals {
   # Backend task count is gated on the multi-writer database being in place.
   backend_desired_count = var.backend_desired_count
 
+  # ---------------------------------------------------------------------------
+  # Encryption in transit (Backlog 189)
+  # ---------------------------------------------------------------------------
+  # Traffic paths and TLS termination boundaries for production:
+  #
+  #  1. Internet client -> public ALB (HTTPS :443)
+  #       TLS terminates at the ALB using an ACM certificate and the modern
+  #       ELBSecurityPolicy-TLS13-1-2-2021-06 policy (TLS 1.2+ / TLS 1.3).
+  #       Plain HTTP (:80) is accepted only to issue a 301 redirect to HTTPS.
+  #  2. ALB -> backend / frontend / analytics ECS tasks (HTTP, private subnets)
+  #       The ALB target groups are internal to the VPC; traffic never leaves
+  #       the private subnets. The backend trusts exactly TRUST_PROXY_HOPS
+  #       proxy hops (see trust_proxy_hops) so X-Forwarded-* headers cannot be
+  #       spoofed.
+  #  3. Backend / analytics -> event index RDS (PostgreSQL, private subnets)
+  #       The connection string is forced to sslmode=verify-full so the server
+  #       certificate is validated against the RDS CA bundle. Certificate
+  #       validation is not overridable at runtime.
+  #  4. Backend / analytics -> external providers (HTTPS)
+  #       Outbound provider calls use verified TLS; the CA bundle is pinned
+  #       via the container environment and verification cannot be disabled
+  #       by ordinary runtime configuration.
+  #  5. Backend <-> analytics internal service calls
+  #       Routed over the private service discovery namespace; TLS is
+  #       verified where the service supports it.
+  #
+  # The TLS settings below are hard-coded (not exposed as variables) so that
+  # ordinary runtime configuration cannot weaken or disable certificate
+  # validation.
+  alb_ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+
+  # Force verified TLS on the database connection. sslmode=verify-full both
+  # encrypts the connection and validates the server certificate and hostname.
+  event_index_database_url = format(
+    "postgresql://%s:%s@%s:%s/%s?sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem",
+    module.event_index_db.username,
+    module.event_index_db.password,
+    module.event_index_db.endpoint,
+    module.event_index_db.port,
+    module.event_index_db.database_name,
+  )
+
   backend_environment = {
     EVENT_INDEX_ENGINE = var.event_index_engine
     TRUST_PROXY_HOPS   = tostring(var.trust_proxy_hops)
+
+    # Encryption in transit for outbound provider and internal service calls.
+    # Certificate verification is enforced and cannot be disabled at runtime.
+    TLS_VERIFY              = "true"
+    REQUESTS_CA_BUNDLE      = "/etc/ssl/certs/ca-certificates.crt"
+    SSL_CERT_FILE           = "/etc/ssl/certs/ca-certificates.crt"
+    NODE_EXTRA_CA_CERTS     = "/etc/ssl/certs/ca-certificates.crt"
+    INTERNAL_TLS_VERIFY     = "true"
   }
 
   # Time-bounded, MFA-protected production access roles (Backlog 217).
@@ -896,12 +946,18 @@ module "ecs" {
   analytics_secret_arns    = local.analytics_secret_arns
   deployment_secret_arns   = local.deployment_secret_arns
 
-  # TLS termination on the public ALB.
+  # TLS termination on the public ALB (Backlog 189).
+  # TLS terminates at the ALB; HTTP is redirected to HTTPS. The policy is
+  # pinned to a modern TLS 1.2+/1.3 policy and cannot be weakened at runtime.
   certificate_arn     = aws_acm_certificate_validation.app.certificate_arn
   https_listener_port = var.alb_https_listener_port
   http_listener_port  = var.alb_http_listener_port
   ssl_policy          = var.alb_ssl_policy
   http_redirect       = var.alb_http_redirect
+  https_listener_port = 443
+  http_listener_port  = 80
+  ssl_policy          = local.alb_ssl_policy
+  http_redirect       = true
 
   # Private service discovery for internal routing.
   service_discovery_namespace = var.service_discovery_namespace
@@ -1078,3 +1134,7 @@ output "backend_task_role_arn" { value = module.iam.backend_task_role_arn }
 output "analytics_task_role_arn" { value = module.iam.analytics_task_role_arn }
 
 output "deployment_role_arn" { value = module.iam.deployment_role_arn }
+output "alb_ssl_policy" {
+  description = "TLS policy enforced on the public ALB listener (Backlog 189)."
+  value       = local.alb_ssl_policy
+}
