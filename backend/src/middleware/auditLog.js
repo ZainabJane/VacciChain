@@ -140,12 +140,18 @@ function pruneRotatedFiles() {
 const AUDIT_RETENTION_DAYS = parseInt(process.env.AUDIT_RETENTION_DAYS || '2555', 10);
 
 // Actions that must be retained for compliance/recovery and are exempt from purge.
+// Break-glass and access-review events are always protected so that emergency
+// access remains auditable for post-incident review.
 const AUDIT_PROTECTED_ACTIONS = new Set(
-  (process.env.AUDIT_PROTECTED_ACTIONS || 'auth.login,recovery.restore,recovery.initiate')
+  (process.env.AUDIT_PROTECTED_ACTIONS ||
+    'auth.login,recovery.restore,recovery.initiate,breakglass.use,breakglass.revoke,access.review')
     .split(',')
     .map(a => a.trim())
     .filter(Boolean)
 );
+AUDIT_PROTECTED_ACTIONS.add('breakglass.use');
+AUDIT_PROTECTED_ACTIONS.add('breakglass.revoke');
+AUDIT_PROTECTED_ACTIONS.add('access.review');
 
 /**
  * Accepted audit actions.
@@ -269,6 +275,7 @@ async function writeAuditEntryTx(entry, client) {
  * @param {object} [opts.meta]    - Any extra context (token_id, error message, …)
  */
 function audit({ actor, requestId = null, action, target = null, result, meta = {} }) {
+  assertRequiredFields(action, meta);
   const entry = {
     timestamp: new Date().toISOString(),
     actor,
@@ -383,6 +390,7 @@ function auditAnomalyReview({
  * @returns {Promise<object>} the persisted database entry
  */
 async function auditTx({ actor, requestId = null, action, target = null, result, meta = {} }, client) {
+  assertRequiredFields(action, meta);
   const entry = {
     timestamp: new Date().toISOString(),
     actor,

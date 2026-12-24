@@ -33,6 +33,24 @@ variable "enable_aws_vpc_endpoints" {
   default = true
 }
 
+# VPC flow logs are required by the Terraform security policy checks. They are
+# enabled by default and must not be disabled without an approved exception.
+variable "enable_flow_logs" {
+  type    = bool
+  default = true
+}
+
+variable "flow_log_retention_days" {
+  type    = number
+  default = 365
+}
+
+variable "flow_log_kms_key_arn" {
+  type        = string
+  description = "KMS key used to encrypt VPC flow logs (required when flow logs are enabled)."
+  default     = null
+}
+
 variable "tags" {
   type    = map(string)
   default = {}
@@ -66,6 +84,8 @@ resource "aws_subnet" "private" {
   vpc_id            = aws_vpc.this.id
   cidr_block        = cidrsubnet(var.cidr, 8, count.index + var.az_count)
   availability_zone = data.aws_availability_zones.available.names[count.index]
+  # Private subnets must never auto-assign public IPs.
+  map_public_ip_on_launch = false
   tags = { Name = "${var.name}-private-${count.index}" }
 }
 
@@ -122,6 +142,27 @@ resource "aws_service_discovery_private_dns_namespace" "this" {
   tags        = { Name = "${var.name}-sd-namespace" }
 }
 
+# Default-deny egress for private workloads: only the explicitly allowed
+# egress CIDRs/ports are reachable, and denied ranges are never permitted.
+resource "aws_security_group" "private_tasks" {
+  name        = "${var.name}-private-tasks"
+  description = "Egress-restricted security group for private ECS tasks"
+  vpc_id      = aws_vpc.this.id
+
+  dynamic "egress" {
+    for_each = length(var.allowed_egress_cidrs) > 0 ? setproduct(var.allowed_egress_cidrs, var.allowed_egress_ports) : []
+    content {
+      description = "Approved egress to ${egress.value[0]} on port ${egress.value[1]}"
+      from_port   = egress.value[1]
+      to_port     = egress.value[1]
+      protocol    = "tcp"
+      cidr_blocks = [egress.value[0]]
+    }
+  }
+
+  tags = merge({ Name = "${var.name}-private-tasks" }, var.tags)
+}
+
 resource "aws_security_group" "service_discovery" {
   name        = "${var.name}-sd-endpoint"
   description = "Allow internal DNS/service discovery traffic within the VPC"
@@ -154,9 +195,63 @@ resource "aws_security_group" "service_discovery" {
   tags = { Name = "${var.name}-sd-endpoint" }
 }
 
+resource "aws_flow_log" "this" {
+  count                = var.enable_flow_logs ? 1 : 0
+  vpc_id               = aws_vpc.this.id
+  traffic_type         = "ALL"
+  log_destination_type = "cloud-watch-logs"
+  log_destination      = aws_cloudwatch_log_group.flow_logs[0].arn
+  iam_role_arn         = aws_iam_role.flow_logs[0].arn
+  kms_key_id           = var.flow_log_kms_key_arn
+  tags                 = merge({ Name = "${var.name}-flow-logs" }, var.tags)
+}
+
+resource "aws_cloudwatch_log_group" "flow_logs" {
+  count             = var.enable_flow_logs ? 1 : 0
+  name              = "/aws/vpc/${var.name}-flow-logs"
+  retention_in_days = var.flow_log_retention_days
+  kms_key_id        = var.flow_log_kms_key_arn
+  tags              = merge({ Name = "${var.name}-flow-logs" }, var.tags)
+}
+
+resource "aws_iam_role" "flow_logs" {
+  count = var.enable_flow_logs ? 1 : 0
+  name  = "${var.name}-flow-logs-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "vpc-flow-logs.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+  tags = merge({ Name = "${var.name}-flow-logs-role" }, var.tags)
+}
+
+resource "aws_iam_role_policy" "flow_logs" {
+  count = var.enable_flow_logs ? 1 : 0
+  name  = "${var.name}-flow-logs-policy"
+  role  = aws_iam_role.flow_logs[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams",
+      ]
+      Resource = "${aws_cloudwatch_log_group.flow_logs[0].arn}:*"
+    }]
+  })
+}
+
 output "vpc_id"          { value = aws_vpc.this.id }
 output "public_subnets"  { value = aws_subnet.public[*].id }
 output "private_subnets" { value = aws_subnet.private[*].id }
+output "private_tasks_security_group_id" { value = aws_security_group.private_tasks.id }
+output "flow_log_id"     { value = try(aws_flow_log.this[0].id, null) }
 output "service_discovery_namespace_id"   { value = aws_service_discovery_private_dns_namespace.this.id }
 output "service_discovery_namespace_name" { value = aws_service_discovery_private_dns_namespace.this.name }
 output "service_discovery_security_group_id" { value = aws_security_group.service_discovery.id }

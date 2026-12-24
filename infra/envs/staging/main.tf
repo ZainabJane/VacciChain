@@ -176,8 +176,56 @@ variable "trust_proxy_hops" {
   description = "Number of trusted proxy hops in front of the backend (matches ALB topology)."
 }
 
+# Production access review and break-glass controls (backlog #217).
+# Human access to staging mirrors the production governance model: roles are
+# time-bounded, require strong (MFA-backed) authentication, and are reviewed
+# periodically. Staging roles are explicitly prevented from assuming any
+# production role.
+variable "access_role_max_session_hours" {
+  type        = number
+  default     = 4
+  description = "Maximum session duration (hours) for human access roles in staging."
+  validation {
+    condition     = var.access_role_max_session_hours >= 1 && var.access_role_max_session_hours <= 8
+    error_message = "access_role_max_session_hours must be between 1 and 8 hours to keep access time-bounded."
+  }
+}
+
+variable "access_review_interval_days" {
+  type        = number
+  default     = 30
+  description = "Maximum days between periodic access reviews for staging roles."
+  validation {
+    condition     = var.access_review_interval_days >= 1 && var.access_review_interval_days <= 90
+    error_message = "access_review_interval_days must be between 1 and 90 days."
+  }
+}
+
+variable "break_glass_role_arn" {
+  type        = string
+  default     = ""
+  description = "Optional ARN of the staging break-glass role used for audited emergency access."
+}
+
 locals {
   env = "staging"
+
+  # Time-bounded, MFA-protected access roles for staging. These mirror the
+  # production governance model but are scoped to the staging account only.
+  access_roles = {
+    operator = {
+      description         = "Time-bounded staging operator access (deploy/read)."
+      max_session_hours   = var.access_role_max_session_hours
+      require_mfa         = true
+      review_interval_days = var.access_review_interval_days
+    }
+    break_glass = {
+      description         = "Audited break-glass access for staging incidents."
+      max_session_hours   = 1
+      require_mfa         = true
+      review_interval_days = var.access_review_interval_days
+    }
+  }
 
   # Derived trust-proxy setting passed to the backend container. A numeric hop
   # count is used rather than a blanket `true` so only the ALB is trusted.
@@ -240,6 +288,64 @@ module "secrets" {
   revocation_alarm_topic_arn  = var.secret_revocation_alarm_topic_arn
   enable_rotation             = true
   enable_emergency_revocation = true
+}
+
+# Time-bounded, MFA-protected human access roles for staging (backlog #217).
+# Each role is scoped to the staging account and explicitly denies assuming
+# any production role, so staging credentials cannot escalate to production.
+resource "aws_iam_role" "access" {
+  for_each = local.access_roles
+
+  name                 = "vaccichain-${local.env}-${each.key}"
+  description          = each.value.description
+  max_session_duration = each.value.max_session_hours * 3600
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          AWS = "arn:aws:iam::${var.aws_account_id}:root"
+        }
+        Action = "sts:AssumeRole"
+        Condition = {
+          Bool = {
+            "aws:MultiFactorAuthPresent" = tostring(each.value.require_mfa)
+          }
+          NumericLessThanEquals = {
+            "aws:MultiFactorAuthAge" = "3600"
+          }
+        }
+      }
+    ]
+  })
+
+  tags = {
+    Name                 = "vaccichain-${local.env}-${each.key}"
+    Environment          = local.env
+    AccessReviewInterval = "${each.value.review_interval_days}d"
+    TimeBounded          = "true"
+  }
+}
+
+# Explicit deny: staging access roles must never assume production roles.
+resource "aws_iam_role_policy" "deny_production_assume" {
+  for_each = aws_iam_role.access
+
+  name = "deny-production-assume"
+  role = each.value.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Deny"
+        Action   = "sts:AssumeRole"
+        Resource = "arn:aws:iam::*:role/*prod*"
+      }
+    ]
+  })
 }
 
 # Private service discovery namespace for internal service-to-service routing.

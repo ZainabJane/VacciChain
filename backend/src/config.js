@@ -158,6 +158,20 @@ const schema = z.object({
   // Provider API base URL (optional; validated when set).
   PROVIDER_URL: z.string().optional(),
 }).superRefine((val, ctx) => {
+  if (val.DEMO_RESET_MODE && val.APP_ENV === 'production') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEMO_RESET_MODE'],
+      message: 'DEMO_RESET_MODE must not be enabled when APP_ENV=production',
+    });
+  }
+  if (val.DEMO_RESET_MODE && val.STELLAR_NETWORK === 'mainnet') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DEMO_RESET_MODE'],
+      message: 'DEMO_RESET_MODE must not be enabled against STELLAR_NETWORK=mainnet',
+    });
+  }
   if (val.VACCINATION_DEFAULT_PAGE_SIZE > val.VACCINATION_MAX_PAGE_SIZE) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -540,6 +554,41 @@ function validateConfig(cfg) {
     errors.push('JWT_SECRET must not reuse ADMIN_SECRET_KEY or SEP10_SERVER_KEY.');
   }
 
+  // --- Demo reset / production isolation (#219) ---
+  const isProduction =
+    cfg.APP_ENV === 'production' || cfg.STELLAR_NETWORK === 'mainnet';
+  if (cfg.DEMO_RESET_MODE && isProduction) {
+    errors.push(
+      'DEMO_RESET_MODE cannot be enabled in a production context ' +
+        `(APP_ENV="${cfg.APP_ENV}", STELLAR_NETWORK="${cfg.STELLAR_NETWORK}").`
+    );
+  }
+  if (cfg.DEMO_RESET_MODE) {
+    const fingerprints = String(cfg.PRODUCTION_KEY_FINGERPRINTS || '')
+      .split(',')
+      .map(f => f.trim().toLowerCase())
+      .filter(Boolean);
+    if (fingerprints.length > 0) {
+      const crypto = require('crypto');
+      const secrets = {
+        ADMIN_SECRET_KEY: cfg.ADMIN_SECRET_KEY,
+        SEP10_SERVER_KEY: cfg.SEP10_SERVER_KEY,
+        JWT_SECRET: cfg.JWT_SECRET,
+        AUDIT_LOG_INTEGRITY_KEY: cfg.AUDIT_LOG_INTEGRITY_KEY,
+      };
+      for (const [name, value] of Object.entries(secrets)) {
+        if (!value) continue;
+        const digest = crypto.createHash('sha256').update(String(value)).digest('hex');
+        if (fingerprints.includes(digest)) {
+          errors.push(
+            `${name} matches a configured PRODUCTION_KEY_FINGERPRINTS entry; ` +
+              'production keys must never be reused in a demo reset.'
+          );
+        }
+      }
+    }
+  }
+
   // --- Numeric limit ranges ---
   for (const [key, [min, max]] of Object.entries(NUMERIC_RANGES)) {
     const value = cfg[key];
@@ -751,6 +800,26 @@ function resolveClientIp(req, trustProxy = config.TRUST_PROXY) {
   }
 
   return peer;
+}
+
+/**
+ * Whether the current configuration represents a production context.
+ * Fails closed: anything ambiguous is treated as production.
+ */
+function isProductionContext(cfg = config) {
+  if (!cfg) return true;
+  if (cfg.APP_ENV === 'production') return true;
+  if (cfg.STELLAR_NETWORK === 'mainnet') return true;
+  return false;
+}
+
+/**
+ * Whether the safe demo reset mode is active. Always false in production.
+ */
+function isDemoResetMode(cfg = config) {
+  if (!cfg) return false;
+  if (isProductionContext(cfg)) return false;
+  return cfg.DEMO_RESET_MODE === true;
 }
 
 module.exports = config;

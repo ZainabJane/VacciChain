@@ -399,3 +399,138 @@ groups:
             Backup job={{ $labels.job }} (env={{ $labels.env }}) produced an
             archive that failed integrity validation (backup_integrity_ok == 0).
             The backup may be incomplete, unreadable, or improperly encrypted.
+
+  # ---------------------------------------------------------------------------
+  # Production access review and break-glass controls (Backlog #217)
+  #
+  # Human access to production AWS, databases, logs, and signing systems is
+  # time-bounded and reviewed periodically. Emergency (break-glass) access is
+  # logged, alerted immediately, and reviewed after the incident.
+  # ---------------------------------------------------------------------------
+
+  - name: vaccichain_access_control
+    rules:
+      # Any break-glass activation is immediately visible to on-call and security.
+      - alert: BreakGlassActivated
+        expr: increase(breakglass_activation_total{env="production"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Break-glass access activated: {{ $labels.role }} by {{ $labels.actor }}"
+          description: >
+            Break-glass role {{ $labels.role }} was activated by {{ $labels.actor }}
+            (ticket={{ $labels.ticket }}) in production. Confirm the activation is
+            tied to an active incident, monitor the session, and schedule a
+            post-incident access review.
+          runbook_url: "monitoring/runbooks/break-glass.md"
+
+      # A break-glass session that stays open beyond the approved window.
+      - alert: BreakGlassSessionOverrun
+        expr: breakglass_session_active_seconds > 3600
+        for: 5m
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Break-glass session still active: {{ $labels.role }} ({{ $labels.actor }})"
+          description: >
+            Break-glass session for {{ $labels.actor }} (role={{ $labels.role }})
+            has been active for {{ $value | humanizeDuration }}, exceeding the
+            1h emergency access window. Revoke the session or document the
+            extension in the incident record.
+          runbook_url: "monitoring/runbooks/break-glass.md"
+
+      # Break-glass credentials used outside an approved incident/ticket.
+      - alert: BreakGlassUnapprovedUse
+        expr: increase(breakglass_activation_total{env="production", ticket=""}[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Unapproved break-glass use: {{ $labels.role }} by {{ $labels.actor }}"
+          description: >
+            Break-glass role {{ $labels.role }} was activated by {{ $labels.actor }}
+            without an associated incident ticket. Treat as a potential policy
+            violation and investigate immediately.
+          runbook_url: "monitoring/runbooks/break-glass.md"
+
+      # Standing (non-break-glass) production access that has not been reviewed.
+      - alert: ProductionAccessReviewOverdue
+        expr: >
+          max by (role, env) (production_access_last_reviewed_timestamp_seconds{env="production"})
+            <
+          time() - 90 * 86400
+        for: 1h
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Production access review overdue: {{ $labels.role }}"
+          description: >
+            Production role {{ $labels.role }} has not been reviewed in more
+            than 90 days. Complete the periodic access review or revoke the
+            role.
+          runbook_url: "monitoring/runbooks/access-review.md"
+
+      # Time-bounded production roles that have outlived their expiry.
+      - alert: ProductionAccessGrantExpired
+        expr: >
+          count by (role, env) (
+            production_access_grant_expires_timestamp_seconds{env="production"}
+              < time()
+            and on (role, principal) production_access_grant_active{env="production"} == 1
+          ) > 0
+        for: 15m
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Expired production access still active: {{ $labels.role }}"
+          description: >
+            {{ $value }} production access grant(s) for role {{ $labels.role }}
+            are past their expiry timestamp but still marked active. Revoke the
+            grants and verify the expiry automation.
+          runbook_url: "monitoring/runbooks/access-review.md"
+
+      # Production access granted without strong (MFA / hardware key) authentication.
+      - alert: ProductionAccessWithoutStrongAuth
+        expr: >
+          count by (role, env) (
+            production_access_grant_active{env="production"} == 1
+            unless on (principal) production_principal_mfa_enabled == 1
+          ) > 0
+        for: 10m
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Production access without strong auth: {{ $labels.role }}"
+          description: >
+            {{ $value }} active production grant(s) for role {{ $labels.role }}
+            belong to principals without MFA/hardware-key authentication.
+            Suspend the grants until strong authentication is enrolled.
+          runbook_url: "monitoring/runbooks/access-review.md"
+
+      # Anomalous volume of production access grants issued in a short window.
+      - alert: ProductionAccessGrantSpike
+        expr: increase(production_access_grant_created_total{env="production"}[1h]) > 10
+        for: 5m
+        labels:
+          severity: critical
+          owner: security-oncall
+          team: security
+        annotations:
+          summary: "Spike in production access grants ({{ $value }} in 1h)"
+          description: >
+            More than 10 production access grants were created in the last hour.
+            Verify each grant is justified and time-bounded.
+          runbook_url: "monitoring/runbooks/access-review.md"

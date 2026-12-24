@@ -37,6 +37,8 @@
 | Malicious verifier | Valid API key | Bulk harvest patient vaccination status |
 | Supply-chain attacker | npm / pip / cargo dependency | Inject malicious code into build artifacts |
 | Insider (healthcare provider) | Physical access to issuer credentials | Mint records for unvaccinated patients |
+| Insider (operations) | Standing production access to AWS, databases, logs, signing systems | Exfiltrate data, mint fraudulent records, cover tracks |
+| Emergency responder (break-glass) | Temporary elevated production access | Abuse emergency access without accountability |
 
 ---
 
@@ -144,6 +146,30 @@ Key boundary: **on-chain vs. off-chain**. The contract is the source of truth. T
 | A-D1 | Denial of Service | Flood `/batch/verify` with 100-wallet requests to amplify load on backend | Batch capped at 100 wallets per request (documented limit; oversized batches rejected); no rate limit on the analytics service itself | Medium — add rate limiting |
 | A-E1 | Elevation of Privilege | Analytics service calls backend with elevated privileges | Analytics only calls public `/verify/:wallet` and `/events`; no JWT or admin key used | Low |
 
+### 4.4.1 Production Access and Break-Glass Controls (issue #217)
+
+Human access to production AWS accounts, databases, logs, and signing systems is restricted, time-bounded, and auditable. Standing access is not granted.
+
+| ID | STRIDE | Threat | Mitigation | Residual Risk |
+|---|---|---|---|---|
+| P-S1 | Spoofing | Attacker authenticates as an operator using a stolen password or session | Strong authentication required for all production access: hardware security keys (FIDO2/WebAuthn) or phishing-resistant MFA; no password-only or SMS-based factors; sessions expire after a short idle timeout | Low — requires physical key compromise |
+| P-S2 | Spoofing | Shared or long-lived credentials used by multiple people, defeating attribution | Per-person identities only; no shared accounts or static access keys; credentials issued via short-lived role assumption (e.g., AWS STS, SSO) | Low |
+| P-T1 | Tampering | Operator retains access after role change or departure | Access roles are time-bounded (maximum grant window documented, e.g. 12 hours per session and 90 days per entitlement) and automatically expire; periodic access reviews (at least quarterly) reconcile grants against current role and employment | Medium — review cadence depends on reviewer diligence |
+| P-T2 | Tampering | Break-glass credentials used silently to change production state | Break-glass access is a separate, sealed credential path; every use emits an immutable audit event (who, when, why, what was accessed), pages the on-call security contact immediately, and is linked to an incident ticket | Medium — alerting depends on monitoring availability |
+| P-R1 | Repudiation | Operator denies performing a production action | All production access is logged to an append-only sink (see OR-5); break-glass use requires a recorded justification and incident reference before or immediately after use | Low |
+| P-R2 | Repudiation | Emergency access is used without a post-incident review | Every break-glass use requires a post-incident review within a documented window (e.g. 5 business days) recording justification, actions taken, scope of access, and follow-up items; the review is stored as evidence and tracked to closure | Medium — overdue reviews must be escalated |
+| P-I1 | Information Disclosure | Broad standing access exposes patient data or secrets beyond need | Least-privilege roles scoped per system (AWS, database, logs, signing); signing-system access requires separate approval and is never bundled with read access to patient data | Medium — role definitions must be reviewed as systems change |
+| P-E1 | Elevation of Privilege | Operator escalates to admin or signing-system access without approval | Privileged roles require explicit approval by a second named approver; role assumption is logged; break-glass is the only path to bypass approval and is itself alerted and reviewed | Medium — approval workflow must be enforced technically, not by convention |
+| P-D1 | Denial of Service | Break-glass path unavailable during an incident because the sealed credential is lost or the alerting path is down | Break-glass procedure documented with a tested recovery path (e.g. sealed credential escrow with two custodians); alerting has a secondary channel | Low |
+
+**Break-glass lifecycle (required):**
+1. **Request** — responder records incident reference and justification.
+2. **Unseal** — sealed credential is retrieved by an authorized custodian; retrieval itself is logged and alerted.
+3. **Use** — all actions are logged to the append-only sink with the incident reference attached.
+4. **Alert** — security on-call is paged on unseal and on each privileged action.
+5. **Revoke** — break-glass credential is rotated/revoked immediately after the incident closes.
+6. **Review** — post-incident review completed within the documented window and stored as evidence.
+
 ### 4.5 Soulbound Enforcement Matrix (issue #75)
 
 The soulbound guarantee is that **no public entry point can change the owner of an existing vaccination token**. The table below enumerates every public operation that could plausibly alter ownership, directly or through an integration path, and records the enforcement and the negative test that proves it.
@@ -230,6 +256,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 | OR-13 | Rate limits are per-instance and keyed on trusted client identity; behind an untrusted or misconfigured proxy, limits may be bypassed or over-applied | **Medium** | Backend / Infra | Configure `TRUSTED_PROXIES` to match the deployment topology; add shared limiter for multi-instance deployments |
 | OR-14 | Log redaction is deny-by-allowlist on known fields — new endpoints may log unredacted payloads | **Medium** | Backend | Extend redaction tests when adding endpoints; review serializers in code review |
 | OR-15 | Date/timezone normalization rejects ambiguous input — legacy records with offset-bearing dates may need migration | **Low** | Backend | Backfill historical records to UTC; document accepted formats in API schema |
+| OR-16 | Production access roles may drift from least privilege; time-bounded grants and periodic reviews are not yet enforced technically | **High** | Security / Operations | Enforce time-bounded role assumption with strong authentication; run and record periodic access reviews; remove standing access |
+| OR-17 | Break-glass use may go unalerted or unreviewed if monitoring or the review process lapses | **High** | Security / Operations | Wire break-glass unseal and privileged-action alerting; require and track post-incident review evidence to closure |
 
 ---
 
@@ -252,6 +280,8 @@ Boundary tests assert that zero and maximum-valid inputs succeed, and one-over-l
 - [ ] Date/timezone normalization documented in API schema and historical records backfilled to UTC
 - [ ] All secret keys rotated from testnet values
 - [ ] `STELLAR_NETWORK` set to `mainnet` with correct `STELLAR_NETWORK_PASSPHRASE`
+- [ ] OR-16: Production access roles are time-bounded, least-privilege, protected by strong authentication, and periodically reviewed with recorded evidence
+- [ ] OR-17: Break-glass use is logged to the append-only sink, alerted to security on-call, revoked after the incident, and reviewed post-incident with evidence stored
 - [ ] Threat model reviewed and signed off by security reviewer
 
 ---

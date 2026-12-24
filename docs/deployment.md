@@ -1751,6 +1751,9 @@ A non-zero exit code blocks the deployment. Fix the configuration (set credentia
 - [Staging Smoke Tests](./staging-setup.md#smoke-tests) — Release-level smoke-test gate that blocks production promotion
 - [Backup Restore Validation Gate](#20-backup-restore-validation-gate) — Restore-drill evidence required for production promotion
 - [Infra Security Exceptions](../infra/security-exceptions.md) — Documented scan exceptions
+- [Production Access Review](./production-access-review.md) — Time-bounded access roles and periodic review
+- [Break-Glass Procedure](./break-glass.md) — Emergency access, alerting, and post-incident review
+- [Security Readiness Review](./security-readiness-review.md) — Pre-mainnet go/no-go evidence and approvals
 - [Stellar Documentation](https://developers.stellar.org/)
 - [AWS ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [AWS Secrets Manager](https://docs.aws.amazon.com/secretsmanager/)

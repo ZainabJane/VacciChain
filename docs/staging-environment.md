@@ -232,6 +232,83 @@ scoped secrets and variables; it does **not** inherit any production secrets.
 - Merges to `main` are gated by the `ci-required` aggregate status check, which
   passes only when all required CI jobs succeed.
 
+## Terraform Security Policy Checks
+
+Every Terraform plan for **both staging and production** is validated against the
+security policy suite before it can be applied. The checks run in CI as part of
+the `ci-required` aggregate check, so a plan that violates policy fails the pull
+request and blocks merge.
+
+### What the policies enforce
+
+| Policy | Requirement |
+|---|---|
+| **Encryption at rest** | S3 buckets, EBS volumes, RDS instances, DynamoDB tables, and Secrets Manager secrets must use customer-managed or AWS-managed encryption. Unencrypted resources fail. |
+| **Private subnet placement** | ECS tasks, RDS instances, and internal load balancers must be placed in private subnets. Public subnet placement for these resources fails. |
+| **TLS in transit** | ALB listeners must redirect HTTP to HTTPS, and security groups must not allow plaintext traffic on service ports from `0.0.0.0/0`. |
+| **IAM scope** | IAM policies must not grant wildcard actions (`*`) or wildcard resources (`*`) on production resources, and must not attach `AdministratorAccess` or equivalent managed policies. |
+| **Logging** | CloudTrail, VPC flow logs, and CloudWatch log groups for ECS services must be enabled with a retention period of at least 30 days. |
+
+### How plans are validated
+
+```bash
+# Staging plan validation (runs in CI on every pull request)
+terraform init -backend-config=backend/staging.hcl
+terraform plan -var-file=env/staging.tfvars -out=staging.tfplan
+terraform show -json staging.tfplan > staging.plan.json
+npm run policy:check -- --plan staging.plan.json --environment staging
+
+# Production plan validation (runs in CI on release candidates)
+terraform init -backend-config=backend/production.hcl
+terraform plan -var-file=env/production.tfvars -out=production.tfplan
+terraform show -json production.tfplan > production.plan.json
+npm run policy:check -- --plan production.plan.json --environment production
+```
+
+The policy check inspects the JSON representation of the plan (not the source
+files), so it catches violations introduced by variable values, modules, or
+defaults as well as by direct resource definitions.
+
+### Failure output and remediation
+
+A violation fails the CI job with a non-zero exit code and prints a remediation
+message that names the offending resource, the policy that was violated, and the
+change required to fix it. For example:
+
+```
+POLICY VIOLATION [encryption-at-rest]
+  Resource: aws_db_instance.vaccichain
+  Issue:    storage_encrypted is not set to true
+  Remediate: set `storage_encrypted = true` on aws_db_instance.vaccichain
+             (see docs/staging-environment.md#terraform-security-policy-checks)
+```
+
+Violations cannot be bypassed by re-running the job, skipping the step, or
+merging with an override label. The only way to proceed is an approved
+exception (below).
+
+### Approved exceptions
+
+An exception is required when a policy genuinely cannot be satisfied (for
+example, a third-party resource that does not support encryption). Exceptions
+are explicit, time-boxed, and reviewed:
+
+1. Open a pull request that adds an entry to `policy/exceptions.yaml` with:
+   - `resource` — the Terraform address of the resource
+   - `policy` — the policy identifier from the failure output
+   - `environment` — `staging` or `production`
+   - `reason` — why the policy cannot be met
+   - `approved_by` — a maintainer who has reviewed the risk
+   - `expires` — an ISO date no more than 90 days in the future
+2. The pull request must be approved by a maintainer (CODEOWNERS review on
+   `policy/exceptions.yaml`).
+3. CI re-runs the policy check; the exception is honoured only while it is
+   unexpired and its `approved_by` matches a current maintainer.
+
+Expired exceptions fail the policy check just like an unapproved violation.
+Exceptions are reviewed during the weekly staging reset and any that are no
+longer needed are removed.
+
 ## Terraform Backend Configuration
 
 Staging uses its **own isolated Terraform state**. It never reads or writes the
@@ -291,6 +368,10 @@ at the staging bucket and not the production bucket.
   AWS keys are stored in GitHub.
 - Plans are validated per environment before apply; a staging plan that resolves
   against production state fails the workflow.
+- Every plan is also run through the security policy checks described in
+  [Terraform Security Policy Checks](#terraform-security-policy-checks); a
+  violation fails the workflow unless covered by an approved, unexpired entry in
+  `policy/exceptions.yaml`.
 
 ## Architecture
 
@@ -513,6 +594,24 @@ Staging smoke tests are a **required gate for production promotion**:
 
 Do not bypass the gate by triggering production deployment manually unless the
 failure has been investigated and explicitly waived by a maintainer.
+
+## Access Controls
+
+Access to the staging environment is restricted to the people who need it and is
+audited:
+
+- **AWS access** — engineers assume the staging-scoped IAM role via SSO or the
+  CI OIDC role. No long-lived AWS access keys are issued for staging, and the
+  staging role has no permissions in the production account.
+- **Secrets** — staging secrets live under `vaccichain/staging/*` in Secrets
+  Manager and are readable only by the staging task role and the staging
+  Terraform role. Production secrets are never readable from staging.
+- **GitHub environment** — the `staging` environment is limited to the `main`
+  branch; deployments from forks or unapproved branches are rejected.
+- **Production approval** — the `production` environment requires a reviewer
+  from the maintainers team before any production step runs.
+- **Audit trail** — CloudTrail records all staging API activity, and GitHub
+  Actions retains workflow logs for the staging and production environments.
 
 ## Monitoring Staging
 

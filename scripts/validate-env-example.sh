@@ -14,6 +14,26 @@ SKIP_VARS=(
   "PATH"
 )
 
+# Variables required for production access review, break-glass controls, and
+# secure disposal / demo reset procedures (backlog items #217 and #219).
+# These must be documented in .env.example so missing configuration is caught in CI.
+REQUIRED_OPERATIONAL_VARS=(
+  # ── #217: Production access review & break-glass controls ──────────────────
+  "ACCESS_REVIEW_INTERVAL_DAYS"
+  "ACCESS_ROLE_MAX_TTL_HOURS"
+  "ACCESS_REVIEW_OWNER"
+  "BREAK_GLASS_ENABLED"
+  "BREAK_GLASS_APPROVER_EMAILS"
+  "BREAK_GLASS_ALERT_CHANNEL"
+  "BREAK_GLASS_REVIEW_SLA_HOURS"
+  # ── #219: Secure disposal & demo reset procedures ──────────────────────────
+  "DEMO_RESET_ENABLED"
+  "DEMO_RESET_CONFIRM_TOKEN"
+  "DEMO_RESET_ALLOWED_ENVS"
+  "DEMO_RESET_RESIDUAL_DATA_LOG"
+  "DISPOSAL_RETENTION_DAYS"
+)
+
 check_var() {
   local var="$1"
   # Skip variables in the exclusion list

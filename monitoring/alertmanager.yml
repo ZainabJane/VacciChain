@@ -23,6 +23,12 @@ route:
         alertname: "Backup.*"
       receiver: critical
       continue: true
+    # Break-glass and production access review alerts (#217) must always page
+    # on-call and notify security, regardless of severity, and are never inhibited.
+    - match_re:
+        alertname: "(BreakGlass|BreakGlassUse|ProductionAccess|AccessReview).*"
+      receiver: critical
+      continue: true
     - match:
         severity: warning
       receiver: warning
@@ -50,6 +56,11 @@ receivers:
       - to: "${ALERT_EMAIL:-ops@vaccichain.example.com}"
         subject: "🚨 VacciChain CRITICAL: {{ .GroupLabels.alertname }}"
         body: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+      # Security team is always notified of critical alerts, including
+      # break-glass use and production access review failures (#217).
+      - to: "${SECURITY_EMAIL:-security@vaccichain.example.com}"
+        subject: "🚨 VacciChain SECURITY: {{ .GroupLabels.alertname }}"
+        body: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
 
   - name: warning
     slack_configs:
@@ -71,3 +82,10 @@ inhibit_rules:
       # (excluded from inhibition)
     source_match_re:
       alertname: "Backup.*"
+  # Break-glass and production access alerts (#217) are never inhibited by any
+  # other alert: emergency access must always page on-call and security.
+  - source_match_re:
+      alertname: "(BreakGlass|BreakGlassUse|ProductionAccess|AccessReview).*"
+    target_match_re:
+      alertname: "(BreakGlass|BreakGlassUse|ProductionAccess|AccessReview).*"
+    equal: ["__never_matches__"]
