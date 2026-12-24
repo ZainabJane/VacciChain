@@ -48,6 +48,7 @@ function computeEntryHash(entry, prevHash) {
     requestId: entry.requestId,
     action: entry.action,
     target: entry.target,
+    reason: entry.reason,
     result: entry.result,
     meta: entry.meta,
   });
@@ -191,6 +192,13 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'anomaly_alert.dismiss',
   'anomaly_alert.escalate',
   'signing.authorize',
+  'admin.issuer.approve',
+  'admin.issuer.reject',
+  'admin.role.grant',
+  'admin.role.revoke',
+  'admin.revocation.create',
+  'admin.revocation.lift',
+  'admin.mutation',
 ]);
 
 // Stable action names for the issuer anomaly review workflow.
@@ -198,6 +206,23 @@ const ANOMALY_REVIEW_ACTIONS = Object.freeze({
   DISMISS: 'anomaly_alert.dismiss',
   ESCALATE: 'anomaly_alert.escalate',
 });
+
+/**
+ * Administrative actions that must be recorded with actor, target, reason
+ * and outcome. Every entry written for these actions is required to carry a
+ * non-empty `reason` so the audit trail is traceable.
+ */
+const ADMIN_ACTIONS = Object.freeze(
+  ACCEPTED_ACTIONS.filter(a => a.startsWith('admin.'))
+);
+
+/**
+ * Determine whether an action is an administrative mutation.
+ */
+function isAdminAction(action) {
+  if (!action || typeof action !== 'string') return false;
+  return action.startsWith('admin.');
+}
 
 /**
  * Append a single audit entry to the append-only NDJSON log file.
@@ -235,13 +260,19 @@ async function writeAuditEntryTx(entry, client) {
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING id, timestamp, actor, action, target, result, meta
   `;
+  // `reason` is persisted inside meta so the schema stays backward compatible
+  // while remaining queryable via meta->>'reason'.
+  const meta = { ...(entry.meta || {}) };
+  if (entry.reason !== undefined && entry.reason !== null) {
+    meta.reason = entry.reason;
+  }
   const params = [
     entry.timestamp,
     entry.actor,
     entry.action,
     entry.target,
     entry.result,
-    JSON.stringify(entry.meta || {}),
+    JSON.stringify(meta),
   ];
 
   if (client) {
@@ -277,17 +308,59 @@ async function writeAuditEntryTx(entry, client) {
  */
 function audit({ actor, requestId = null, action, target = null, result, meta = {} }) {
   assertRequiredFields(action, meta);
+function audit({ actor, requestId = null, action, target = null, reason = null, result, meta = {} }) {
   const entry = {
     timestamp: new Date().toISOString(),
     actor,
     requestId,
     action,
     target,
+    reason,
     result,
     meta: redactSensitive(meta),
   };
   if (requestId) entry.requestId = requestId;
   writeAuditEntry(entry);
+}
+
+/**
+ * Record an administrative mutation with the full traceability tuple:
+ * actor, target, reason and outcome (result).
+ *
+ * Administrative entries are always flagged with `meta.admin = true` and
+ * `meta.retain = true` so they are exempt from retention purges.
+ *
+ * @param {object} opts
+ * @param {string} opts.actor     - Wallet/principal performing the mutation
+ * @param {string} [opts.requestId] - Correlation ID for the originating request
+ * @param {string} opts.action    - Administrative action (e.g. 'admin.role.grant')
+ * @param {string} opts.target    - Subject of the mutation (wallet, issuer, role, …)
+ * @param {string} opts.reason    - Human-readable justification (required)
+ * @param {string} opts.result    - 'success' | 'failure'
+ * @param {object} [opts.meta]    - Any extra context
+ */
+function auditAdmin({ actor, requestId = null, action, target, reason, result, meta = {} }) {
+  if (!action || typeof action !== 'string') {
+    throw new Error('auditAdmin: action is required');
+  }
+  if (!target) {
+    throw new Error('auditAdmin: target is required');
+  }
+  if (!reason || typeof reason !== 'string' || !reason.trim()) {
+    throw new Error('auditAdmin: reason is required');
+  }
+  if (result !== 'success' && result !== 'failure') {
+    throw new Error("auditAdmin: result must be 'success' or 'failure'");
+  }
+  audit({
+    actor: actor || 'unknown',
+    requestId,
+    action,
+    target,
+    reason: reason.trim(),
+    result,
+    meta: { ...meta, admin: true, retain: true },
+  });
 }
 
 /**
@@ -436,18 +509,51 @@ function auditSigningAuthorization({
  */
 async function auditTx({ actor, requestId = null, action, target = null, result, meta = {} }, client) {
   assertRequiredFields(action, meta);
+async function auditTx({ actor, requestId = null, action, target = null, reason = null, result, meta = {} }, client) {
   const entry = {
     timestamp: new Date().toISOString(),
     actor,
     requestId,
     action,
     target,
+    reason,
     result,
     meta: redactSensitive(meta),
   };
   const persisted = await writeAuditEntryTx(entry, client);
   writeAuditEntry(entry);
   return persisted;
+}
+
+/**
+ * Transactional variant of `auditAdmin`. Persists the administrative audit
+ * entry atomically with the surrounding mutation.
+ */
+async function auditAdminTx({ actor, requestId = null, action, target, reason, result, meta = {} }, client) {
+  if (!action || typeof action !== 'string') {
+    throw new Error('auditAdminTx: action is required');
+  }
+  if (!target) {
+    throw new Error('auditAdminTx: target is required');
+  }
+  if (!reason || typeof reason !== 'string' || !reason.trim()) {
+    throw new Error('auditAdminTx: reason is required');
+  }
+  if (result !== 'success' && result !== 'failure') {
+    throw new Error("auditAdminTx: result must be 'success' or 'failure'");
+  }
+  return auditTx(
+    {
+      actor: actor || 'unknown',
+      requestId,
+      action,
+      target,
+      reason: reason.trim(),
+      result,
+      meta: { ...meta, admin: true, retain: true },
+    },
+    client
+  );
 }
 
 /**
@@ -490,7 +596,7 @@ function verifyAuditLog() {
  * @param {string} [filters.to]     - ISO date string (inclusive)
  * @returns {object[]}
  */
-function queryAuditLog({ actor, action, from, to } = {}) {
+function queryAuditLog({ actor, action, target, reason, result, adminOnly, from, to } = {}) {
   if (!fs.existsSync(AUDIT_LOG_PATH)) return [];
 
   const fromMs = from ? new Date(from).getTime() : null;
@@ -508,11 +614,28 @@ function queryAuditLog({ actor, action, from, to } = {}) {
   return entries.filter(e => {
     if (actor && e.actor !== actor) return false;
     if (action && e.action !== action) return false;
+    if (target && e.target !== target) return false;
+    if (result && e.result !== result) return false;
+    if (reason) {
+      const entryReason = e.reason || (e.meta && e.meta.reason);
+      if (entryReason !== reason) return false;
+    }
+    if (adminOnly && !isAdminAction(e.action) && !(e.meta && e.meta.admin === true)) {
+      return false;
+    }
     const ts = new Date(e.timestamp).getTime();
     if (fromMs && ts < fromMs) return false;
     if (toMs   && ts > toMs)   return false;
     return true;
   });
+}
+
+/**
+ * Convenience wrapper returning only administrative audit entries, with the
+ * same filtering options as `queryAuditLog`.
+ */
+function queryAdminAuditLog(filters = {}) {
+  return queryAuditLog({ ...filters, adminOnly: true });
 }
 
 /**
@@ -591,12 +714,17 @@ module.exports = {
   auditTx,
   auditAnomalyReview,
   auditSigningAuthorization,
+  auditAdmin,
+  auditAdminTx,
   writeAuditEntryTx,
   queryAuditLog,
+  queryAdminAuditLog,
   purgeAuditLog,
   isProtectedEntry,
+  isAdminAction,
   AUDIT_RETENTION_DAYS,
   AUDIT_PROTECTED_ACTIONS,
   ACCEPTED_ACTIONS,
   ANOMALY_REVIEW_ACTIONS,
+  ADMIN_ACTIONS,
 };
