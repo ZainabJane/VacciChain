@@ -186,10 +186,48 @@ When an incident is in progress, stop troubleshooting ad hoc and follow the runb
 - [Tabletop Exercise Record](runbooks/tabletop-exercise.md) — validation of the runbooks, findings, and recorded follow-up actions.
 
 Operators responding to an incident should open the relevant runbook first, then use the sections above only for the underlying error detail.
+## Client Compatibility (Browser and Wallet)
+
+See the [compatibility matrix](./compatibility.md) for the full list of supported browsers, Freighter versions, network settings, and the fallback behavior for unsupported clients.
+
+### 21. `Freighter wallet not detected` or unsupported browser
+
+- Symptom: The app shows a "wallet not detected" / "connect wallet" error, the Freighter button does nothing, or the UI warns that the current browser is unsupported. Wallet-dependent flows (connect, balance, signing) are unavailable.
+- Cause: One of the following:
+  - The browser is not on the supported list in the [compatibility matrix](./compatibility.md) (for example an outdated browser or a browser without extension support).
+  - The Freighter extension is installed but disabled, or the page was opened before the extension finished loading.
+  - The installed Freighter version is older than the minimum supported version listed in the [compatibility matrix](./compatibility.md).
+- Solution:
+  1. Check your browser and Freighter version against the [compatibility matrix](./compatibility.md).
+  2. Switch to a supported browser, or update your browser to a supported version.
+  3. Confirm the Freighter extension is installed and enabled in your browser's extension manager, then reload the page.
+  4. Update Freighter to the latest version if it is below the minimum supported version.
+  5. If the client is still unsupported, follow the fallback behavior described in the [compatibility matrix](./compatibility.md) (read-only browsing remains available; wallet actions are disabled).
+
+### 22. `Network mismatch: wallet on a different Stellar network than the app`
+
+- Symptom: The app reports a network mismatch, or wallet actions fail with a network error even though Freighter is connected. Signing is blocked until the networks match.
+- Cause: Freighter is configured for a different Stellar network (for example Testnet vs. Mainnet or Futurenet) than the network the app is configured to use via `VITE_STELLAR_NETWORK`.
+- Solution:
+  1. Open Freighter and switch to the network the app expects (see the network settings in the [compatibility matrix](./compatibility.md)).
+  2. Alternatively, if you are running the app locally, set `VITE_STELLAR_NETWORK` in your `.env` to match the network selected in Freighter, then restart the frontend dev server.
+  3. Reload the page and reconnect the wallet. Signing remains blocked until both sides report the same network.
+  4. If the mismatch persists, confirm the network passphrase and RPC endpoint in your configuration match the target environment (see entry 7 above).
+
+### 23. `Unsupported Freighter version`
+
+- Symptom: The app warns that the installed Freighter version is unsupported, or wallet flows fail after a Freighter update.
+- Cause: The installed Freighter version is below the minimum supported version, or is a version not listed as tested in the [compatibility matrix](./compatibility.md).
+- Solution:
+  1. Compare your Freighter version (shown in the extension's settings/about panel) with the supported versions in the [compatibility matrix](./compatibility.md).
+  2. Update Freighter through your browser's extension store to a supported version.
+  3. Reload the app and reconnect the wallet.
+  4. If you are on the latest Freighter release and it is not yet listed as supported, check the [compatibility matrix](./compatibility.md) for the documented fallback behavior and report the version so it can be tested.
 
 ## Quick Hints
 
 - Always run `npm install` in both `backend/` and `frontend/` after pulling updates.
+- Before reporting wallet issues, check your browser and Freighter version against the [compatibility matrix](./compatibility.md).
 - Use `docker compose logs <service>` to inspect failing service output.
 - Validate environment variables before startup: missing or malformed secrets are the most common source of failures.
 - If deployment still fails, check the exact error message before applying a generic fix.

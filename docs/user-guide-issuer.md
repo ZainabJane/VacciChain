@@ -26,13 +26,19 @@ As an authorized healthcare provider, you can issue **soulbound vaccination NFTs
 
 1. **Freighter Wallet** — A browser extension for managing Stellar assets
    - Download from [freighter.app](https://www.freighter.app/)
-   - Available for Chrome, Firefox, Edge, and Brave
+   - Supported browsers: Chrome, Firefox, Edge, and Brave (current and previous major versions)
+   - Supported Freighter versions: the latest release (and the previous minor version). Older versions may not be able to sign transactions.
+   - See the [Compatibility Matrix](./compatibility.md) for the full list of supported browser and Freighter versions and the tested critical wallet flows.
 
 2. **Authorization** — Your wallet must be authorized by VacciChain administrators
    - Contact your VacciChain administrator to request authorization
    - Provide your Stellar public key
 
 3. **Internet Connection** — To access the VacciChain application
+
+4. **Matching Network** — Your Freighter wallet must be set to the same Stellar network as the VacciChain application (e.g., Testnet or Mainnet)
+   - If the networks do not match, transaction signing is blocked until you switch Freighter to the network shown in the app
+   - See [Network Mismatch](#network-mismatch) in Troubleshooting
 
 ### Key Concepts
 
@@ -750,6 +756,40 @@ For more error-by-error guidance, see [Troubleshooting](./troubleshooting.md) an
 3. Check your internet connection
 4. Reinstall Freighter if the problem persists
 5. Check [Freighter support](https://www.freighter.app/support)
+
+### "Freighter Extension Not Detected" or Unsupported Browser
+
+**Problem**: The app says Freighter is not installed or your browser is not supported.
+
+**Solution**:
+1. Confirm you are using a supported browser (Chrome, Firefox, Edge, or Brave) — see the [Compatibility Matrix](./compatibility.md)
+2. Make sure the Freighter extension is installed and enabled in your browser's extension settings
+3. Reload the VacciChain page after installing or enabling Freighter
+4. If you use a private/incognito window, extensions may be disabled — switch to a normal window
+5. If your browser is unsupported, install a supported browser and Freighter, then try again
+
+### Outdated Freighter Version
+
+**Problem**: Freighter is installed but the app reports an unsupported or outdated version, or signing fails unexpectedly.
+
+**Solution**:
+1. Open your browser's extension manager and check the installed Freighter version
+2. Compare it against the supported versions in the [Compatibility Matrix](./compatibility.md)
+3. Update Freighter to the latest version (most browsers update extensions automatically; you can also update manually from the extension store)
+4. Reload the VacciChain page and try the transaction again
+5. If the problem persists after updating, restart your browser
+
+### Network Mismatch
+
+**Problem**: The app shows a network mismatch warning, or Freighter refuses to sign a transaction because the wallet and the app are on different Stellar networks.
+
+**Solution**:
+1. Check which network the VacciChain app is using (shown in the app header or the network mismatch message)
+2. Open the Freighter extension and check the network selector at the top of the wallet
+3. Switch Freighter to the same network as the app (e.g., Testnet or Mainnet)
+4. Reload the VacciChain page and reconnect your wallet
+5. Note: transaction signing is blocked until the wallet and app networks match — you cannot approve a transaction while they differ
+6. If you need a custom network, add it in Freighter's network settings using the details provided by your VacciChain administrator
 
 ### "Insufficient Balance"
 

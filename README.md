@@ -174,6 +174,7 @@ For an expanded developer setup walkthrough see [docs/setup-guide.md](docs/setup
 
 API integrators should consult the full API reference at [docs/api-reference.md](docs/api-reference.md) and the [authentication and role matrix](docs/api-authorization-matrix.md). Before relying on a verification result, read [what public verification proves and does not prove](docs/public-verification-privacy.md). Contract release, upgrade and rollback steps are in the [deployment runbook](docs/contract-deployment-runbook.md).
 See [Troubleshooting Guide](docs/troubleshooting.md) for common contract deployment, backend startup, frontend build, and Docker issues.
+See [Browser and Wallet Compatibility](docs/compatibility.md) for the full compatibility matrix, tested critical wallet flows, and troubleshooting paths for extension and network mismatch issues.
 
 See [CHANGELOG](CHANGELOG.md) for release history and versioned feature tracking.
 
@@ -276,6 +277,38 @@ Base URL: `http://localhost:4000/v1`
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | GET | `/verify/:wallet` | None | Public vaccination status check |
+
+---
+
+##  Browser and Wallet Compatibility
+
+VacciChain requires a browser with the Freighter wallet extension installed to connect a wallet and sign SEP-10 challenges. The public verification page works without a wallet.
+
+| Client | Supported | Notes |
+|---|---|---|
+| Chrome / Chromium | Latest 2 stable versions | Primary supported browser |
+| Firefox | Latest 2 stable versions | Supported |
+| Microsoft Edge | Latest 2 stable versions | Supported |
+| Safari | Not supported | Freighter extension is unavailable |
+| Mobile browsers | Not supported | No extension support; use the verification page only |
+
+| Wallet | Supported | Notes |
+|---|---|---|
+| Freighter | v2.0.0 or newer | Required for connect, SEP-10 signing, and issuer flows |
+| Other Stellar wallets | Not supported | No wallet-connect integration yet |
+
+| Network | Supported | Notes |
+|---|---|---|
+| Stellar Testnet | Yes | Default for demo and staging environments |
+| Stellar Mainnet | Yes | Requires matching `STELLAR_NETWORK` and `STELLAR_NETWORK_PASSPHRASE` configuration |
+
+**Fallback behavior for unsupported clients:**
+
+- If Freighter is not installed or the version is below the minimum, the connect wallet action is disabled and an inline message links to the Freighter install page.
+- If the wallet is on a different network than the app, signing is blocked and the UI prompts the user to switch networks in Freighter.
+- If the browser is unsupported, the app shows a compatibility notice and directs users to the public verification page, which needs no wallet.
+
+See [docs/compatibility.md](docs/compatibility.md) for the full compatibility matrix, tested critical wallet flows, and troubleshooting paths for extension and network mismatch issues.
 
 ---
 
