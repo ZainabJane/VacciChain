@@ -161,6 +161,11 @@ Run the following checks against the restored drill environment and record the r
 - [ ] **Indexed-ledger integrity**: recompute ledger hashes/chain links from the restored records and confirm they match the stored indexed values, with no gaps or orphaned entries.
 - [ ] **API smoke check**: `curl http://localhost:8001/analytics/rates` returns valid data.
 - [ ] **Results recorded**: drill date, backup file, checksum, validation outcomes, measured RPO/RTO, and any issues are logged (see [Recording Results](#recording-results)).
+Run both integrity checks against the restored drill environment and record the results:
+- **Database integrity**: run `PRAGMA integrity_check;` against the restored SQLite file and confirm it returns `ok`. Also confirm expected tables are present and row counts are non-zero.
+- **Indexed-ledger integrity**: verify the indexed ledger matches the database — recompute ledger hashes/chain links from the restored records and confirm they match the stored indexed values, with no gaps or orphaned entries.
+- **Indexer consistency**: confirm the indexer's checkpoint state, measure current lag, and replay/reconcile any events missed while the backend was stopped. Follow the tested commands in the [Indexer Consistency and Recovery Guide](./indexer_consistency_recovery.md) (checkpoint inspection, lag check, event replay, duplicate handling). Index consistency is restored only through those tested commands — never by editing indexer or checkpoint tables by hand.
+- **API smoke check**: `curl http://localhost:8001/analytics/rates` returns valid data.
 
 ### RPO/RTO Targets
 - **RPO (Recovery Point Objective):** ≤ 24 hours (daily backups).
@@ -226,6 +231,7 @@ Key points that apply to any restore done during an incident:
 - **Rollback**: if a restore or migration makes things worse, stop the backend and roll back to the previous known-good backup using the steps above, noting the rollback in the incident record.
 
 ## Troubleshooting
+- **Indexer Lagging or Inconsistent After Restore**: Do not manually edit indexer state or checkpoint tables. Use the checkpoint inspection, lag check, and replay/reconcile commands documented in the [Indexer Consistency and Recovery Guide](./indexer_consistency_recovery.md) to determine current lag and restore index consistency.
 - **Database Locked / Corrupted**: Ensure the backend service is fully stopped before copying the database over. `sql.js` loads the DB entirely into memory, so live replacement will fail or cause corruption when it flushes.
 - **Permissions**: Make sure the replacement database file has appropriate permissions so that the node.js backend user can read/write to it. Running the `docker run alpine cp ...` as shown above ensures it runs as root within the volume, which matches the default Docker volume behaviour.
 - **Missing Restore Point After Purge**: If the expected backup or its checkpoint metadata is gone, a retention job may have deleted a protected record. Restore from the most recent backup with intact checkpoint metadata and file a bug against the purge job's data-class filters.

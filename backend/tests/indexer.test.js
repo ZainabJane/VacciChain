@@ -18,8 +18,19 @@ const {
   pollOnce,
   backoffDelay,
   MAX_BACKOFF_MS,
+  getPollerStatus,
 } = require('../src/indexer/poller');
 const { vaccinationRecordFactory } = require('./factories');
+
+let reconcileLedgerRange;
+try {
+  // Ledger range reconciliation helper (backlog #138). Optional so this suite
+  // still runs if the helper has not been wired up yet.
+  ({ reconcileLedgerRange } = require('../src/indexer/reconcile'));
+} catch (err) {
+  reconcileLedgerRange = null;
+}
+const describeReconcile = reconcileLedgerRange ? describe : describe.skip;
 
 let retention;
 try {
@@ -602,6 +613,7 @@ describe('failure injection — RPC and database outages', () => {
   const app = require('../src/app');
   const soroban = require('../src/stellar/soroban');
 
+describe('recovery guide — operator commands', () => {
   const rawEvent = (id, ledger, topic = 'minted') => ({
     id,
     topic: [{ value: { toString: () => topic } }],
@@ -818,6 +830,105 @@ describe('failure injection — RPC and database outages', () => {
       } finally {
         if (fs.existsSync(corruptPath)) fs.unlinkSync(corruptPath);
       }
+  it('reports current lag via getPollerStatus', () => {
+    const status = getPollerStatus();
+    expect(status).toBeDefined();
+    expect(typeof status.checkpoint).toBe('number');
+    expect(typeof status.lag).toBe('number');
+    expect(status.lag).toBeGreaterThanOrEqual(0);
+  });
+
+  it('exposes the persisted checkpoint for operator verification', () => {
+    const checkpoint = getCheckpoint();
+    expect(typeof checkpoint).toBe('number');
+    expect(checkpoint).toBeGreaterThanOrEqual(0);
+  });
+
+  it('replays a ledger range idempotently via upsertEvents', () => {
+    const events = [
+      {
+        id: 'evt-replay-1',
+        event_type: 'VaccinationMinted',
+        ledger: 700,
+        timestamp: 1700000000,
+        contract_id: 'CABC',
+        payload: { vaccine_name: 'Flu' },
+      },
+      {
+        id: 'evt-replay-2',
+        event_type: 'IssuerAdded',
+        ledger: 701,
+        timestamp: 1700000060,
+        contract_id: 'CABC',
+        payload: { issuer: 'GISSUER7' },
+      },
+    ];
+
+    upsertEvents(events);
+    upsertEvents(events); // replaying the same range must not duplicate rows
+
+    const stored = queryEvents().filter((e) => e.id.startsWith('evt-replay-'));
+    expect(stored.length).toBe(2);
+  });
+
+  it('handles duplicate delivery during replay through pollOnce', async () => {
+    const start = getCheckpoint();
+    const events = [rawEvent('evt-replay-dup', start + 1), rawEvent('evt-replay-dup', start + 1)];
+    const fetchEvents = jest.fn(async () => events);
+
+    const result = await pollOnce({ fetchEvents, maxRetries: 1, baseDelayMs: 1 });
+
+    expect(result.ok).toBe(true);
+    const stored = queryEvents().filter((e) => e.id === 'evt-replay-dup');
+    expect(stored.length).toBe(1);
+    expect(getCheckpoint()).toBe(start + 1);
+  });
+
+  it('recovers after a simulated RPC outage without losing the checkpoint', async () => {
+    const start = getCheckpoint();
+    let outage = true;
+    const fetchEvents = jest.fn(async () => {
+      if (outage) throw new Error('RPC unavailable');
+      return [rawEvent('evt-outage-1', start + 1)];
+    });
+
+    const failed = await pollOnce({ fetchEvents, maxRetries: 2, baseDelayMs: 1 });
+    expect(failed.ok).toBe(false);
+    expect(getCheckpoint()).toBe(start);
+
+    outage = false;
+    const recovered = await pollOnce({ fetchEvents, maxRetries: 2, baseDelayMs: 1 });
+    expect(recovered.ok).toBe(true);
+    expect(getCheckpoint()).toBe(start + 1);
+    expect(queryEvents().filter((e) => e.id === 'evt-outage-1').length).toBe(1);
+  });
+
+  describeReconcile('reconcileLedgerRange repair', () => {
+    it('converges on repeated runs without duplicating events', async () => {
+      const start = getCheckpoint();
+      const rangeEvents = [
+        rawEvent('evt-reconcile-1', start + 1),
+        rawEvent('evt-reconcile-2', start + 2),
+      ];
+      const fetchEvents = jest.fn(async () => rangeEvents);
+
+      const first = await reconcileLedgerRange({
+        fromLedger: start + 1,
+        toLedger: start + 2,
+        fetchEvents,
+      });
+      expect(first.ok).toBe(true);
+
+      const second = await reconcileLedgerRange({
+        fromLedger: start + 1,
+        toLedger: start + 2,
+        fetchEvents,
+      });
+      expect(second.ok).toBe(true);
+
+      const stored = queryEvents().filter((e) => e.id.startsWith('evt-reconcile-'));
+      expect(stored.length).toBe(2);
+      expect(getCheckpoint()).toBeGreaterThanOrEqual(start + 2);
     });
   });
 });

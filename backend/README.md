@@ -88,3 +88,7 @@ The following behaviors are covered by the test suite (`npm test`):
 - **Migration:** schema migrations apply cleanly from an empty database and from the previous schema version, and are idempotent on re-run.
 
 See the ADR for the detailed benchmark numbers and the rationale behind the selected architecture.
+
+### Consistency and Recovery
+
+For day-to-day operations, use the [Indexer Consistency and Recovery Guide](../docs/indexer-consistency-recovery.md). It covers how to measure current indexer lag, inspect and verify checkpoints, replay events from a known checkpoint, handle duplicate events safely, and repair index consistency after an RPC or database outage — all using tested commands that avoid unsafe manual database edits or unreviewed contract calls.

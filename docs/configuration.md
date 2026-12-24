@@ -381,6 +381,8 @@ Validation performed by the deployment tooling:
 
 The backend maintains a local event index (SQLite by default) of on-chain vaccination events. The persistence strategy is documented in `docs/persistence-strategy.md`; the variables below select and tune it.
 
+For operational procedures — measuring indexer lag, understanding checkpoints, replaying events, duplicate handling, and repairing the index after an RPC or database outage — see [`docs/indexer-consistency-recovery.md`](indexer-consistency-recovery.md).
+
 ### `DATABASE_PATH`
 - Owner: backend
 - Required: no

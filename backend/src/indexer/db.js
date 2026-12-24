@@ -627,6 +627,55 @@ function purgeIndexedEvents({ now = Date.now(), retentionDays } = {}) {
 }
 
 /**
+ * Return the current indexer lag in ledgers, derived from the named
+ * checkpoint (default: 'indexer') and the highest indexed ledger.
+ * @param {string} [name='indexer']
+ * @returns {{ checkpoint: string, checkpointLedger: number, latestLedger: number, lag: number, version: number|null, updatedAt: string|null }}
+ */
+function getIndexerLag(name = 'indexer') {
+  const cp = getCheckpoint(name);
+  const checkpointLedger = cp ? cp.ledger : 0;
+  const latestLedger = getLatestLedger();
+  return {
+    checkpoint: name,
+    checkpointLedger,
+    latestLedger,
+    lag: Math.max(0, latestLedger - checkpointLedger),
+    version: cp ? cp.version : null,
+    updatedAt: cp ? cp.updated_at : null,
+  };
+}
+
+/**
+ * Reset a named checkpoint to a lower ledger so the poller replays events
+ * from that point. Replay is idempotent: upsertEvents deduplicates by event
+ * id via INSERT OR IGNORE and processed_events, so re-processing is safe.
+ * @param {string} name
+ * @param {number} ledger
+ */
+async function resetCheckpoint(name, ledger) {
+  if (!Number.isInteger(ledger) || ledger < 0) {
+    throw new Error(`invalid checkpoint ledger: ${ledger}`);
+  }
+  await withWriteLock(() => {
+    withTransaction(() => {
+      const existing = getCheckpoint(name);
+      if (!existing) {
+        db.run(
+          'INSERT INTO checkpoints (name, ledger, version, updated_at) VALUES (?,?,0,?)',
+          [name, ledger, new Date().toISOString()]
+        );
+      } else {
+        db.run(
+          'UPDATE checkpoints SET ledger = ?, version = version + 1, updated_at = ? WHERE name = ?',
+          [ledger, new Date().toISOString(), name]
+        );
+      }
+    });
+  });
+}
+
+/**
  * Purge transient operational data (revoked API keys older than retention).
  * Audit, consent and issuer records are never touched.
  * @param {{ now?: number, retentionDays?: number }} opts
@@ -767,4 +816,7 @@ module.exports = {
   flush,
   backup,
   registerMigration,
+  // operator helpers (backlog #138)
+  getIndexerLag,
+  resetCheckpoint,
 };
