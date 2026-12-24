@@ -22,11 +22,38 @@ const schema = z.object({
   VACCINATIONS_CONTRACT_ID: z.string().min(1),
 
   // Backend
-  ADMIN_SECRET_KEY: z.string().min(1).refine(v => v.startsWith('S'), {
-    message: 'ADMIN_SECRET_KEY must start with S',
-  }),
+  // Long-lived signing secrets (#198). These are only required when
+  // SIGNING_BACKEND='env'. In 'kms' mode, signing is delegated to a managed
+  // key that never leaves the KMS boundary, so ADMIN_SECRET_KEY and
+  // ISSUER_SECRET_KEY are not required (and should not be provisioned).
+  ADMIN_SECRET_KEY: z
+    .string()
+    .min(1)
+    .refine(v => v.startsWith('S'), {
+      message: 'ADMIN_SECRET_KEY must start with S',
+    })
+    .optional(),
+  ISSUER_SECRET_KEY: z
+    .string()
+    .min(1)
+    .refine(v => v.startsWith('S'), {
+      message: 'ISSUER_SECRET_KEY must start with S',
+    })
+    .optional(),
   SEP10_SERVER_KEY: z.string().min(1),
   JWT_SECRET: z.string().min(1),
+
+  // Managed signing (#198)
+  // 'env' = sign with long-lived secrets from the environment (legacy default).
+  // 'kms' = sign via a managed KMS key; the private key is never exported.
+  SIGNING_BACKEND: z.enum(['env', 'kms']).default('env'),
+  // Identifier of the managed signing key (required when SIGNING_BACKEND='kms').
+  AWS_KMS_SIGNING_KEY_ID: z.string().min(1).optional(),
+  // Region hosting the managed signing key (required when SIGNING_BACKEND='kms').
+  AWS_KMS_REGION: z.string().min(1).optional(),
+  // When true, signing authorization must be recorded in the audit log before
+  // a signature is produced; startup fails if audit logging is unavailable.
+  SIGNING_AUTH_AUDIT_REQUIRED: z.coerce.boolean().default(false),
   PORT: z.coerce.number().int().positive().default(4000),
   // Comma-separated list of allowed origins, e.g. https://app.example.com,https://admin.example.com
   ALLOWED_ORIGINS: z.string().default('http://localhost:3000'),
@@ -464,6 +491,38 @@ function validateRedirectTarget(location, options = {}) {
       message: 'DEFAULT_PAGE_SIZE must not exceed MAX_RECORD_HISTORY',
     });
   }
+  if (val.SIGNING_BACKEND === 'kms') {
+    if (!val.AWS_KMS_SIGNING_KEY_ID) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['AWS_KMS_SIGNING_KEY_ID'],
+        message: 'is required when SIGNING_BACKEND is "kms"',
+      });
+    }
+    if (!val.AWS_KMS_REGION) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['AWS_KMS_REGION'],
+        message: 'is required when SIGNING_BACKEND is "kms"',
+      });
+    }
+  } else {
+    // 'env' backend: long-lived signing secrets are required.
+    if (!val.ADMIN_SECRET_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ADMIN_SECRET_KEY'],
+        message: 'is required when SIGNING_BACKEND is "env"',
+      });
+    }
+    if (!val.ISSUER_SECRET_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ISSUER_SECRET_KEY'],
+        message: 'is required when SIGNING_BACKEND is "env"',
+      });
+    }
+  }
 });
 
 // Expected network passphrases for each Stellar network.
@@ -547,11 +606,43 @@ function validateConfig(cfg) {
   }
 
   // --- Secret combination checks ---
-  if (cfg.ADMIN_SECRET_KEY === cfg.SEP10_SERVER_KEY) {
+  if (cfg.ADMIN_SECRET_KEY && cfg.ADMIN_SECRET_KEY === cfg.SEP10_SERVER_KEY) {
     errors.push('ADMIN_SECRET_KEY and SEP10_SERVER_KEY must be distinct keys.');
   }
-  if (cfg.JWT_SECRET === cfg.ADMIN_SECRET_KEY || cfg.JWT_SECRET === cfg.SEP10_SERVER_KEY) {
-    errors.push('JWT_SECRET must not reuse ADMIN_SECRET_KEY or SEP10_SERVER_KEY.');
+  if (cfg.ISSUER_SECRET_KEY && cfg.ISSUER_SECRET_KEY === cfg.SEP10_SERVER_KEY) {
+    errors.push('ISSUER_SECRET_KEY and SEP10_SERVER_KEY must be distinct keys.');
+  }
+  if (
+    cfg.ADMIN_SECRET_KEY &&
+    cfg.ISSUER_SECRET_KEY &&
+    cfg.ADMIN_SECRET_KEY === cfg.ISSUER_SECRET_KEY
+  ) {
+    errors.push('ADMIN_SECRET_KEY and ISSUER_SECRET_KEY must be distinct keys.');
+  }
+  if (
+    cfg.JWT_SECRET === cfg.ADMIN_SECRET_KEY ||
+    cfg.JWT_SECRET === cfg.ISSUER_SECRET_KEY ||
+    cfg.JWT_SECRET === cfg.SEP10_SERVER_KEY
+  ) {
+    errors.push(
+      'JWT_SECRET must not reuse ADMIN_SECRET_KEY, ISSUER_SECRET_KEY or SEP10_SERVER_KEY.'
+    );
+  }
+
+  // --- Managed signing (#198) ---
+  if (cfg.SIGNING_BACKEND === 'kms') {
+    if (!cfg.AWS_KMS_SIGNING_KEY_ID) {
+      errors.push('AWS_KMS_SIGNING_KEY_ID is required when SIGNING_BACKEND="kms".');
+    }
+    if (!cfg.AWS_KMS_REGION) {
+      errors.push('AWS_KMS_REGION is required when SIGNING_BACKEND="kms".');
+    }
+    if (cfg.ADMIN_SECRET_KEY || cfg.ISSUER_SECRET_KEY) {
+      errors.push(
+        'ADMIN_SECRET_KEY/ISSUER_SECRET_KEY must not be set when SIGNING_BACKEND="kms"; ' +
+          'remove the long-lived signing secrets.'
+      );
+    }
   }
 
   // --- Demo reset / production isolation (#219) ---
@@ -672,7 +763,18 @@ function validateEnv(env) {
 function validateConfig(env = process.env) {
   const result = schema.safeParse(env);
   if (result.success) {
-    return { ok: true, config: result.data };
+    try {
+      return { ok: true, config: validateConfig(result.data) };
+    } catch (err) {
+      return {
+        ok: false,
+        error: {
+          code: 'CONFIG_INVALID',
+          message: err.message,
+          issues: [],
+        },
+      };
+    }
   }
   const issues = result.error.issues.map(i => ({
     path: String(i.path[0] ?? ''),
@@ -832,3 +934,4 @@ module.exports.resolveAndValidateHost = resolveAndValidateHost;
 module.exports.isForbiddenAddress = isForbiddenAddress;
 module.exports.FORBIDDEN_IPV4_RANGES = FORBIDDEN_IPV4_RANGES;
 module.exports.FORBIDDEN_HOSTNAMES = FORBIDDEN_HOSTNAMES;
+module.exports.validateConfig = validateConfig;

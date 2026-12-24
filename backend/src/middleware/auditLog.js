@@ -190,6 +190,7 @@ const ACCEPTED_ACTIONS = Object.freeze([
   'indexer.reconcile',
   'anomaly_alert.dismiss',
   'anomaly_alert.escalate',
+  'signing.authorize',
 ]);
 
 // Stable action names for the issuer anomaly review workflow.
@@ -374,6 +375,50 @@ function auditAnomalyReview({
   };
   writeAuditEntry(entry);
   return entry;
+ * Record a signing authorization event for a high-impact on-chain operation.
+ *
+ * Signing authorization events capture who authorized a signing operation,
+ * which key identifier (never key material) was used, the operation being
+ * signed, and the outcome. Any key material passed in `meta` is stripped by
+ * the redaction guard before it can reach the audit trail.
+ *
+ * @param {object} opts
+ * @param {string} opts.actor       - Wallet/principal that authorized the signing
+ * @param {string} opts.keyId       - Identifier of the signing key (not key material)
+ * @param {string} opts.operation   - On-chain operation being authorized
+ * @param {string} opts.outcome     - 'success' | 'failure' | 'denied'
+ * @param {string} [opts.target]    - Subject of the operation (contract, tx, etc.)
+ * @param {string} [opts.requestId] - Correlation ID for the originating request
+ * @param {string} [opts.provider]  - Signing provider/custody backend (e.g. 'kms', 'hsm')
+ * @param {string} [opts.reason]    - Human-readable reason (e.g. denial cause)
+ * @param {object} [opts.meta]      - Any extra context (redacted before writing)
+ */
+function auditSigningAuthorization({
+  actor,
+  keyId,
+  operation,
+  outcome,
+  target = null,
+  requestId = null,
+  provider = null,
+  reason = null,
+  meta = {},
+}) {
+  audit({
+    actor,
+    requestId,
+    action: 'signing.authorize',
+    target,
+    result: outcome,
+    meta: {
+      ...meta,
+      keyId,
+      operation,
+      outcome,
+      provider,
+      reason,
+    },
+  });
 }
 
 /**
@@ -545,6 +590,7 @@ module.exports = {
   audit,
   auditTx,
   auditAnomalyReview,
+  auditSigningAuthorization,
   writeAuditEntryTx,
   queryAuditLog,
   purgeAuditLog,

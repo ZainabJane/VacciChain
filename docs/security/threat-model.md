@@ -13,8 +13,8 @@
 |---|---|---|
 | Vaccination records (soulbound NFTs) | On-chain (Soroban contract storage) | High — medical data |
 | Patient wallet addresses | On-chain + backend indexer DB | Medium — pseudonymous but linkable |
-| Admin secret key (`ADMIN_SECRET_KEY`) | Backend environment / secrets manager | Critical — controls issuer list and contract upgrades |
-| Issuer secret key (`ISSUER_SECRET_KEY`) | Backend environment / secrets manager | High — signs all mint/revoke transactions |
+| Admin secret key (`ADMIN_SECRET_KEY`) | Managed KMS/HSM-backed custody (non-exportable key; backend requests short-lived signing authorization) | Critical — controls issuer list and contract upgrades |
+| Issuer secret key (`ISSUER_SECRET_KEY`) | Managed KMS/HSM-backed custody (non-exportable key; backend requests short-lived signing authorization) | High — signs all mint/revoke transactions |
 | SEP-10 server key (`SEP10_SERVER_KEY`) | Backend environment | High — signs auth challenges |
 | JWT secret (`JWT_SECRET`) | Backend environment | High — forging it grants arbitrary role claims |
 | Verifier API keys | Backend SQLite DB (`api_keys` table) | Medium — grants bulk verification access |
@@ -434,6 +434,29 @@ Covered in detail in §4.1 and the soulbound enforcement matrix in §4.5. Summar
 **Mitigations:** secrets stored in AWS Secrets Manager and injected at runtime, never baked into images; per-service IAM roles with least privilege; IMDSv2 enforced to block SSRF credential theft; security groups restrict backend and analytics to the internal network and only the load balancer is public; TLS terminated at the load balancer; S3 backups encrypted with SSE and access restricted to the backup role; CloudTrail enabled with retention aligned to the audit policy; `TRUSTED_PROXIES` configured to match the load balancer topology (OR-13).
 
 **Residual risks:** a compromised backend task can still read the secrets its role is permitted to access — least privilege limits but does not eliminate this; console-level insider access is governed by IAM and MFA but not technically prevented; cloud misconfiguration drift requires periodic review.
+### 4.8 Managed Signing and Signing Authorization Auditability (issue #198)
+
+**Decision.** Long-lived signing secrets (`ADMIN_SECRET_KEY`, `ISSUER_SECRET_KEY`) are removed from application tasks where possible. High-impact on-chain operations (issuer management, contract upgrade, admin transfer, mint/revoke) are signed through managed custody rather than by secrets present in the backend process environment.
+
+**Threat and feasibility review — current task secrets vs. managed alternatives:**
+
+| Option | Key export | Signing authorization | Feasibility | Outcome |
+|---|---|---|---|---|
+| Current: secret key in backend env / secrets manager | Exportable to process memory; any code execution in the task can exfiltrate it | None beyond possession of the secret | Already deployed | Rejected for mainnet |
+| Managed KMS/HSM signing (cloud KMS or HSM-backed key) | Key material never leaves the managed boundary; tasks call a sign API | Per-request authorization via IAM policy scoped to the task identity; every sign call is logged by the KMS | Supported by Stellar/Soroban signing (signing a transaction hash); requires a signing adapter in `soroban.js` | **Chosen** |
+| Hardware wallet / offline signer for admin operations | Key never in cloud; manual approval per operation | Human approval; slow, not automatable for issuer mint/revoke | Feasible for rare admin actions (upgrade, admin transfer) | Retained as an optional extra control for admin-only operations |
+| Short-lived delegated signing credentials (ephemeral keys authorized on-chain) | Ephemeral key in task memory only; expires quickly | On-chain allowlist of ephemeral signers with expiry | Requires contract changes to accept delegated signers | Deferred — not required for the chosen approach |
+
+**Chosen approach controls:**
+- **Key export limited:** admin and issuer keys are created in and remain within the managed KMS/HSM; the backend holds only a key identifier and an IAM role that permits `Sign` on that key. No export or `GetPublicKey`-to-secret path is used.
+- **Least privilege:** the signing role is scoped to the specific key and to the backend task identity; the analytics service and frontend have no signing permission.
+- **Auditable signing authorization:** every signing request is recorded both by the KMS (caller identity, key id, timestamp, operation) and by the backend audit log (`audit.log`, hash-chained NDJSON) with the acting role, wallet, endpoint, and the on-chain operation being signed. On-chain events (`IssuerAdded`, `IssuerRemoved`, `upgraded`, `VaccinationMinted`, `VaccinationRevoked`) provide an independent record that can be correlated with the signing log.
+- **Rotation and revocation:** rotating a key is a KMS operation that does not require redeploying tasks; revoking the task's signing role immediately blocks further signing.
+
+**Residual risks:**
+- A compromised backend task can still request signatures for operations its IAM role permits while the role is active. Mitigation: scope the role to the minimum key and operations, alert on anomalous signing volume, and require human approval (hardware wallet) for admin-only operations.
+- The KMS signing log and backend audit log are separate stores; correlation depends on timestamps and operation identifiers. Mitigation: include a request id in both records and ship both to the append-only log sink (OR-5).
+- Environments not yet migrated still hold exportable secrets. Mitigation: tracked under OR-4; migration must complete before mainnet sign-off.
 
 ---
 
@@ -444,7 +467,7 @@ Covered in detail in §4.1 and the soulbound enforcement matrix in §4.5. Summar
 | OR-1 | `register_patient` uses `ADMIN_SECRET_KEY` as placeholder — patient auth not satisfied on-chain | **Critical** | Backend + Frontend | Build unsigned tx in backend, return to frontend for Freighter signing |
 | OR-2 | Analytics endpoints have no authentication (`_bearer` defined but not wired) | **High** | Python service | Apply `HTTPBearer` dependency to all analytics routes |
 | OR-3 | JWT storage in frontend — if stored in localStorage, vulnerable to XSS | **High** | Frontend | Move to `httpOnly` cookie or confirm current storage is safe |
-| OR-4 | Admin key is a single point of failure; compromise enables malicious issuer addition and contract upgrade | **High** | DevOps | Store in hardware wallet or cloud HSM; monitor `iss_add` and `upgraded` events |
+| OR-4 | Admin key is a single point of failure; compromise enables malicious issuer addition and contract upgrade | **Medium** (reduced from High) | DevOps | Mitigation in progress (#198): admin and issuer signing keys are held in managed KMS/HSM custody and never exported to application tasks; tasks request short-lived signing authorization that is recorded in the audit log (§4.8). Remaining: complete migration of all environments, verify key-export policy is enforced, and monitor `iss_add` and `upgraded` events |
 | OR-5 | Audit log on local filesystem — writable by process; hash chaining detects tampering but not wholesale replacement | **Medium** | Backend / Infra | Ship to append-only log sink (e.g., Loki, CloudWatch Logs); document and test rotation, retention, integrity verification, and failure handling |
 | OR-6 | No rate limiting on Python analytics service | **Medium** | Python service | Add `slowapi` or nginx rate limiting in front of the service |
 | OR-7 | CORS allowlist not verified for production — may be open | **Medium** | Backend | Restrict `Access-Control-Allow-Origin` to known frontend domain |
@@ -491,7 +514,7 @@ Due dates are targets for remediation to be merged and verified; any finding not
 - [ ] OR-1: `register_patient` flow uses patient-signed transaction (not admin key)
 - [ ] OR-2: Analytics routes protected with JWT or API key auth
 - [ ] OR-3: JWT stored in `httpOnly` cookie, not localStorage
-- [ ] OR-4: Admin key in HSM or hardware wallet; event monitoring configured
+- [ ] OR-4: Admin and issuer keys in managed KMS/HSM custody with no export to tasks; signing authorization recorded in audit log (§4.8); event monitoring configured
 - [ ] OR-5: Audit log shipped to tamper-evident sink; rotation, retention, integrity verification, and failure handling documented and tested
 - [ ] OR-6: Rate limiting on analytics service
 - [ ] OR-7: CORS restricted to production frontend domain
@@ -611,3 +634,4 @@ Every review — scheduled or trigger-driven — must produce a row in §7 Revie
 Scheduled reviews with no changes still get a row noting "No changes — reviewed against deployed system" so the cadence is auditable. Incident-driven reviews must reference the incident and list any risk status changes.
 | 2026-04-28 | 1.3 | — | Added mutation-testing scope and survivor review process (§4.8), justified-survivors section, and risk OR-16 (issue #172) |
 | 2026-04-28 | 1.3 | — | System-wide threat-model review (issue #185): added boundary inventory (§3.1), extended boundary analysis for browser wallets, APIs, RPC providers, contract, analytics, database, CI, and AWS (§4.8), new open risks OR-16–OR-19, and high-risk findings register with owners, due dates, and remediation issues (§5.1) |
+| 2026-04-28 | 1.3 | — | Added managed signing decision, signing authorization auditability, and residual risks (§4.8); updated asset table and OR-4 (issue #198) |

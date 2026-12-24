@@ -111,6 +111,23 @@ function auditCorrection({ actor, action, target, result, reason, approvalRef, r
       reason,
       approval_ref: approvalRef || null,
       requester: requester || null,
+/**
+ * Emit an auditable record of signing authorization for an admin-triggered
+ * on-chain operation. Records who authorized the signing, for which operation
+ * and key, and the request/correlation IDs so the authorization can be traced
+ * back to the originating request. Never includes secret material.
+ */
+function auditSigningAuthorization(req, { operation, target, result, meta = {} }) {
+  audit({
+    actor: req.user?.wallet || 'unknown',
+    action: 'signing.authorize',
+    target: target || operation,
+    result,
+    meta: {
+      operation,
+      request_id: req.id || req.headers?.['x-request-id'] || null,
+      correlation_id: req.correlationId || req.headers?.['x-correlation-id'] || null,
+      ...meta,
     },
   });
 }
@@ -202,6 +219,13 @@ router.post('/issuers', adminAuthMiddleware, adminOnly, validate(addIssuerSchema
       return res.status(200).json({ address, authorized: true, already_authorized: true });
     }
 
+    auditSigningAuthorization(req, {
+      operation: 'add_issuer',
+      target: address,
+      result: 'authorized',
+      meta: { address },
+    });
+
     const result = await addIssuer(address);
     invalidateCache(address);
     audit({ actor: req.user.wallet, action: 'admin.add_issuer', result: 'success', meta: { address, hash: result.hash } });
@@ -238,6 +262,13 @@ router.delete('/issuers/:wallet', adminAuthMiddleware, adminOnly, async (req, re
       });
       return res.status(200).json({ wallet, authorized: false, already_revoked: true });
     }
+
+    auditSigningAuthorization(req, {
+      operation: 'revoke_issuer',
+      target: wallet,
+      result: 'authorized',
+      meta: { wallet },
+    });
 
     const result = await revokeIssuer(wallet);
     invalidateCache(wallet);
@@ -559,12 +590,15 @@ router.post('/jwt/rotate', adminAuthMiddleware, adminOnly, validate(rotateJwtSch
   try {
     if (reload_from_env) {
       reloadFromEnv();
+      audit({ actor: req.user.wallet, action: 'jwt.rotate', result: 'success', meta: { method: 'env_reload' } });
       return res.json({ rotated: true, method: 'env_reload' });
     }
 
     rotateKey({ newSecret: new_secret, newKid: new_kid });
+    audit({ actor: req.user.wallet, action: 'jwt.rotate', result: 'success', meta: { method: 'inline', kid: new_kid || 'auto' } });
     res.json({ rotated: true, method: 'inline', kid: new_kid || 'auto' });
   } catch (err) {
+    audit({ actor: req.user.wallet, action: 'jwt.rotate', result: 'failure', meta: { error: err.message } });
     sendError(req, res, 500, ERROR_CODES.INTERNAL_ERROR, err.message);
   }
 });
@@ -656,6 +690,12 @@ router.post('/multisig/approve', adminAuthMiddleware, adminOnly, validate(approv
         return res.status(400).json({ error: 'reason is required to approve a correction/revocation' });
       }
     }
+    auditSigningAuthorization(req, {
+      operation: 'multisig_approve',
+      target: proposal_id,
+      result: 'authorized',
+      meta: { proposal_id },
+    });
 
     const proposal = approveProposal(proposal_id, req.user.wallet);
 

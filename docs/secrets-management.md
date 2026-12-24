@@ -396,7 +396,44 @@ Every sensitive persistence layer must be encrypted at rest with a customer-mana
 - **Rotation**: automatic annual KMS rotation for all CMKs; secret values (JWT_SECRET, Stellar keys) rotate quarterly per the rotation section above.
 - **Verification**: `terraform plan` for production must show `storage_encrypted = true`, `kms_key_id` set on EFS/RDS/S3/Logs/Secrets, and `aws:kms` server-side encryption on every bucket. The infrastructure test suite asserts these properties and rejects any unencrypted production storage or backup resource.
 
+## Long-Lived Signing Secrets in Application Tasks (#198)
+
+### Threat and Feasibility Review
+
+High-impact on-chain operations (admin contract calls, SEP-10 server signing, token issuance) currently rely on long-lived Stellar secret keys (`ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, `ISSUER_SECRET_KEY`) injected into ECS tasks via `secretsManagerSecrets` or Vault templates. This has several weaknesses:
+
+- **Exposure surface**: Any process with access to the task environment (debug endpoints, crash dumps, dependency compromise, SSRF into metadata) can read the raw secret key. The key is materialized in memory for the lifetime of the task.
+- **Exportable material**: A single `GetSecretValue` call yields the full key, which can be copied and used indefinitely from anywhere.
+- **Weak attribution**: Signing requests are indistinguishable from any other holder of the key; there is no per-request authorization record tying a signature to a task, role, or operator.
+- **Rotation blast radius**: Rotating a key requires updating the secret, restarting tasks, and re-registering the new public key on-chain, with a window where old and new keys coexist.
+
+Alternatives evaluated:
+
+| Option | Key export | Per-request authorization | Feasibility on Stellar/Soroban |
+| --- | --- | --- | --- |
+| Current: long-lived secrets in task env | Full key exportable | None beyond IAM/Vault read | Works today; highest risk |
+| AWS KMS asymmetric signing (ECC_SECG_P256K1 / ED25519 where supported) | Key never leaves KMS; `Sign` API only | IAM policy + CloudTrail per `Sign` call | Stellar uses Ed25519; KMS Ed25519 support is region/feature-gated, so signing must be abstracted behind a signer interface and validated per region before rollout |
+| Hardware-backed custody (HSM / CloudHSM / external custody provider) | Non-exportable key in HSM | HSM audit logs + mTLS/policy | Viable for issuer/admin keys; higher cost and operational overhead; Ed25519 support varies by HSM |
+| Short-lived signing access (STS-scoped credentials, Vault transit/short TTL leases, ephemeral session keys) | Key material or lease expires quickly | Lease issuance is auditable; per-call logs depend on backend | Vault Transit supports Ed25519 signing without exposing key material; short-lived leases bound to task identity are practical today |
+
+### Chosen Approach
+
+1. **Signing service abstraction**: Introduce a `Signer` interface in the backend with implementations for (a) AWS KMS asymmetric signing, (b) Vault Transit (`transit/sign/<key>`), and (c) a local dev-only key signer. Application tasks call the signer; they never receive raw secret keys for high-impact operations.
+2. **Default for production**: Use **Vault Transit or AWS KMS managed signing** for `ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, and `ISSUER_SECRET_KEY`. Where the managed backend does not yet support Ed25519 in the target region, fall back to **hardware-backed custody** (CloudHSM or an external custody provider) rather than re-injecting raw keys into tasks.
+3. **Short-lived access**: Tasks authenticate to the signing backend with their workload identity (ECS task role / Kubernetes service account) and receive short-lived credentials or leases (≤ 1 hour). No long-lived signing key is stored in Secrets Manager for these operations.
+4. **Key export limits**: Managed keys are created with `KeyUsage=SIGN_VERIFY` and `KeySpec` matching Ed25519; IAM/Vault policies grant only `kms:Sign` / `transit:sign` — never `kms:GetPublicKey` export paths, `kms:ScheduleKeyDeletion`, or raw secret reads. Key material is non-exportable by construction.
+5. **IAM scoping**: Signing permissions are scoped to the specific key ARN/path and to the task role, with `Condition` blocks restricting use to the expected account, region, and (where supported) `kms:ViaService`/`aws:SourceVpce`. Separate keys per environment and per purpose (admin, SEP-10, issuer) so a compromise is bounded.
+6. **Rotation**: Managed keys support automatic rotation where the backend allows it; otherwise rotate on a quarterly schedule by creating a new key version, registering the new public key on-chain, switching the signer alias, and retiring the old version after the on-chain transition completes. Short-lived leases expire automatically.
+7. **Auditable signing authorization**: Every signing request is recorded with the requesting task identity, key alias/ARN, operation, payload hash, timestamp, and decision (allow/deny). AWS KMS emits CloudTrail `Sign` events; Vault Transit emits audit device entries; the backend additionally writes a structured `signing_audit` log entry correlated by request ID. These records are retained per the audit retention policy and are queryable for incident review.
+
+### Migration Notes
+
+- Remove `ADMIN_SECRET_KEY`, `SEP10_SERVER_KEY`, and `ISSUER_SECRET_KEY` from the `vaccichain/prod/stellar` secret once the signer abstraction is deployed and the managed keys are registered on-chain.
+- Keep `JWT_SECRET` and non-signing API credentials in Secrets Manager/Vault as before; they are symmetric secrets and are out of scope for managed signing.
+- Validate Ed25519 support in the chosen KMS region during staging rollout; if unavailable, use Vault Transit or HSM custody for that environment.
+
 ## Security Best Practices
+=======
 
 - **Never log secrets**: Ensure logging middleware redacts sensitive values
 - **Minimal permissions**: Grant IAM/Vault roles only necessary permissions
@@ -405,6 +442,9 @@ Every sensitive persistence layer must be encrypted at rest with a customer-mana
 - **Encryption at rest**: Enable customer-managed KMS encryption for database volumes, backups, audit logs, and Secrets Manager/Vault storage (see [Encryption at Rest](#encryption-at-rest))
 - **Access control**: Restrict who can view/modify secrets
 - **Rotation schedule**: Rotate JWT_SECRET and keys quarterly; rotate cloud credentials every 90 days; run the rotation drill quarterly
+- **Rotation schedule**: Rotate JWT_SECRET and keys quarterly; prefer managed signing keys with automatic rotation where supported
+- **No long-lived signing keys in tasks**: High-impact on-chain signing must go through the managed signer (KMS/Vault Transit/HSM), not task-injected secret keys
+- **Auditable signing**: Ensure every signing authorization is logged with task identity, key alias, payload hash, and decision
 
 ## Verification
 
@@ -464,3 +504,6 @@ Any match must be treated as a leak: revoke the secret using the Compromise Runb
 - [Terraform Partial Configuration](https://developer.hashicorp.com/terraform/language/backend#partial-configuration)
 - [SEP-10: Stellar Authentication](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md)
 - [AWS IAM Access Key Rotation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html#Using_RotateAccessKey)
+- [AWS KMS Asymmetric Signing](https://docs.aws.amazon.com/kms/latest/developerguide/asymmetric-key-specs.html)
+- [Vault Transit Secrets Engine](https://developer.hashicorp.com/vault/docs/secrets/transit)
+- [AWS CloudHSM](https://docs.aws.amazon.com/cloudhsm/)

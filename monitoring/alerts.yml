@@ -579,3 +579,94 @@ groups:
           runbook_url: "monitoring/runbooks/access-review.md"
           runbook_url: "monitoring/runbooks/backup-invalid.md"
           runbook_url: "monitoring/runbooks/backup-failure.md"
+  # Outbound alert webhook delivery (Backlog #195)
+  #
+  # Metrics are emitted by python-service/alerting.py. Delivery failures,
+  # retry storms, and duplicate suppression must stay bounded and observable.
+  # ---------------------------------------------------------------------------
+
+  - name: vaccichain_alert_webhooks
+    rules:
+      # Webhook deliveries are failing (after bounded retries).
+      - alert: AlertWebhookDeliveryFailures
+        expr: >
+          increase(alert_webhook_deliveries_total{outcome="failed"}[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: sre-oncall
+        annotations:
+          summary: "Alert webhook delivery failures: {{ $labels.channel }}"
+          description: >
+            {{ $labels.channel }} webhook deliveries for
+            destination={{ $labels.destination }} (env={{ $labels.env }})
+            failed {{ $value | humanize }} time(s) in the last 10 minutes.
+            Check destination reachability, credentials, and payload limits.
+          runbook_url: "monitoring/runbooks/alert-webhook-delivery.md"
+
+      # Sustained webhook failure rate (critical).
+      - alert: AlertWebhookDeliveryFailuresCritical
+        expr: >
+          sum by (channel, env) (rate(alert_webhook_deliveries_total{outcome="failed"}[5m]))
+            /
+          sum by (channel, env) (rate(alert_webhook_deliveries_total[5m]))
+            > 0.5
+        for: 10m
+        labels:
+          severity: critical
+          owner: sre-oncall
+        annotations:
+          summary: "Alert webhook failure rate > 50%: {{ $labels.channel }}"
+          description: >
+            More than 50% of {{ $labels.channel }} webhook deliveries
+            (env={{ $labels.env }}) are failing over the last 5 minutes.
+            Alerts may not be reaching responders.
+          runbook_url: "monitoring/runbooks/alert-webhook-delivery.md"
+
+      # Retry storm: retries are being issued at an elevated rate.
+      - alert: AlertWebhookRetryRateHigh
+        expr: >
+          sum by (channel, env) (rate(alert_webhook_retries_total[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          owner: sre-oncall
+        annotations:
+          summary: "Alert webhook retry rate high: {{ $labels.channel }}"
+          description: >
+            {{ $labels.channel }} webhooks (env={{ $labels.env }}) are being
+            retried at {{ $value | humanize }}/s. Retries are bounded, but a
+            sustained rate indicates a failing or throttling destination.
+          runbook_url: "monitoring/runbooks/alert-webhook-delivery.md"
+
+      # Duplicate suppression spike: many alerts are being deduplicated.
+      - alert: AlertWebhookDeduplicatedSpike
+        expr: >
+          sum by (channel, env) (increase(alert_webhook_deduplicated_total[15m])) > 20
+        for: 5m
+        labels:
+          severity: warning
+          owner: sre-oncall
+        annotations:
+          summary: "Alert webhook duplicate suppression spike: {{ $labels.channel }}"
+          description: >
+            {{ $value | humanize }} duplicate {{ $labels.channel }} alerts
+            (env={{ $labels.env }}) were suppressed in the last 15 minutes.
+            A flapping condition may be generating repeated alerts.
+          runbook_url: "monitoring/runbooks/alert-webhook-delivery.md"
+
+      # Payloads rejected for exceeding the configured size limit.
+      - alert: AlertWebhookPayloadRejected
+        expr: >
+          increase(alert_webhook_payload_rejected_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: sre-oncall
+        annotations:
+          summary: "Alert webhook payload rejected: {{ $labels.channel }}"
+          description: >
+            {{ $value | humanize }} {{ $labels.channel }} webhook payload(s)
+            (env={{ $labels.env }}) were rejected for exceeding the size limit
+            or failing destination validation.
+          runbook_url: "monitoring/runbooks/alert-webhook-delivery.md"

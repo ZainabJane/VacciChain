@@ -164,6 +164,102 @@ const {
   VACCINATIONS_CONTRACT_ID: CONTRACT_ID,
 } = config;
 
+// Signing backend selection. Defaults to the legacy env-based secret key path.
+const SIGNING_BACKEND = (process.env.SIGNING_BACKEND || 'env').toLowerCase();
+const KMS_SIGNING_KEY_ID = process.env.KMS_SIGNING_KEY_ID || '';
+const KMS_SIGNING_REGION = process.env.KMS_SIGNING_REGION || process.env.AWS_REGION || '';
+// Optional: KMS key IDs per role (issuer/admin). Falls back to KMS_SIGNING_KEY_ID.
+const KMS_ISSUER_KEY_ID = process.env.KMS_ISSUER_KEY_ID || KMS_SIGNING_KEY_ID;
+const KMS_ADMIN_KEY_ID = process.env.KMS_ADMIN_KEY_ID || KMS_SIGNING_KEY_ID;
+// Optional: public key (G...) corresponding to the KMS key, used to build the
+// transaction source account without exporting the private key.
+const KMS_ISSUER_PUBLIC_KEY = process.env.KMS_ISSUER_PUBLIC_KEY || '';
+const KMS_ADMIN_PUBLIC_KEY = process.env.KMS_ADMIN_PUBLIC_KEY || '';
+
+let kmsClient = null;
+function getKmsClient() {
+  if (kmsClient) return kmsClient;
+  // Lazy require so the env-based path does not depend on the AWS SDK.
+  const { KMSClient } = require('@aws-sdk/client-kms');
+  kmsClient = new KMSClient(KMS_SIGNING_REGION ? { region: KMS_SIGNING_REGION } : {});
+  return kmsClient;
+}
+
+/**
+ * Record an auditable signing authorization event. Never includes key
+ * material — only the actor, key identifier, operation, transaction hash and
+ * correlation ID.
+ */
+function recordSigningAuthorization(event) {
+  const entry = {
+    event: 'signing_authorization',
+    backend: SIGNING_BACKEND,
+    actor: event.actor || 'unknown',
+    keyId: event.keyId || null,
+    operation: event.operation || null,
+    transactionHash: event.transactionHash || null,
+    requestId: event.requestId || getRequestId() || null,
+    timestamp: new Date().toISOString(),
+  };
+  logger.info('Signing authorization recorded', entry);
+  return entry;
+}
+
+/**
+ * Sign a transaction hash using AWS KMS Sign API. The private key never leaves
+ * KMS; only the digest is sent and a signature returned.
+ * @param {Buffer} payload - Transaction hash bytes to sign
+ * @param {string} keyId - KMS key ID/ARN
+ * @param {string} signingAlgorithm - KMS signing algorithm (default ECDSA_SHA_256)
+ * @returns {Promise<Buffer>} raw signature bytes
+ */
+async function signWithKms(payload, keyId, signingAlgorithm = 'ECDSA_SHA_256') {
+  if (!keyId) throw new Error('KMS signing key ID not configured');
+  const { SignCommand } = require('@aws-sdk/client-kms');
+  const client = getKmsClient();
+  const response = await client.send(
+    new SignCommand({
+      KeyId: keyId,
+      Message: payload,
+      MessageType: 'DIGEST',
+      SigningAlgorithm: signingAlgorithm,
+    })
+  );
+  if (!response || !response.Signature) {
+    throw new Error('KMS Sign returned no signature');
+  }
+  return Buffer.from(response.Signature);
+}
+
+/**
+ * Resolve signing material for a role. When SIGNING_BACKEND=kms, returns a
+ * signer that delegates to KMS and never loads a long-lived secret key.
+ * Otherwise returns the legacy env-based secret key signer.
+ */
+function resolveSigner(role, secretKey) {
+  if (SIGNING_BACKEND === 'kms') {
+    const keyId = role === 'admin' ? KMS_ADMIN_KEY_ID : KMS_ISSUER_KEY_ID;
+    const publicKey = role === 'admin' ? KMS_ADMIN_PUBLIC_KEY : KMS_ISSUER_PUBLIC_KEY;
+    if (!keyId) throw new Error(`KMS signing key ID not configured for role: ${role}`);
+    if (!publicKey) throw new Error(`KMS public key not configured for role: ${role}`);
+    return {
+      backend: 'kms',
+      keyId,
+      publicKey,
+      sign: async (payload) => signWithKms(payload, keyId),
+    };
+  }
+  if (!secretKey) throw new Error(`Secret key not configured for role: ${role}`);
+  const keypair = StellarSdk.Keypair.fromSecret(secretKey);
+  return {
+    backend: 'env',
+    keyId: null,
+    publicKey: keypair.publicKey(),
+    sign: async (payload) => keypair.sign(payload),
+  };
+}
+=======
+
 // Fee in stroops (1 XLM = 10_000_000 stroops). Minimum is 100.
 const TX_FEE = String(process.env.SOROBAN_FEE || 100);
 // Inclusion tip in stroops for priority during congestion (0 = no tip).
@@ -210,18 +306,22 @@ async function callRead(fn, context) {
 
 /**
  * Invoke a Soroban contract function.
- * @param {string} secretKey - Caller's secret key
+ * @param {string} secretKey - Caller's secret key (used only when SIGNING_BACKEND=env)
  * @param {string} method - Contract method name
  * @param {StellarSdk.xdr.ScVal[]} args - Method arguments
  * @param {Object} [options]
  * @param {string} [options.requestId] - Correlation ID for this workflow
+ * @param {string} [options.role] - Signing role ('issuer' | 'admin') for KMS key selection
+ * @param {string} [options.actor] - Actor recorded in the signing authorization audit event
  */
-async function invokeContract(secretKey, method, args) {
+async function invokeContract(secretKey, method, args, options = {}) {
   // Guard against invoking against the wrong network or contract.
   validateDeploymentConfig();
-  const rpc = getRpcServer();
-  const keypair = StellarSdk.Keypair.fromSecret(secretKey);
-  const account = await callRead(() => rpc.getAccount(keypair.publicKey()), 'getAccount');
+  const requestId = options.requestId || getRequestId();
+  const role = options.role || 'issuer';
+  const signer = resolveSigner(role, secretKey);
+  const rpc = getRpcServer(requestId);
+  const account = await callRead(() => rpc.getAccount(signer.publicKey), 'getAccount');
 
   const contract = new StellarSdk.Contract(CONTRACT_ID);
 
@@ -237,7 +337,20 @@ async function invokeContract(secretKey, method, args) {
     .build();
 
   const prepared = await callRead(() => rpc.prepareTransaction(tx), 'prepareTransaction');
-  prepared.sign(keypair);
+
+  // Sign the transaction hash. With SIGNING_BACKEND=kms the digest is signed
+  // by KMS and the private key never enters the task process.
+  const txHash = prepared.hash();
+  const signature = await signer.sign(txHash);
+  prepared.addSignature(signer.publicKey, signature.toString('base64'));
+
+  recordSigningAuthorization({
+    actor: options.actor || role,
+    keyId: signer.keyId,
+    operation: method,
+    transactionHash: txHash.toString('hex'),
+    requestId,
+  });
 
   // Submission is NOT idempotent: single attempt only, bounded by timeout.
   const response = await callOnce(() => rpc.sendTransaction(prepared), 'sendTransaction');
@@ -309,12 +422,12 @@ function toOptionalU32(value) {
 async function mintVaccination(patient, vaccineName, dateAdministered, issuerSecret, options = {}) {
   const requestId = options.requestId || getRequestId();
   try {
-    const issuerKeypair = StellarSdk.Keypair.fromSecret(issuerSecret);
+    const issuerSigner = resolveSigner('issuer', issuerSecret);
     const args = [
       StellarSdk.Address.fromString(patient).toScVal(),
       StellarSdk.xdr.ScVal.scvString(vaccineName),
       StellarSdk.xdr.ScVal.scvString(dateAdministered),
-      StellarSdk.Address.fromString(issuerKeypair.publicKey()).toScVal(),
+      StellarSdk.Address.fromString(issuerSigner.publicKey).toScVal(),
       toOptionalU32(options.doseNumber),
       toOptionalU32(options.doseSeries),
     ];
@@ -326,6 +439,11 @@ async function mintVaccination(patient, vaccineName, dateAdministered, issuerSec
         { hash: result && result.hash }
       );
     }
+    const result = await invokeContract(issuerSecret, 'mint_vaccination', args, {
+      requestId,
+      role: 'issuer',
+      actor: options.actor || 'issuer',
+    });
     const tokenId = StellarSdk.scValToNative(result.returnValue);
     return {
       tokenId,
@@ -528,14 +646,20 @@ function buildContractError(rawMessage, fallbackMessage) {
  */
 async function proposeAdmin(newAdminWallet, options = {}) {
   const adminSecret = options.adminSecret || process.env.ADMIN_SECRET_KEY;
-  if (!adminSecret) throw new Error('ADMIN_SECRET_KEY not configured');
+  if (SIGNING_BACKEND !== 'kms' && !adminSecret) {
+    throw new Error('ADMIN_SECRET_KEY not configured');
+  }
   try {
     const args = [
       StellarSdk.xdr.ScVal.scvAddress(
         StellarSdk.Address.fromString(newAdminWallet).toScAddress()
       ),
     ];
-    return await invokeContract(adminSecret, 'propose_admin', args);
+    return await invokeContract(adminSecret, 'propose_admin', args, {
+      role: 'admin',
+      actor: options.actor || 'admin',
+      requestId: options.requestId,
+    });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to propose admin rotation');
@@ -546,10 +670,16 @@ async function proposeAdmin(newAdminWallet, options = {}) {
  * Accept a pending admin rotation (signed by the proposed admin).
  * @param {string} newAdminSecret - Secret key of the proposed admin
  */
-async function acceptAdmin(newAdminSecret) {
-  if (!newAdminSecret) throw new Error('Proposed admin secret key required');
+async function acceptAdmin(newAdminSecret, options = {}) {
+  if (SIGNING_BACKEND !== 'kms' && !newAdminSecret) {
+    throw new Error('Proposed admin secret key required');
+  }
   try {
-    return await invokeContract(newAdminSecret, 'accept_admin', []);
+    return await invokeContract(newAdminSecret, 'accept_admin', [], {
+      role: 'admin',
+      actor: options.actor || 'proposed-admin',
+      requestId: options.requestId,
+    });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to accept admin rotation');
@@ -563,9 +693,15 @@ async function acceptAdmin(newAdminSecret) {
  */
 async function cancelAdmin(options = {}) {
   const adminSecret = options.adminSecret || process.env.ADMIN_SECRET_KEY;
-  if (!adminSecret) throw new Error('ADMIN_SECRET_KEY not configured');
+  if (SIGNING_BACKEND !== 'kms' && !adminSecret) {
+    throw new Error('ADMIN_SECRET_KEY not configured');
+  }
   try {
-    return await invokeContract(adminSecret, 'cancel_admin', []);
+    return await invokeContract(adminSecret, 'cancel_admin', [], {
+      role: 'admin',
+      actor: options.actor || 'admin',
+      requestId: options.requestId,
+    });
   } catch (error) {
     if (error instanceof SorobanError) throw error;
     throw buildContractError(error.message, 'Failed to cancel admin rotation');
@@ -605,6 +741,9 @@ module.exports = {
   acceptAdmin,
   cancelAdmin,
   getPendingAdmin,
+  resolveSigner,
+  signWithKms,
+  recordSigningAuthorization,
   mapContractError,
   sendRpcTimeout,
   classifyError,
@@ -637,11 +776,17 @@ module.exports = {
 async function addIssuer(issuerWallet, options = {}) {
   const requestId = options.requestId || getRequestId();
   const adminSecret = process.env.ADMIN_SECRET_KEY;
-  if (!adminSecret) throw new Error('ADMIN_SECRET_KEY not configured');
+  if (SIGNING_BACKEND !== 'kms' && !adminSecret) {
+    throw new Error('ADMIN_SECRET_KEY not configured');
+  }
   const args = [StellarSdk.xdr.ScVal.scvAddress(
     StellarSdk.Address.fromString(issuerWallet).toScAddress()
   )];
-  return invokeContract(adminSecret, 'add_issuer', args, { requestId });
+  return invokeContract(adminSecret, 'add_issuer', args, {
+    requestId,
+    role: 'admin',
+    actor: options.actor || 'admin',
+  });
 }
 
 /**
@@ -653,9 +798,15 @@ async function addIssuer(issuerWallet, options = {}) {
 async function revokeIssuer(issuerWallet, options = {}) {
   const requestId = options.requestId || getRequestId();
   const adminSecret = process.env.ADMIN_SECRET_KEY;
-  if (!adminSecret) throw new Error('ADMIN_SECRET_KEY not configured');
+  if (SIGNING_BACKEND !== 'kms' && !adminSecret) {
+    throw new Error('ADMIN_SECRET_KEY not configured');
+  }
   const args = [StellarSdk.xdr.ScVal.scvAddress(
     StellarSdk.Address.fromString(issuerWallet).toScAddress()
   )];
-  return invokeContract(adminSecret, 'revoke_issuer', args, { requestId });
+  return invokeContract(adminSecret, 'revoke_issuer', args, {
+    requestId,
+    role: 'admin',
+    actor: options.actor || 'admin',
+  });
 }
