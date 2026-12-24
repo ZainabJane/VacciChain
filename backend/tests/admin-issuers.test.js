@@ -621,4 +621,231 @@ describe('Admin Issuer Endpoints', () => {
       expect(cancelAdminRotation).not.toHaveBeenCalled();
     });
   });
+
+  // ── Issuer anomaly review workflow ────────────────────────────────────────
+
+  describe('issuer anomaly review workflow', () => {
+    const auditLogger = require('../src/audit/auditLogger');
+    const anomalyReview = require('../src/analytics/issuerAnomalyReview');
+
+    const ALERT_ID = 'alert-245-1';
+    const SAMPLE_ALERT = {
+      id: ALERT_ID,
+      issuer: VALID_ISSUER_ADDRESS,
+      metric: 'mint_volume',
+      windowMinutes: 60,
+      observed: 4200,
+      threshold: 1000,
+      status: 'pending_review',
+      createdAt: '2024-01-01T00:00:00.000Z',
+      evidence: {
+        sampleCount: 12,
+        windowMinutes: 60,
+        metric: 'mint_volume',
+        observed: 4200,
+        threshold: 1000,
+        distinctRecipients: 9,
+      },
+    };
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      auditLogger.writeAuditRecord.mockResolvedValue({ seq: 1, hash: 'a'.repeat(64) });
+      anomalyReview.listAlerts.mockResolvedValue([SAMPLE_ALERT]);
+      anomalyReview.getAlert.mockResolvedValue(SAMPLE_ALERT);
+      anomalyReview.dismissAlert.mockResolvedValue({
+        ...SAMPLE_ALERT,
+        status: 'dismissed',
+        reviewedBy: 'GADMIN',
+        reviewReason: 'legitimate high-volume issuer',
+        reviewedAt: '2024-01-02T00:00:00.000Z',
+      });
+      anomalyReview.escalateAlert.mockResolvedValue({
+        ...SAMPLE_ALERT,
+        status: 'escalated',
+        reviewedBy: 'GADMIN',
+        reviewReason: 'needs compliance follow-up',
+        reviewedAt: '2024-01-02T00:00:00.000Z',
+      });
+    });
+
+    function expectReviewAudit(record, { action, outcome, priorStatus, newStatus }) {
+      expect(record).toHaveProperty('actor', 'GADMIN');
+      expect(record).toHaveProperty('requestId');
+      expect(record).toHaveProperty('action', action);
+      expect(record).toHaveProperty('outcome', outcome);
+      expect(record).toHaveProperty('timestamp');
+      expect(new Date(record.timestamp).toString()).not.toBe('Invalid Date');
+      expect(record).toHaveProperty('reason');
+      expect(record).toHaveProperty('priorStatus', priorStatus);
+      expect(record).toHaveProperty('newStatus', newStatus);
+    }
+
+    it('lists anomaly alerts with a bounded, privacy-safe evidence summary', async () => {
+      const res = await request(app)
+        .get('/v1/admin/issuers/anomalies')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.alerts)).toBe(true);
+      expect(res.body.alerts[0]).toMatchObject({
+        id: ALERT_ID,
+        issuer: VALID_ISSUER_ADDRESS,
+        status: 'pending_review',
+      });
+      const evidence = res.body.alerts[0].evidence;
+      expect(evidence).toBeDefined();
+      expect(Object.keys(evidence).length).toBeLessThanOrEqual(10);
+      expect(JSON.stringify(evidence)).not.toMatch(/patient|wallet|address/i);
+    });
+
+    it('rejects listing alerts for non-admin roles', async () => {
+      const res = await request(app)
+        .get('/v1/admin/issuers/anomalies')
+        .set('Authorization', `Bearer ${patientToken}`);
+
+      expect(res.status).toBe(403);
+      expect(anomalyReview.listAlerts).not.toHaveBeenCalled();
+    });
+
+    it('rejects listing alerts for unauthenticated callers', async () => {
+      const res = await request(app).get('/v1/admin/issuers/anomalies');
+      expect(res.status).toBe(401);
+    });
+
+    it('dismisses an alert and audits actor, reason, timestamp and prior status', async () => {
+      const res = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/dismiss`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('X-Request-Id', 'req-dismiss-1')
+        .send({ reason: 'legitimate high-volume issuer' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: ALERT_ID, status: 'dismissed' });
+      expect(anomalyReview.dismissAlert).toHaveBeenCalledWith(
+        ALERT_ID,
+        expect.objectContaining({ actor: 'GADMIN', reason: 'legitimate high-volume issuer' })
+      );
+      expect(auditLogger.writeAuditRecord).toHaveBeenCalled();
+      const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+      expectReviewAudit(record, {
+        action: 'issuer.anomaly.dismiss',
+        outcome: 'success',
+        priorStatus: 'pending_review',
+        newStatus: 'dismissed',
+      });
+      expect(record.reason).toBe('legitimate high-volume issuer');
+      expect(record.requestId).toBe('req-dismiss-1');
+    });
+
+    it('escalates an alert and audits actor, reason, timestamp and prior status', async () => {
+      const res = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/escalate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('X-Request-Id', 'req-escalate-1')
+        .send({ reason: 'needs compliance follow-up' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: ALERT_ID, status: 'escalated' });
+      expect(anomalyReview.escalateAlert).toHaveBeenCalledWith(
+        ALERT_ID,
+        expect.objectContaining({ actor: 'GADMIN', reason: 'needs compliance follow-up' })
+      );
+      const record = auditLogger.writeAuditRecord.mock.calls[0][0];
+      expectReviewAudit(record, {
+        action: 'issuer.anomaly.escalate',
+        outcome: 'success',
+        priorStatus: 'pending_review',
+        newStatus: 'escalated',
+      });
+      expect(record.reason).toBe('needs compliance follow-up');
+      expect(record.requestId).toBe('req-escalate-1');
+    });
+
+    it('requires a reason when dismissing or escalating an alert', async () => {
+      const dismiss = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/dismiss`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+
+      expect(dismiss.status).toBe(400);
+      expect(anomalyReview.dismissAlert).not.toHaveBeenCalled();
+
+      const escalate = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/escalate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+
+      expect(escalate.status).toBe(400);
+      expect(anomalyReview.escalateAlert).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 when reviewing an unknown alert', async () => {
+      anomalyReview.getAlert.mockResolvedValueOnce(null);
+
+      const res = await request(app)
+        .post('/v1/admin/issuers/anomalies/does-not-exist/dismiss')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason: 'not a real alert' });
+
+      expect(res.status).toBe(404);
+      expect(anomalyReview.dismissAlert).not.toHaveBeenCalled();
+    });
+
+    it('rejects dismiss and escalate for non-admin roles', async () => {
+      const dismiss = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/dismiss`)
+        .set('Authorization', `Bearer ${issuerToken}`)
+        .send({ reason: 'self-dismiss attempt' });
+      expect(dismiss.status).toBe(403);
+
+      const escalate = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/escalate`)
+        .set('Authorization', `Bearer ${patientToken}`)
+        .send({ reason: 'unauthorized escalation' });
+      expect(escalate.status).toBe(403);
+
+      expect(anomalyReview.dismissAlert).not.toHaveBeenCalled();
+      expect(anomalyReview.escalateAlert).not.toHaveBeenCalled();
+    });
+
+    it('rejects dismiss and escalate for unauthenticated callers', async () => {
+      const dismiss = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/dismiss`)
+        .send({ reason: 'no auth' });
+      expect(dismiss.status).toBe(401);
+
+      const escalate = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/escalate`)
+        .send({ reason: 'no auth' });
+      expect(escalate.status).toBe(401);
+    });
+
+    it('does not automatically penalize the issuer when an alert is raised or dismissed', async () => {
+      const { revokeIssuer } = require('../src/stellar/soroban');
+      const { invalidateCache } = require('../src/stellar/issuerCache');
+      revokeIssuer.mockClear();
+      invalidateCache.mockClear();
+
+      const res = await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/dismiss`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason: 'legitimate high-volume issuer' });
+
+      expect(res.status).toBe(200);
+      expect(revokeIssuer).not.toHaveBeenCalled();
+      expect(invalidateCache).not.toHaveBeenCalled();
+    });
+
+    it('does not leak tokens or secrets into anomaly review audit records', async () => {
+      await request(app)
+        .post(`/v1/admin/issuers/anomalies/${ALERT_ID}/escalate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason: 'needs compliance follow-up' });
+
+      const serialized = JSON.stringify(auditLogger.writeAuditRecord.mock.calls);
+      expect(serialized).not.toContain(adminToken);
+      expect(serialized).not.toContain(process.env.JWT_SECRET);
+    });
+  });
 });

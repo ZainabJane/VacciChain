@@ -8,7 +8,6 @@ import NFTCard from '../components/NFTCard';
 import RoleBadge from '../components/RoleBadge';
 import NFTCardSkeleton from '../components/NFTCardSkeleton';
 import EmptyState from '../components/EmptyState';
-import RecordDetailModal from '../components/RecordDetailModal';
 import CopyButton from '../components/CopyButton';
 import QRCodeModal from '../components/QRCodeModal';
 import ConsentScreen from '../components/ConsentScreen';
@@ -115,6 +114,7 @@ export default function PatientDashboard() {
         <CopyButton text={publicKey} label="wallet address" />
       </p>
 
+      <p>{t('recordState.help')}</p>
       {isInitialLoading && (
         <div role="status" aria-live="polite" aria-busy="true">
           <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
@@ -137,7 +137,6 @@ export default function PatientDashboard() {
           record={r}
           patientWallet={publicKey}
           onShowQR={setQrRecord}
-          disabled={isNetworkMismatch}
         />
       ))}
 
