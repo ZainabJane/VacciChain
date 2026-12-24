@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import CopyButton from './CopyButton';
 import NFTCardSkeleton from './NFTCardSkeleton';
-import { formatDate, formatCount } from '../i18n/formatters';
+import { formatDate, formatNumber as formatCount } from '../i18n';
+import { recordState } from '../utils/issuerRecord';
 
 async function exportCertificate(record, locale, t) {
   const [{ jsPDF }, QRCode] = await Promise.all([
@@ -48,6 +49,7 @@ export default function NFTCard({ record, patientWallet, onClick, loading = fals
 
   if (loading) return <NFTCardSkeleton count={1} />;
 
+  const state = recordState(record);
   const formattedDate = formatDate(
     record.date_administered,
     locale,
@@ -76,6 +78,9 @@ export default function NFTCard({ record, patientWallet, onClick, loading = fals
       onMouseEnter={(e) => (e.currentTarget.style.borderColor = '#38bdf8')}
       onMouseLeave={(e) => (e.currentTarget.style.borderColor = '#334155')}
     >
+      <p><strong>{t('recordState.' + state)}</strong></p>
+      {record.replaced_by != null && <p>{t('recordState.successor', { id: record.replaced_by })}</p>}
+      {record.replaces != null && <p>{t('recordState.prior', { id: record.replaces })}</p>}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
         <span style={{ fontSize: '1.1rem', fontWeight: 600, color: '#38bdf8', minWidth: 0, wordBreak: 'break-word' }}>
           💉 {record.vaccine_name}
@@ -138,6 +143,7 @@ export default function NFTCard({ record, patientWallet, onClick, loading = fals
         Issuer: {record.issuer?.slice(0, 8)}…{record.issuer?.slice(-4)}
       </p>
       <button
+        disabled={state !== 'active'}
         aria-label={`Export certificate for ${record.vaccine_name}`}
         onClick={(e) => { e.stopPropagation(); exportCertificate(record, locale, t); }}
         style={{

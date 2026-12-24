@@ -28,6 +28,25 @@ Please describe the tests you ran and how to reproduce them:
 **Test Coverage:**
 - 
 
+## Cross-service review
+
+Follow the [definition of done](https://github.com/ZainabJane/VacciChain/blob/main/docs/definition-of-done.md).
+Complete every row with the impact and evidence or N/A and a reason. Mark pending work explicitly.
+
+| Area | Impact, evidence and reviewer where required |
+| --- | --- |
+| API, workers and analytics | |
+| UI and accessibility | |
+| Soroban contract and clients | |
+| Data migration and compatibility | |
+| Tests and failure paths | |
+| Security and privacy | |
+| Documentation | |
+| Monitoring and alerts | |
+| Rollout, rollback and owner | |
+
+- [ ] Every applicable row has evidence and all required reviews are complete.
+
 ## Checklist
 
 - [ ] My code follows the style guidelines of this project
@@ -40,6 +59,7 @@ Please describe the tests you ran and how to reproduce them:
 - [ ] Any dependent changes have been merged and published
 - [ ] If this PR adds a new directory or key file, I have updated `docs/folder-structure.md`.
 - [ ] The locale-parity CI check passes (it reports missing or unused translation keys across all supported locales), and any new or changed user-visible strings have been reviewed by a qualified translator before release.
+- [ ] I have considered whether this change alters trust boundaries, routes, providers, contract methods, deployment boundaries, or sensitive data flows; if so, I have updated `docs/security/threat-model.md` (owners, mitigations, and review cadence) or explained why no update is needed.
 
 ## Screenshots (if applicable)
 
