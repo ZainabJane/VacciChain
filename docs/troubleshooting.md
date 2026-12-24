@@ -20,7 +20,7 @@ This guide documents common VacciChain setup and runtime errors, with exact symp
 
 - Symptom: Deployment scripts or contract signing fail with a key format validation error.
 - Cause: The private key or secret seed is malformed, missing the `S...` prefix, or wrapped in accidental whitespace/newlines.
-- Solution: Confirm the key is a valid Stellar secret seed, remove extra whitespace, and place the correct key into the environment variable used by deployment scripts.
+- Solution: Confirm the key is a valid Stellar secret seed, remove extra whitespace, and place the correct key into the environment variable used by deployment scripts. Never paste the key into tickets or logs; see [RPC and Wallet Failures](#rpc-and-wallet-failures) for safe escalation data.
 
 ### 4. `error: failed to resolve patch for dependency`
 
@@ -147,7 +147,57 @@ This guide documents common VacciChain setup and runtime errors, with exact symp
 
 - Symptom: Rate limits are not applied per client, every request appears to come from the same address, or spoofed `X-Forwarded-For` headers bypass limits.
 - Cause: Trusted proxy configuration is missing or too permissive, so client identity is derived from untrusted forwarding headers.
-- Solution: Configure the trusted proxy list to match your actual load balancer/reverse proxy addresses and ensure the proxy sets the forwarding headers. Never trust forwarding headers from arbitrary clients. Verify limits return documented retry metadata (`Retry-After`) and test burst behavior behind the proxy.
+- Solution: Configure the trusted proxy list to match your actual load balancer/reverse proxy addresses and ensure the proxy sets the forwarding headers. Never trust forwarding headers from arbitrary clients. Verify limits return documented retry metadata (`Retry-After`) and test burst behavior behind the proxy. For client-facing `429` recovery steps, see [RPC and Wallet Failures](#rpc-and-wallet-failures).
+
+## RPC and Wallet Failures
+
+> **Never share secrets.** Do not paste secret keys (`S...` seeds), seed phrases, signed XDR or SEP-10 challenge transactions, or JWTs into tickets, chat, or issue trackers. Support staff will never ask for them. When collecting logs or request payloads, redact them first using the same approach as `frontend/src/utils/redact.js` (replace secret-like fields and signed payloads with `[REDACTED]`), and share only truncated public keys (for example `GABC...WXYZ`).
+
+Each entry below follows the same template: **Symptom**, **Likely cause**, **Recovery**, and **Escalation data to collect**.
+
+### R1. Rate limits (`429 Too Many Requests`)
+
+- **Symptom:** RPC calls or API requests fail with HTTP `429`, a `rate_limit_exceeded` error code, or a `Retry-After` header; the UI shows repeated "too many requests" errors.
+- **Likely cause:** The client is sending bursts above the configured limit, retries are not backed off, or several clients share one bucket because trusted proxy configuration is wrong (see entry 20).
+- **Recovery:**
+  1. Stop retrying immediately and wait for the `Retry-After` interval (or apply exponential backoff with jitter) before sending another request.
+  2. Reduce request concurrency and batch or cache read-only RPC calls where possible.
+  3. If every client appears to share one bucket, verify the trusted proxy configuration so client identity is derived correctly.
+  4. Re-check the documented limits in `docs/resource-limits.md` before raising them.
+- **Escalation data to collect:** request ID, timestamp (with timezone), endpoint/route, HTTP status and error code, `Retry-After` value, approximate request rate, and sanitized logs (no secrets or signed payloads).
+
+### R2. Stale network state (wrong passphrase, sequence number, or ledger)
+
+- **Symptom:** Contract calls fail with errors such as `invalid network passphrase`, `tx_bad_seq`, `tx_too_late`, or results that reference an outdated ledger; the wallet shows a different network than the app.
+- **Likely cause:** The client or wallet is pointed at a different network (Testnet vs Mainnet) or RPC endpoint, the account sequence number is cached and out of date, or the transaction was built against an old ledger.
+- **Recovery:**
+  1. Confirm the network passphrase and RPC URL in the app configuration and in the wallet match the intended environment.
+  2. Refresh the account state: reload the account/sequence number from the RPC endpoint and rebuild the transaction rather than re-submitting the old one.
+  3. Switch the wallet to the correct network, then reconnect and retry the action.
+  4. If the transaction expired, start a new flow instead of resubmitting the stale signed XDR.
+- **Escalation data to collect:** request ID, timestamp, endpoint/route, HTTP status and error code, network passphrase (the passphrase string itself is public, not a secret), truncated public key, wallet name/version, and sanitized logs.
+
+### R3. Invalid signatures
+
+- **Symptom:** SEP-10 verification or transaction submission fails with `invalid signature`, `signature verification failed`, or `tx_bad_auth`.
+- **Likely cause:** The signed challenge or transaction was produced for a different network, account, or nonce; the challenge expired; the wallet signed with a different key than the one expected; or the payload was altered after signing.
+- **Recovery:**
+  1. Request a fresh SEP-10 challenge (see `docs/sep10-auth.md`) and sign it once, without modifying it.
+  2. Confirm the wallet is on the correct network and using the expected account before signing.
+  3. Do not reuse an old signed challenge or XDR; discard it and start a new authentication flow.
+  4. If the error persists, verify the server's network passphrase and the client's signing key match the intended account.
+- **Escalation data to collect:** request ID, timestamp, endpoint/route, HTTP status and error code, network passphrase, truncated public key, wallet name/version, and sanitized logs. Never include the signed challenge, signed XDR, or any secret key.
+
+### R4. Unavailable wallet
+
+- **Symptom:** The "Connect wallet" action does nothing, the wallet extension is not detected, or the connection drops mid-flow with a timeout or "wallet not available" error.
+- **Likely cause:** The wallet extension is not installed, disabled, locked, or outdated; the browser blocks the extension on this origin; or the wallet is connected to an unsupported network.
+- **Recovery:**
+  1. Confirm the wallet extension is installed, enabled, unlocked, and up to date, then reload the page.
+  2. Check that the site is served over the expected origin (HTTPS in production) and that the extension is allowed to run there.
+  3. Switch the wallet to the supported network, reconnect, and retry the action.
+  4. If using a hardware or mobile wallet, confirm the device is connected and the approval prompt was completed.
+- **Escalation data to collect:** request ID, timestamp, endpoint/route, HTTP status and error code (if any), wallet name/version, browser and OS version, network passphrase, truncated public key (if a connection was established), and sanitized logs.
 
 ## Blockchain Outages and Degraded Mode
 
@@ -266,3 +316,5 @@ For the full procedure — checkpoints, event replay, duplicate handling, and re
 
 See [support channels and record corrections](support.md) for the right owner,
 first-response targets and what to exclude from a ticket.
+- For RPC and wallet errors (rate limits, stale network state, invalid signatures, unavailable wallets), see [RPC and Wallet Failures](#rpc-and-wallet-failures) and never paste secret keys, seed phrases, signed XDR/challenges, or JWTs into tickets.
+- For RPC and wallet errors, see [RPC and Wallet Failures](#rpc-and-wallet-failures) above, and never paste secret keys, seed phrases, signed XDR/challenges, or JWTs into tickets.

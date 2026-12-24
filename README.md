@@ -535,6 +535,8 @@ cd backend && npm test
 cd python-service && pytest
 ```
 
+For the cross-service test strategy — what is validated at unit, contract, integration, browser, and deployment levels, the ownership map for critical user journeys and system properties, CI-required checks, and locally runnable commands — see [docs/test-strategy.md](docs/test-strategy.md).
+
 ---
 
 ##  Security Notes

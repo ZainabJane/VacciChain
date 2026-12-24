@@ -2,6 +2,8 @@
 
 This document describes the shared factories and mocks used for testing in VacciChain, along with the integration, policy, release smoke, and reliability test suites.
 
+> **Cross-service test strategy:** For the full test strategy — what is validated at unit, contract, integration, browser, and deployment levels, plus the ownership map and CI-required checks — see [docs/test-strategy.md](../docs/test-strategy.md).
+
 ## Backend Factories
 
 Located in `backend/tests/factories/`.

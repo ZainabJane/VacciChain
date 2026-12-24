@@ -56,6 +56,7 @@ npm test         # Jest test suite
 ```
 
 The backend requires Node.js 20+ and a reachable Soroban RPC endpoint. On Linux, `npm install` may need `build-essential` and `python3` for native SQLite bindings; on macOS the Xcode command line tools are sufficient. See the onboarding guide for platform caveats.
+For what is validated at each level (unit, contract, integration, browser, deployment), who owns each suite, which checks CI requires, and the full list of locally runnable commands, see the cross-service [test strategy and ownership map](../docs/test-strategy.md).
 
 ## Event Index Persistence
 
