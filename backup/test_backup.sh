@@ -60,6 +60,14 @@ else
   exit 1
 fi
 
+echo "Asserting backup uploads are encrypted..."
+if grep -q -- "--sse aws:kms" /tmp/mock_s3_uploads.txt && grep -q -- "--sse-kms-key-id" /tmp/mock_s3_uploads.txt; then
+  echo "✅ Backup uploads use SSE-KMS encryption with a KMS key."
+else
+  echo "❌ Test failed: backup uploads are not encrypted with SSE-KMS."
+  exit 1
+fi
+
 echo "Asserting success metrics emitted..."
 if [ -f "$BACKUP_METRICS_FILE" ] && grep -q "backup_success=1" "$BACKUP_METRICS_FILE"; then
   echo "✅ Success metric backup_success=1 emitted."
@@ -240,6 +248,32 @@ if [ -f "$RESTORE_EVIDENCE_FILE" ] && grep -q '"status": "pass"' "$RESTORE_EVIDE
   echo "✅ Restore drill evidence emitted to $RESTORE_EVIDENCE_FILE."
 else
   echo "❌ Test failed: restore drill evidence missing or invalid."
+echo "Testing failure path: missing encryption configuration..."
+rm -f /tmp/mock_s3_uploads.txt "$BACKUP_METRICS_FILE"
+echo "valid" > /tmp/data/vaccichain.db
+unset BACKUP_KMS_KEY_ID
+unset S3_KMS_KEY_ID
+./backup.sh
+NO_ENCRYPTION_EXIT=$?
+
+if [ "$NO_ENCRYPTION_EXIT" -eq 0 ]; then
+  echo "❌ Test failed: backup.sh exited zero without encryption configured."
+  exit 1
+else
+  echo "✅ Backup exited non-zero when encryption was not configured."
+fi
+
+if [ -f /tmp/mock_s3_uploads.txt ] && grep -q "vaccichain_" /tmp/mock_s3_uploads.txt; then
+  echo "❌ Test failed: unencrypted backup upload was allowed."
+  exit 1
+else
+  echo "✅ Unencrypted backup upload was rejected."
+fi
+
+if [ -f "$BACKUP_METRICS_FILE" ] && grep -q "backup_success=0" "$BACKUP_METRICS_FILE"; then
+  echo "✅ Missing encryption failure metric backup_success=0 emitted."
+else
+  echo "❌ Test failed: missing encryption failure metric not emitted."
   exit 1
 fi
 

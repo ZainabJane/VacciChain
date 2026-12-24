@@ -142,6 +142,7 @@ jobs:
         run: node seed_demo.js
 
       - name: Post-Reset Verification (Residual Ledger Data & Production Safety)
+      - name: Run Seeding Script (Synthetic Data Only)
         working-directory: ./scripts
         env:
           NETWORK: TESTNET
@@ -209,3 +210,16 @@ jobs:
           name: residual-ledger-report
           path: scripts/residual-ledger-report.txt
           retention-days: 30
+          DEMO_ENVIRONMENT: demo
+          SYNTHETIC_DATA_ONLY: 'true'
+        run: node seed_demo.js
+
+      - name: Verify Demo Reset (No Credentials or Real Identifiers)
+        working-directory: ./scripts
+        env:
+          DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+          DEMO_ENVIRONMENT: demo
+        run: node verify_demo_reset.js
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>
