@@ -438,6 +438,123 @@ describe('auditAccessMiddleware — role-based access control', () => {
       ...makeAuditReq({ sub: WALLET, role: 'patient', wallet: WALLET }),
       method: 'POST',
       path: '/api/audit/logs',
+describe('authMiddleware — JWT rotation and revocation (Issue #160)', () => {
+  const CURRENT_SECRET = 'current-rotation-secret';
+  const PREVIOUS_SECRET = 'previous-rotation-secret';
+  const RETIRED_SECRET = 'retired-rotation-secret';
+  const AUDIENCE = 'medchain-api';
+
+  function rotationKeys() {
+    return [
+      { kid: 'current', secret: CURRENT_SECRET, status: 'current' },
+      { kid: 'previous', secret: PREVIOUS_SECRET, status: 'overlap' },
+      { kid: 'retired', secret: RETIRED_SECRET, status: 'retired' },
+    ];
+  }
+
+  function signWithKid(payload, secret, kid, options = {}) {
+    return jwt.sign(payload, secret, {
+      keyid: kid,
+      audience: AUDIENCE,
+      expiresIn: '1h',
+      ...options,
+    });
+  }
+
+  beforeEach(() => {
+    getVerificationKeys.mockReturnValue(rotationKeys());
+  });
+
+  it('accepts a token signed with the current key', () => {
+    const token = signWithKid(validPayload(), CURRENT_SECRET, 'current');
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user).toMatchObject({ role: 'patient', wallet: WALLET });
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('accepts a token signed with the previous key during the overlap window', () => {
+    const token = signWithKid(validPayload(), PREVIOUS_SECRET, 'previous');
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user).toMatchObject({ role: 'patient', wallet: WALLET });
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('rejects an expired token signed with the current key', () => {
+    const token = signWithKid(validPayload(), CURRENT_SECRET, 'current', {
+      expiresIn: '-1s',
+    });
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired token' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token issued for the wrong audience', () => {
+    const token = signWithKid(validPayload(), CURRENT_SECRET, 'current', {
+      audience: 'some-other-service',
+    });
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired token' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token signed with a retired key past the overlap cutoff', () => {
+    const token = signWithKid(validPayload(), RETIRED_SECRET, 'retired');
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired token' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token whose kid is retired even if signed with the current secret', () => {
+    const token = signWithKid(validPayload(), CURRENT_SECRET, 'retired');
+    const req = makeReq(token);
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+});
+
+describe('authMiddleware — claims cannot be overridden by client data (Issue #160)', () => {
+  it('ignores client-supplied role in the request body', () => {
+    const token = signToken(validPayload());
+    const req = {
+      ...makeReq(token),
+      body: { role: 'admin' },
+      query: { role: 'admin' },
+      params: { role: 'admin' },
     };
     const res = makeRes();
     const next = jest.fn();
@@ -453,5 +570,61 @@ describe('auditAccessMiddleware — role-based access control', () => {
         role: 'patient',
       }),
     );
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user.role).toBe('patient');
+  });
+
+  it('ignores client-supplied wallet in the request body', () => {
+    const token = signToken(validPayload());
+    const attackerWallet = StellarSdk.Keypair.random().publicKey();
+    const req = {
+      ...makeReq(token),
+      body: { wallet: attackerWallet },
+      query: { wallet: attackerWallet },
+      params: { wallet: attackerWallet },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user.wallet).toBe(WALLET);
+    expect(req.user.wallet).not.toBe(attackerWallet);
+  });
+
+  it('does not let client data forge a role when the token role is invalid', () => {
+    const token = signToken({ ...validPayload(), role: 'admin' });
+    const req = {
+      ...makeReq(token),
+      body: { role: 'patient' },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid role claim' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('does not let client data supply a missing wallet claim', () => {
+    const { wallet: _wallet, ...payload } = validPayload();
+    const token = signToken(payload);
+    const req = {
+      ...makeReq(token),
+      body: { wallet: WALLET },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    authMiddleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Missing or empty claim: wallet' });
+    expect(next).not.toHaveBeenCalled();
   });
 });
