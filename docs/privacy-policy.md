@@ -11,6 +11,8 @@ VacciChain issues vaccination records as soulbound NFTs on the Stellar blockchai
 
 **Compliance status:** The applicable jurisdictions, controller/processor roles, lawful bases, and required controls are being assessed under backlog item #214 (see [`docs/compliance-assessment.md`](./compliance-assessment.md)). Until that assessment is signed off by qualified counsel, this document is a **design intent**, not a statement of legal compliance. References to GDPR, HIPAA, or other regimes below describe the requirements the design is intended to accommodate, not a determination that VacciChain is compliant with them.
 
+**Companion document:** The end-to-end data-flow and deletion map — covering browser state, APIs, logs, database, backups, and public chain state, with purpose, access, retention, deletion constraints, and data processor recorded for each flow — is maintained in [`docs/privacy-data-flow.md`](./privacy-data-flow.md) (backlog #146). That map is the authoritative inventory; this policy summarises the retention and deletion rules and must be kept consistent with it.
+
 ---
 
 ## 2. Data Stores & Retention Policy
@@ -220,6 +222,21 @@ The following table summarises every off-chain data class, its retention period,
 
 **Approval:** This retention schedule is provisional. It must be reviewed and approved by qualified counsel (see section 8 and [`docs/compliance-assessment.md`](./compliance-assessment.md)) before mainnet. Any change to a retention period requires re-approval. Retention periods listed here are design defaults, not legal determinations.
 
+### 3.0 Deletion Constraints by Data Store (Summary)
+
+The table below is a quick-reference summary of what can and cannot be deleted for each store. The full flow-by-flow inventory (including browser state and API request/response handling) lives in [`docs/privacy-data-flow.md`](./privacy-data-flow.md).
+
+| Data store | Deletable? | Mechanism / constraint |
+|---|---|---|
+| Browser state (local storage, session storage, cookies, in-memory wallet state) | Yes — by the user | Cleared by the user at any time; no server-side copy is retained beyond the session. |
+| API request/response payloads | No persistent store | Processed in memory; not logged with PII beyond the audit-log fields in §2.2. |
+| Audit logs (`AUDIT_LOG_PATH`) | Partially | Purged after 2 years by `purge_audit_log.mjs`, or per-subject via `--wallet`. Compliance/recovery-flagged entries and legal holds are never auto-deleted. |
+| SQLite indexer DB (`DATABASE_PATH`) | Yes | Cache only; per-subject rows removed via `purge_indexer.mjs --wallet`, or the whole DB wiped and rebuilt. On-chain data is unaffected. |
+| Backups / recovery snapshots | Time-bound | 90-day rolling rotation only; never deleted by automated retention jobs outside the approved rotation process. |
+| Compliance audit trail | No (manual only) | Retained 6 years (HIPAA-aligned); deletion requires manual approval by the compliance advisor. |
+| Public chain state (Stellar / Soroban) | **No** | Immutable and permanent. Only revocation is possible; pseudonymous records remain publicly readable forever. |
+| Operational data (nonces, JWT state, temp files) | Automatic | Expires within ≤ 1 hour (nonces 5 minutes); no manual purge required. |
+
 ### 3.1 Automated Retention Jobs
 
 | Job | Target | Schedule (recommended) | Protects |
@@ -306,6 +323,22 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 > ⚠️ **This policy must be reviewed and approved by qualified counsel before mainnet deployment.** The review must identify the applicable jurisdictions, controller/processor roles, required controls, and any remediation owners and due dates. Findings are recorded in [`docs/compliance-assessment.md`](./compliance-assessment.md).
 
 **Unsupported claims:** Any statement in this repository, UI, or marketing material asserting GDPR, HIPAA, or other regulatory compliance must be removed or qualified until the assessment is signed off. Compliance claims are tracked and remediated in the assessment document.
+
+### 8.1 Privacy Data-Flow & Deletion Map Sign-Off (Backlog #146)
+
+The data-flow and deletion map in [`docs/privacy-data-flow.md`](./privacy-data-flow.md) must be reviewed and signed off by both privacy and legal stakeholders before production rollout. Production deployment is blocked until every row below is marked approved.
+
+| Review item | Reviewer role | Status |
+|---|---|---|
+| Data inventory complete: purpose, access, retention, deletion constraints, and data processor recorded for every flow | Privacy stakeholder | ☐ Pending |
+| Browser state, API, log, database, backup, and public-chain flows mapped end-to-end | Privacy stakeholder | ☐ Pending |
+| Deletion constraints consistent with §2 and §3 of this policy | Legal / compliance advisor | ☐ Pending |
+| Public-chain immutability and residual linkability risks disclosed to data subjects | Legal / compliance advisor | ☐ Pending |
+| Retention periods and legal holds approved | Legal / compliance advisor | ☐ Pending |
+| Sign-off recorded before production rollout | Privacy + legal stakeholders | ☐ Pending |
+
+> **Reviewer:** Privacy and legal stakeholders (backlog #146) · **Date:** _pending_
+> Any new data flow, data store, or change to a deletion constraint requires the map to be updated and re-reviewed before deployment.
 
 ---
 

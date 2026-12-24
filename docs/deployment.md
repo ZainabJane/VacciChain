@@ -36,6 +36,8 @@ This guide covers deploying VacciChain to a production environment on AWS ECS Fa
 19. [Image and Artifact Retention Policy](#19-image-and-artifact-retention-policy)
 20. [Backup Restore Validation Gate](#20-backup-restore-validation-gate)
 20. [Environment Parity Gate](#20-environment-parity-gate)
+20. [Release and Change Management](#20-release-and-change-management)
+21. [Service-Level Objectives and On-Call](#21-service-level-objectives-and-on-call)
 
 ---
 
@@ -56,6 +58,8 @@ Complete these steps before touching any infrastructure.
 - [ ] Mainnet launch checklist reviewed: [`docs/mainnet-launch.md`](./mainnet-launch.md)
 - [ ] Multisig signer set and threshold agreed with key custodians and documented in [`docs/admin-multisig.md`](./admin-multisig.md) (see [section 13](#13-multisig-admin-configuration))
 - [ ] Monitoring credentials set for Grafana and Prometheus (no default passwords) and monitoring ports bound to localhost/private interfaces only (see [section 20](#20-securing-grafana-and-prometheus-exposure))
+- [ ] Release checklist completed per the [Release and Change Management Guide](./release-management.md) (see [section 20](#20-release-and-change-management))
+- [ ] SLOs and alert ownership reviewed per [`docs/slo-oncall.md`](./slo-oncall.md) (see [section 21](#21-service-level-objectives-and-on-call))
 
 ---
 
@@ -1422,7 +1426,7 @@ See [`docs/contract-upgrade.md`](./contract-upgrade.md) for the full upgrade and
 
 ### 15.3 Rollback Criteria
 
-Initiate a rollback if any of the following occur within 30 minutes of deployment:
+Rollback decisions follow the release checklist in the [Release and Change Management Guide](./release-management.md); record the rollback reason, the revision restored, and the user-facing impact in the release record. Initiate a rollback if any of the following occur within 30 minutes of deployment:
 
 - `GET /health/ready` returns non-200 for more than 2 minutes (after dependency recovery has been ruled out)
 - `GET /health/live` returns non-200 (indicates a wedged or crashed process)
@@ -1746,6 +1750,38 @@ npm run parity:check -- --report env-parity-report.json
 ```
 
 The local run uses the same comparison logic and allowlist as CI, so a clean local run means the gate will pass.
+## 20. Release and Change Management
+
+Versioning, changelog updates, environment promotion, rollback, and public communication for releases are defined in the [Release and Change Management Guide](./release-management.md). That guide is the single source of truth for the release process; this deployment guide covers the mechanics of executing each step.
+
+**Promotion path:** `develop` → staging (automatic, gated by the staging smoke tests in [section 9.0](#90-staging-smoke-test-gate)) → production (manual approval via the `production` GitHub Environment, gated by `ci-required` and the pre-deploy policy gate in [section 9.3](#93-configure-github-actions-for-cicd)).
+
+**Before promoting a release to production, confirm the release checklist in the guide is complete:**
+
+- [ ] Version number assigned according to the guide's versioning scheme and tagged in Git
+- [ ] Changelog entry written and reviewed
+- [ ] Database migration reviewed, backed up (see [section 12.3](#123-backup-and-restore)), and rehearsed on staging
+- [ ] API and contract compatibility checked (no breaking change without a migration plan; see [section 2.1](#21-gono-go-gates))
+- [ ] Artifact provenance and hashes verified (see [section 3](#3-artifact-provenance-verification))
+- [ ] Staging smoke tests passing (see [section 9.0](#90-staging-smoke-test-gate))
+- [ ] Rollback target identified and confirmed deployable (see [section 15](#15-rollback-procedure))
+- [ ] Public communication prepared if the release changes user-facing behavior
+
+**Rollback:** follow [section 15](#15-rollback-procedure) for service and contract rollback, and [section 18.2](#182-rollback) for canary/blue-green traffic rollback. Record every rollback in the release record as described in the guide.
+
+---
+
+## 21. Service-Level Objectives and On-Call
+
+Service availability, latency, and data freshness goals, error budgets, alert ownership, and support boundaries are documented in [`docs/slo-oncall.md`](./slo-oncall.md). Review that document before changing alarms, scaling limits, or on-call rotation.
+
+**Summary of what the SLO/on-call document defines:**
+
+- **SLOs** — availability, latency, and data freshness targets with explicit measurement windows, error budgets, and the user-facing impact of missing each target
+- **Alert ownership** — every production alert (including the CloudWatch alarms in [section 12.1](#121-cloudwatch-alarms), the capacity alarms in [section 4.9](#49-autoscaling-and-capacity-alarms), and the audit write-failure alarm in [section 14.4](#144-failure-handling)) links to an actionable runbook and a responsible team
+- **Support boundaries** — what is in scope for on-call response and what is handled through normal support channels
+
+When adding or changing a production alarm, update [`docs/slo-oncall.md`](./slo-oncall.md) in the same change so the alert-to-runbook-to-team mapping stays complete.
 
 ---
 
@@ -1834,6 +1870,8 @@ A non-zero exit code blocks the deployment. Fix the configuration (set credentia
 - [Compliance Assessment](./compliance-assessment.md) — Counsel-reviewed data protection and jurisdictional compliance findings
 - [Mainnet Launch Checklist](./mainnet-launch.md) — Pre-launch sign-off checklist
 - [Contract Upgrade Guide](./contract-upgrade.md) — Upgrading the Soroban contract
+- [Release and Change Management Guide](./release-management.md) — Versioning, changelog, promotion, rollback, and release communication
+- [SLOs and On-Call](./slo-oncall.md) — Service-level objectives, error budgets, alert ownership, and support boundaries
 - [Persistence Migration](./persistence-migration.md) — Moving the event index to PostgreSQL
 - [Database Migration and Backup](./database-migration-backup.md) — Schema upgrades, backup schedule, retention, and recovery objectives
 - [Restore Procedure](./restore_procedure.md) — Tested restore steps, RPO/RTO, and validation procedure

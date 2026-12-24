@@ -3,6 +3,11 @@
 ## Status
 Proposed
 
+> **Template guidance:** This file is the repository ADR template. Material architecture choices — including data storage, privacy, scaling, and operational ownership — must be recorded using this template. Open decisions are recorded as `Proposed` ADRs and listed in the README ADR index. Use exactly one status value:
+> - `Proposed` — decision is open and under review.
+> - `Accepted` — decision is approved and in effect.
+> - `Superseded` — decision has been replaced (link the superseding ADR).
+
 ## Context
 The event index is currently persisted in a single SQLite database file. Before scaling the backend task count (increasing the number of concurrent workers writing to the index), we must validate that this storage can meet deployment concurrency and durability requirements. This ADR documents a load and failure analysis comparing the current SQLite-based index with a multi-writer database option (PostgreSQL), and records the selected architecture along with its tested guarantees.
 

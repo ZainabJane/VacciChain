@@ -19,6 +19,8 @@ Thank you for your interest in contributing. This guide covers everything you ne
 - [Branch Protection Rules](#branch-protection-rules)
 - [Docker Base Image Pinning](#docker-base-image-pinning)
 - [Database Schema, Migration, and Backup Changes](#database-schema-migration-and-backup-changes)
+- [Architecture Decision Records](#architecture-decision-records)
+- [Releases and Change Management](#releases-and-change-management)
 
 ---
 
@@ -296,6 +298,7 @@ E2E tests run against the full Docker stack. They are also run automatically in 
 3. Run linters and formatters (see [Code Style and Linting](#code-style-and-linting)).
 4. Update documentation if your changes affect user-facing behavior, environment variables, or API contracts.
 5. If your changes touch the database schema, add or modify migrations, or affect backup/restore behavior, update [docs/database-migration-backup.md](docs/database-migration-backup.md) and [docs/restore_procedure.md](docs/restore_procedure.md) as described in [Database Schema, Migration, and Backup Changes](#database-schema-migration-and-backup-changes).
+5. If your change makes a material architecture choice (data storage, privacy, scaling, operational ownership, or similar), add an ADR using the repository template and link it from the [ADR index](#architecture-decision-records).
 6. Ensure no secrets or `.env` values are included in your commits.
 
 ### Submitting
@@ -373,6 +376,24 @@ Changes that alter the database schema, add or edit migrations, or affect backup
 - **Restore verification** — follow [docs/restore_procedure.md](docs/restore_procedure.md). It records the tested RPO/RTO and the validation procedure to run after a restore.
 
 When opening a PR that includes any of the above, state in the PR description which documents you updated and summarize the staging migration or restore test you performed.
+## Architecture Decision Records
+
+Design rationale is recorded as Architecture Decision Records (ADRs) so that past choices stay discoverable and open decisions are visible.
+
+- **Index:** [docs/adr/README.md](docs/adr/README.md) links every ADR and labels each one as **accepted**, **superseded**, or **proposed**.
+- **Template:** [docs/adr/template.md](docs/adr/template.md) is the required format for new records.
+
+**When to write an ADR:** any material architecture choice — data storage, privacy, scaling, operational ownership, or a change to an existing decision — must be recorded using the repository ADR template. Copy the template to `docs/adr/NNNN-short-title.md`, fill in context, decision, consequences, and status, and add a row to the index in the same pull request.
+
+Superseded decisions are never deleted: mark the old record as superseded (linking to its replacement) and add the new record as accepted.
+
+---
+
+## Releases and Change Management
+
+Versioning, changelog updates, environment promotion, rollback, and public communication for releases are defined in the [release and change-management guide](docs/release-guide.md).
+
+Before preparing any release, follow the guide's checklist, which covers database, API, frontend, and contract compatibility checks. Contributors whose changes affect versioned behavior, migrations, or public contracts should update the changelog as described there.
 
 ---
 
