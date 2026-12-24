@@ -257,6 +257,49 @@ Wallet recovery and changing chain records are distinct operations and must not 
 **Deletion:** Recovery records are held in the compliance audit trail and are **never** removed by automated retention jobs (§3.2). They are deleted only by an approved manual deletion after the retention period, or earlier where a valid erasure request applies and no legal hold or open incident prevents it. Deletion of recovery records never affects on-chain data.
 
 **Threat model approval:** The recovery threat model and the supported identity proofing process must be reviewed and approved by the security and legal/compliance advisors before implementation (backlog #225). Any change to the proofing evidence collected requires re-approval.
+### 2.8 Patient Data Export (Portable Copy)
+
+Patients can request a portable copy of their own records (GDPR Article 20 "right to data portability"). The export is generated on demand and is **not** persisted by VacciChain; it is streamed to the authenticated patient and discarded once the response completes.
+
+**Scope — only the connected patient's authorized data**
+
+- The export is bound to the authenticated session's Stellar public key. The backend derives the subject from the verified JWT and never accepts a patient address from the request body or query string.
+- Only records whose `patient_address` equals the authenticated key are included. Records belonging to any other address are never read into the export, even if the caller supplies them as parameters.
+- Only data the patient is authorized to see is included: the patient's own vaccination records (public-safe and pseudonymous fields per §2.1.1), their own allowlist/consent state (§2.5), and their own audit-log entries (§2.2) where the subject is the patient.
+- Data that is not the patient's to receive is excluded: other patients' records, issuer registry internals, other actors' audit entries, caller IP addresses, JWT/session material, SEP-10 nonces, and internal indexer bookkeeping fields.
+
+**Documented schema**
+
+The export is a self-describing JSON document. Its schema is documented alongside the export endpoint and includes, at minimum:
+
+| Field | Content |
+|---|---|
+| `schema_version` | Version identifier of the export format |
+| `generated_at` | ISO-8601 UTC timestamp of export generation |
+| `subject` | The authenticated patient's Stellar public key |
+| `records[]` | The patient's vaccination records (`vaccine_name`, `date_administered`, `issuer`, `status`, `token_id`) |
+| `consent` | The patient's current allowlist/consent state |
+| `audit_entries[]` | The patient's own audit-log entries (excluding IP addresses) |
+
+The schema is versioned so that consumers can detect format changes; a change to the exported fields requires a privacy review (Section 7).
+
+**User intent**
+
+- The export requires an explicit, affirmative action by the authenticated patient (a dedicated export request). It is never triggered automatically, on login, or as a side effect of another request.
+- The UI must clearly state what will be exported and that the file contains the patient's personal data before the request is submitted.
+
+**Empty, partial, and unavailable data**
+
+- **Empty:** If the patient has no records, the export still succeeds and returns a valid document with an empty `records` array and an explicit indication that no records were found — it does not error or fabricate data.
+- **Partial:** If some data sources are unavailable (e.g. the indexer cache is rebuilding or the RPC is unreachable), the export completes with the data that is available and marks the unavailable sections explicitly (e.g. `"unavailable": true` with a reason), rather than silently omitting them or failing the whole export.
+- **Unavailable:** If the export cannot be produced at all (e.g. authentication cannot be verified), the request fails closed with an error and no partial file is returned.
+
+**Protection of the export**
+
+- The export endpoint requires a valid authenticated session (JWT) and is subject to the same access controls as other patient endpoints (§6).
+- The response is served over TLS in production and marked `Cache-Control: no-store` so intermediaries and browsers do not retain the file.
+- Export requests are state-changing/auditable events and are recorded in the audit log (§2.2) without logging the exported contents.
+- The export is generated in memory/streamed; no copy is written to the indexer database or any persistent store.
 
 ---
 
@@ -403,6 +446,7 @@ All purge operations must be logged in a separate compliance audit trail (outsid
 | Wallet recovery identity proofing | Legitimate interests — preventing unauthorised ownership takeover (Art. 6(1)(f)); explicit consent where the issuer is the controller |
 | Patient data access history | Legitimate interests — transparency and accountability (Art. 6(1)(f)) |
 | On-chain verification | Public interest / official authority (Art. 6(1)(e)) |
+| Patient data export (portable copy) | Data subject request — right to data portability (Art. 20), fulfilled on the patient's explicit request |
 
 **Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain is intended to be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure. Consent obtained without this disclosure is not sufficient for on-chain issuance. Whether explicit consent can validly ground an irreversible public disclosure is an open question for counsel.
 **Note on public-chain disclosure:** Because on-chain records are public and permanent, processing that writes to the chain must be covered by explicit consent that specifically discloses the public, immutable nature of the disclosure, including the linkability of the patient's wallet address to their vaccination records. Consent obtained without this disclosure is not sufficient for on-chain issuance. The consent and mitigation requirements are detailed in the [Privacy Impact Assessment — Immutable Records](./privacy-impact-assessment-immutable-records.md) (backlog #215).

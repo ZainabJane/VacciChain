@@ -23,8 +23,39 @@ const {
 } = require('../indexer/db');
 const { applySchema, reviewSchema } = require('./schemas/onboarding.schemas');
 const { createRateLimiter } = require('../middleware/rateLimit');
+const { sendOnboardingNotification } = require('../services/notifications');
 
 const router = express.Router();
+
+/**
+ * Dispatch an onboarding status notification without ever letting a delivery
+ * failure affect the persisted application state. Failures are logged and
+ * recorded for administrator visibility.
+ */
+async function notifyApplicant({ application, status, req }) {
+  try {
+    await sendOnboardingNotification({
+      applicationId: application.id,
+      wallet: application.wallet,
+      status,
+      recipient: application.email || null,
+    });
+  } catch (err) {
+    const meta = {
+      applicationId: application.id,
+      applicantWallet: application.wallet,
+      status,
+      error: err?.message || String(err),
+    };
+    console.error('[onboarding] notification delivery failed', meta);
+    audit({
+      actor: req?.user?.wallet || 'system',
+      action: 'onboarding.notification',
+      result: 'failed',
+      meta,
+    });
+  }
+}
 
 /**
  * Rate limiters for onboarding endpoints.
@@ -73,6 +104,12 @@ router.post('/apply', applyLimiter, authMiddleware, validate(applySchema), async
   insertIssuerApplication({ id, wallet, name, license_number, country, submitted_at: new Date().toISOString() });
 
   audit({ actor: req.user.wallet, action: 'onboarding.apply', result: 'submitted', meta: { id, wallet } });
+
+  await notifyApplicant({
+    application: { id, wallet, email: req.body.email },
+    status: 'received',
+    req,
+  });
 
   res.status(201).json({ id, status: 'pending', message: 'Application submitted. You will be notified of the outcome.' });
 });
@@ -142,6 +179,16 @@ router.post('/applications/:id/review', reviewLimiter, authMiddleware, adminOnly
       reviewer_note: reviewer_note ?? null,
       reviewedAt,
     },
+  });
+
+  await notifyApplicant({
+    application,
+    status: decision === ONBOARDING_STATES.APPROVED
+      ? 'approved'
+      : decision === ONBOARDING_STATES.REJECTED
+        ? 'rejected'
+        : 'needs_changes',
+    req,
   });
 
   res.json({

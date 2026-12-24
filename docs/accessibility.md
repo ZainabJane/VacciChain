@@ -209,6 +209,71 @@ Example entry shape:
 3. Get review approval from an accessibility reviewer or the owning team's maintainer.
 4. To renew, update the `expiry` date and `reason` in a reviewed PR before the current date passes; renewals require the same review as new exceptions.
 5. Remove the entry once the underlying violation is fixed.
+## Accessibility Feedback Channel
+
+Users who encounter an accessibility barrier can report it through the in-app
+feedback path without disclosing sensitive health records.
+
+### How to report a barrier
+
+1. Open the **Accessibility feedback** link in the footer (or the "Report an
+   accessibility barrier" link on any page).
+2. Select a **category** from the dropdown:
+   - `Keyboard / focus` — focus order, traps, unreachable controls
+   - `Screen reader` — missing labels, announcements, semantics
+   - `Contrast / visual` — color contrast, color-only meaning, zoom/reflow
+   - `Motion` — reduced-motion not honored, distracting animation
+   - `Forms` — label/error association, required-field cues
+   - `Other` — anything else
+3. Describe the barrier: the page, the action attempted, and what happened
+   versus what was expected.
+4. Submit. A confirmation message is announced in a live region
+   (`role="status"`), and a tracking reference is shown.
+
+### Keyboard-accessible path
+
+- The feedback link is reachable in the normal tab order and has a visible
+  focus indicator meeting 3:1 contrast.
+- The feedback form is fully operable by keyboard: every control is focusable,
+  the category dropdown works with arrow keys, and the submit button is
+  activated with Enter/Space.
+- Focus moves to the first field when the form opens and returns to the
+  triggering link when it closes.
+- All fields have programmatic labels, and validation errors are associated via
+  `aria-describedby` with `aria-invalid="true"` and announced in a live region.
+
+### Do not include sensitive data
+
+The feedback form displays a persistent warning:
+
+> **Do not include credentials, passwords, wallet seed phrases/private keys, or
+> patient data (names, dates of birth, diagnoses, vaccination records, or
+> record identifiers).** Describe the barrier only — the page, the control, and
+> the behavior. Reports are handled as support tickets and are not a secure
+> channel for protected health information.
+
+- The warning is visible text (not placeholder-only) and is referenced by the
+  description field via `aria-describedby`.
+- If a report appears to contain credentials or patient data, triage redacts it
+  before the report is linked to a remediation issue.
+
+### Categorization, triage, and remediation linking
+
+1. **Categorize** — each report carries the category selected in the form plus
+   the page/route and WCAG success criterion (if known).
+2. **Triage** — reports are reviewed on a regular cadence and assigned a
+   severity:
+   - `Blocker` — a task cannot be completed with assistive technology
+   - `Serious` — significant difficulty or workaround required
+   - `Moderate` — barrier with an easy workaround
+   - `Minor` — cosmetic or low-impact
+3. **Link to remediation** — each accepted report is linked to a remediation
+   issue (e.g., `Fixes #<issue>` in the remediation PR, and the report
+   reference recorded in the issue body). The remediation issue inherits the
+   `accessibility` label and the report's category.
+4. **Close the loop** — when the remediation issue is closed, the report is
+   marked resolved and the reporter (if contact details were provided) is
+   notified.
 
 ---
 

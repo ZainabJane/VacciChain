@@ -366,5 +366,100 @@
     "codePlaceholder": "e.g. CVX-208",
     "versionLabel": "Version {{version}}",
     "unknownCode": "Unrecognized vaccine code"
+  "onboarding": {
+    "notifications": {
+      "received": {
+        "subject": "We received your issuer application",
+        "body": "Thank you for applying to become an issuer. Your application is now under review. We will contact you when its status changes."
+      },
+      "needsChanges": {
+        "subject": "Your issuer application needs changes",
+        "body": "Your issuer application needs some changes before it can be reviewed further. Sign in to your application to see what is required."
+      },
+      "approved": {
+        "subject": "Your issuer application was approved",
+        "body": "Congratulations — your issuer application has been approved. You can now sign in and start issuing records."
+      },
+      "rejected": {
+        "subject": "Your issuer application was not approved",
+        "body": "Your issuer application was not approved at this time. Sign in to your application to review the decision."
+      },
+      "channelNote": "This message is sent through your approved contact channel and contains no sensitive application details.",
+      "deliveryFailed": "Notification delivery failed",
+      "deliveryFailedHint": "The application status was not changed. Review the contact channel and resend the notification.",
+      "resend": "Resend notification",
+      "resending": "Resending…",
+      "resendSuccess": "Notification queued for delivery.",
+      "resendError": "Could not resend the notification: {{message}}"
+    }
+  },
+  "export": {
+    "title": "Download my data",
+    "description": "Download a portable copy of the records connected to your wallet. The export includes only data you have authorized.",
+    "action": "Download data export",
+    "confirmTitle": "Confirm data export",
+    "confirmBody": "This will create a downloadable file containing your authorized vaccination records. Anyone with the file can read it, so store it somewhere safe.",
+    "confirm": "Yes, create export",
+    "cancel": "Cancel",
+    "preparing": "Preparing your export…",
+    "preparingHint": "This can take a few moments. Keep this page open.",
+    "ready": "Your export is ready.",
+    "download": "Download file",
+    "empty": "There are no records to export yet.",
+    "partial": "Some records could not be included in this export.",
+    "partialDetails": "Exported {{exported}} of {{total}} records. Missing records are listed in the export file.",
+    "unavailable": "Data export is currently unavailable. Please try again later.",
+    "error": "Could not create your export: {{message}}",
+    "retry": "Try again",
+    "schemaLink": "View export format documentation",
+    "schemaTitle": "Export format",
+    "schemaDescription": "The export is a JSON file with a documented schema. It contains only your authorized records and no wallet secrets."
+  },
+  "feedback": {
+    "title": "Accessibility feedback",
+    "description": "Tell us about a barrier you encountered. Reports help us prioritize fixes.",
+    "open": "Report an accessibility barrier",
+    "categoryLabel": "Category",
+    "category": {
+      "keyboard": "Keyboard navigation",
+      "screenReader": "Screen reader",
+      "contrast": "Color contrast",
+      "motion": "Motion or animation",
+      "forms": "Forms and labels",
+      "other": "Other"
+    },
+    "descriptionLabel": "What happened?",
+    "descriptionPlaceholder": "Describe the barrier and the steps to reproduce it.",
+    "pageLabel": "Page or URL (optional)",
+    "contactLabel": "Contact email (optional)",
+    "warningTitle": "Do not include sensitive information",
+    "warningBody": "Please do not include passwords, wallet secrets, credentials, or patient health data in your report.",
+    "submit": "Submit feedback",
+    "submitting": "Submitting…",
+    "success": "Thank you — your report was submitted.",
+    "error": "Could not submit your report: {{message}}",
+    "required": "Please choose a category and describe the barrier.",
+    "triage": {
+      "title": "Accessibility feedback triage",
+      "empty": "No accessibility reports to triage.",
+      "statusLabel": "Status",
+      "status": {
+        "new": "New",
+        "triaged": "Triaged",
+        "inProgress": "In progress",
+        "resolved": "Resolved",
+        "closed": "Closed"
+      },
+      "categoryLabel": "Category",
+      "linkedIssueLabel": "Linked remediation issue",
+      "linkedIssuePlaceholder": "Issue number or URL",
+      "linkIssue": "Link issue",
+      "unlinkIssue": "Unlink issue",
+      "updateStatus": "Update status",
+      "updating": "Updating…",
+      "updated": "Report updated.",
+      "error": "Could not update the report: {{message}}",
+      "noLinkedIssue": "No remediation issue linked"
+    }
   }
 }

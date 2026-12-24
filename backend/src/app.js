@@ -19,6 +19,7 @@ const patientRoutes = require('./routes/patient');
 const consentRoutes = require('./routes/consent');
 const onboardingRoutes = require('./routes/onboarding');
 const analyticsProxyRoutes = require('./routes/analyticsProxy');
+const feedbackRoutes = require('./routes/feedback');
 const apiVersion = require('./middleware/apiVersion');
 const securityHeaders = require('./middleware/securityHeaders');
 const { getRpcServer } = require('./stellar/soroban');
@@ -40,12 +41,19 @@ const { emitSecuritySignal, configureSecuritySignalLogger } = require('./securit
 configureSecuritySignalLogger(logger);
 const telemetryContext = require('./middleware/telemetryContext');
 const { redactTelemetry } = require('./telemetry/redaction');
+const { initFeatureFlags, featureFlags } = require('./featureFlags');
 
 const app = express();
 // Trust only the configured number of proxy hops so client identity (and thus
 // rate-limit keys) cannot be spoofed via forwarding headers.
 app.set('trust proxy', config.TRUST_PROXY);
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean);
+
+// Initialize server-side feature-flag policy (ownership, targeting, expiry,
+// emergency-disable). Flags are evaluated only after authentication and
+// authorization middleware have run, so they can never bypass backend
+// authorization or contract enforcement.
+initFeatureFlags();
 
 // --- Graceful shutdown / in-flight request tracking -------------------------
 const DEFAULT_DRAIN_TIMEOUT_MS = 10000;
@@ -219,6 +227,10 @@ v1.use('/events', eventsRoutes);
 v1.use('/onboarding', onboardingLimiter, onboardingRoutes);
 v1.use('/verify/batch', batchVerifyLimiter);
 v1.use('/analytics', analyticsProxyRoutes);
+// Accessibility feedback channel: categorized reports that can be triaged and
+// linked to remediation issues. The route warns users not to include
+// credentials or patient data. Feature-flag gated for staged rollout.
+v1.use('/feedback', featureFlags.middleware('accessibility_feedback'), feedbackRoutes);
 app.use('/v1', v1);
 
 // Legacy unversioned routes: 308 (method, body and query string preserved) to /v1.
@@ -243,6 +255,18 @@ app.use(LEGACY_API_PREFIXES, apiVersion, (req, res) => {
   res.setHeader('API-Version', '1');
   res.redirect(308, target);
 });
+// Legacy unversioned routes: 308 (method and body preserved) to /v1. No handlers are
+// mounted here, so both forms always reach the same code. See docs/api-routes.md.
+app.use(
+  ['/auth', '/vaccination', '/verify', '/admin', '/patient', '/events', '/onboarding', '/feedback'],
+  apiVersion,
+  (req, res) => {
+    const target = `/v1${req.originalUrl}`;
+    res.setHeader('Deprecation', 'true');
+    res.setHeader('Link', `<${encodeURI(target)}>; rel="successor-version"`);
+    res.redirect(308, target);
+  }
+);
 
 // Observable background job status (indexer poller + offloaded batch verification).
 // Heavy work is executed by background workers, never synchronously in handlers.

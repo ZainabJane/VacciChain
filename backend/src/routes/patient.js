@@ -8,6 +8,7 @@ const validate = require('../middleware/validate');
 const { registerSchema } = require('./schemas/patient.schemas');
 const { requireConsent } = require('../middleware/consent');
 const accessHistory = require('../services/accessHistory');
+const { getPatientExport } = require('../services/patientExport');
 
 const router = express.Router();
 
@@ -20,6 +21,67 @@ const ACCESS_HISTORY_LIMITATIONS =
   'Events listed here are limited to off-chain record data access that was technically recorded by this service. ' +
   'Public chain queries (e.g. direct Soroban contract reads) cannot be attributed to an individual verifier and are not included.';
 =======
+
+/**
+ * @swagger
+ * /v1/patient/export:
+ *   get:
+ *     summary: Download a portable JSON copy of the connected patient's records
+ *     description: >
+ *       Returns a versioned JSON document containing only the data authorized for
+ *       the authenticated patient. The response includes a `schema` block describing
+ *       the export format and per-section `status` fields (`ok`, `empty`, `partial`,
+ *       `unavailable`) so callers can distinguish missing data from failures.
+ *     tags:
+ *       - Patient
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Export generated (may contain partial or unavailable sections)
+ *       401:
+ *         description: Unauthorized
+ *       503:
+ *         description: Export could not be generated at all
+ */
+router.get('/export', authMiddleware, async (req, res) => {
+  const { publicKey } = req.user;
+
+  try {
+    const payload = await getPatientExport(publicKey);
+
+    audit({
+      actor: publicKey,
+      action: 'patient.export',
+      target: publicKey,
+      result: payload.status === 'unavailable' ? 'failure' : 'success',
+      meta: { status: payload.status },
+    });
+
+    if (payload.status === 'unavailable') {
+      return res.status(503).json(payload);
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="patient-export-${payload.exportedAt.slice(0, 10)}.json"`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json(payload);
+  } catch (err) {
+    audit({
+      actor: publicKey,
+      action: 'patient.export',
+      target: publicKey,
+      result: 'failure',
+      meta: { error: err && err.message ? err.message : 'unknown' },
+    });
+    return res.status(503).json({
+      error: 'Patient data export is temporarily unavailable',
+    });
+  }
+});
 
 /**
  * @swagger
@@ -172,3 +234,4 @@ router.get('/access-history', authMiddleware, (req, res) => {
 });
 
 module.exports = router;
+module.exports.getPatientExport = getPatientExport;

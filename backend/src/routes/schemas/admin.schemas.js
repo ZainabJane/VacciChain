@@ -227,6 +227,116 @@ const anomalyAlertsQuerySchema = withDepthLimit(z.object({
   issuer: stellarPublicKeySchema
     .optional()
     .describe('Filter by issuer Stellar public key'),
+// Issuer onboarding status notification schemas (#228)
+// ---------------------------------------------------------------------------
+
+/**
+ * Query parameters for listing failed notification deliveries.
+ * Delivery failures are surfaced to administrators without altering
+ * the underlying application state.
+ */
+const notificationFailureQuerySchema = withDepthLimit(z.object({
+  limit: paginationLimitSchema,
+  offset: paginationOffsetSchema,
+  application_id: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'application_id',
+  })
+    .uuid('application_id must be a valid UUID')
+    .optional()
+    .describe('Filter failures by issuer application UUID'),
+  status: z.enum(['received', 'needs_changes', 'approved', 'rejected'])
+    .optional()
+    .describe('Filter failures by the notification status that failed to deliver'),
+  channel: z.enum(['email', 'sms', 'webhook'])
+    .optional()
+    .describe('Filter failures by delivery channel'),
+  from: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'from',
+  }).optional(),
+  to: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'to',
+  }).optional(),
+}).strict());
+
+// ---------------------------------------------------------------------------
+// Accessibility feedback schemas (#237)
+// ---------------------------------------------------------------------------
+
+const ACCESSIBILITY_FEEDBACK_CATEGORIES = [
+  'keyboard_navigation',
+  'screen_reader',
+  'contrast',
+  'captions',
+  'form_labels',
+  'other',
+];
+
+const ACCESSIBILITY_FEEDBACK_STATUSES = [
+  'new',
+  'triaged',
+  'in_progress',
+  'resolved',
+  'closed',
+];
+
+/**
+ * Submit accessibility feedback.
+ * Message length is bounded and callers are asked not to include
+ * credentials or patient data.
+ */
+const accessibilityFeedbackSchema = withDepthLimit(z.object({
+  category: z.enum(ACCESSIBILITY_FEEDBACK_CATEGORIES)
+    .describe('Category of the reported accessibility barrier'),
+  message: boundedString({
+    min: 10,
+    max: LIMITS.LONG_STRING_MAX,
+    label: 'message',
+  })
+    .describe('Description of the barrier (do not include credentials or patient data)'),
+  page_url: boundedString({
+    min: 1,
+    max: LIMITS.MEDIUM_STRING_MAX,
+    label: 'page_url',
+  })
+    .optional()
+    .describe('Optional page or route where the barrier was encountered'),
+  contact_email: z.string()
+    .email('contact_email must be a valid email address')
+    .max(LIMITS.SHORT_STRING_MAX, 'contact_email must not exceed the maximum length')
+    .optional()
+    .describe('Optional contact email for follow-up'),
+}).strict());
+
+/**
+ * Triage an accessibility feedback report: set status, category and
+ * optionally link it to a remediation issue.
+ */
+const accessibilityFeedbackTriageSchema = withDepthLimit(z.object({
+  status: z.enum(ACCESSIBILITY_FEEDBACK_STATUSES)
+    .describe('New triage status for the feedback report'),
+  category: z.enum(ACCESSIBILITY_FEEDBACK_CATEGORIES)
+    .optional()
+    .describe('Re-categorized feedback category'),
+  linked_issue: boundedString({
+    min: 1,
+    max: LIMITS.SHORT_STRING_MAX,
+    label: 'linked_issue',
+  })
+    .optional()
+    .describe('Reference to a linked remediation issue (e.g. issue number or URL)'),
+  triage_note: boundedString({
+    min: 1,
+    max: LIMITS.LONG_STRING_MAX,
+    label: 'triage_note',
+  })
+    .optional()
+    .describe('Optional internal triage note'),
 }).strict());
 
 module.exports = {
@@ -251,4 +361,13 @@ module.exports = {
 
   // query schemas
   anomalyAlertsQuerySchema,
+
+  // notification failure schemas (#228)
+  notificationFailureQuerySchema,
+
+  // accessibility feedback schemas (#237)
+  ACCESSIBILITY_FEEDBACK_CATEGORIES,
+  ACCESSIBILITY_FEEDBACK_STATUSES,
+  accessibilityFeedbackSchema,
+  accessibilityFeedbackTriageSchema,
 };

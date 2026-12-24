@@ -426,6 +426,110 @@
     "legacy": {
       "badge": "Nom hérité",
       "notice": "Ce dossier utilise un nom de vaccin hérité qui n'est pas encore associé au vocabulaire normalisé."
+  "onboarding": {
+    "notifications": {
+      "received": {
+        "subject": "Votre demande d'émetteur a été reçue",
+        "body": "Nous avons bien reçu votre demande d'émetteur. Vous serez informé(e) de son avancement par ce canal."
+      },
+      "changesRequested": {
+        "subject": "Des modifications sont nécessaires pour votre demande d'émetteur",
+        "body": "Votre demande d'émetteur nécessite des modifications avant de pouvoir être approuvée. Consultez votre tableau de bord pour connaître les éléments à corriger."
+      },
+      "approved": {
+        "subject": "Votre demande d'émetteur a été approuvée",
+        "body": "Votre demande d'émetteur a été approuvée. Vous pouvez désormais émettre des dossiers de vaccination."
+      },
+      "rejected": {
+        "subject": "Votre demande d'émetteur a été refusée",
+        "body": "Votre demande d'émetteur a été refusée. Contactez le support si vous souhaitez en connaître les raisons."
+      },
+      "channelNote": "Les notifications sont envoyées via le canal approuvé configuré et ne contiennent aucune donnée de santé."
+    }
+  },
+  "export": {
+    "title": "Exporter mes données",
+    "description": "Téléchargez une copie portable de vos dossiers de vaccination au format JSON.",
+    "action": "Exporter mes données",
+    "confirmTitle": "Confirmer l'export",
+    "confirmDescription": "Un fichier contenant vos dossiers de vaccination autorisés sera téléchargé sur cet appareil. Assurez-vous de le conserver en lieu sûr.",
+    "confirm": "Confirmer et télécharger",
+    "cancel": "Annuler",
+    "preparing": "Préparation de l'export…",
+    "success": "Export téléchargé.",
+    "error": "Impossible de générer l'export. Veuillez réessayer.",
+    "retry": "Réessayer",
+    "empty": "Aucun dossier à exporter pour le moment.",
+    "partial": "Certains dossiers n'ont pas pu être inclus dans l'export.",
+    "unavailable": "L'export est temporairement indisponible.",
+    "schemaNote": "Le schéma du fichier exporté est documenté dans le guide d'export."
+  },
+  "feedback": {
+    "title": "Signaler un problème d'accessibilité",
+    "description": "Décrivez la barrière rencontrée. N'incluez ni identifiants, ni mots de passe, ni données de patient.",
+    "warning": "N'incluez pas d'identifiants, de mots de passe, de clés ni de données de santé ou de patient dans votre message.",
+    "categoryLabel": "Catégorie",
+    "category": {
+      "keyboard": "Navigation au clavier",
+      "screenReader": "Lecteur d'écran",
+      "contrast": "Contraste et lisibilité",
+      "motion": "Mouvement et animation",
+      "other": "Autre"
+    },
+    "messageLabel": "Description du problème",
+    "messagePlaceholder": "Décrivez ce qui s'est passé et ce que vous attendiez.",
+    "messageRequired": "Veuillez décrire le problème.",
+    "submit": "Envoyer le signalement",
+    "submitting": "Envoi…",
+    "success": "Merci, votre signalement a été envoyé.",
+    "error": "Impossible d'envoyer le signalement. Veuillez réessayer.",
+    "retry": "Réessayer"
+  },
+  "admin": {
+    "notifications": {
+      "title": "Échecs de notification",
+      "empty": "Aucun échec de notification.",
+      "loading": "Chargement des échecs de notification…",
+      "error": "Impossible de charger les échecs de notification : {{message}}",
+      "retry": "Réessayer",
+      "columns": {
+        "recipient": "Destinataire",
+        "status": "Statut",
+        "channel": "Canal",
+        "failedAt": "Échec le",
+        "attempts": "Tentatives"
+      },
+      "stateNote": "Un échec de livraison n'affecte pas l'état de la demande.",
+      "resend": "Renvoyer",
+      "resending": "Renvoi…",
+      "resendSuccess": "Notification renvoyée.",
+      "resendError": "Impossible de renvoyer la notification."
+    },
+    "feedback": {
+      "title": "Signalements d'accessibilité",
+      "empty": "Aucun signalement d'accessibilité.",
+      "loading": "Chargement des signalements…",
+      "error": "Impossible de charger les signalements : {{message}}",
+      "retry": "Réessayer",
+      "columns": {
+        "category": "Catégorie",
+        "status": "Statut",
+        "createdAt": "Créé le",
+        "linkedIssue": "Ticket lié"
+      },
+      "status": {
+        "new": "Nouveau",
+        "triaged": "Trié",
+        "inProgress": "En cours",
+        "resolved": "Résolu"
+      },
+      "triage": "Trier",
+      "linkIssue": "Lier un ticket",
+      "issueLinkPlaceholder": "URL ou identifiant du ticket",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "saveSuccess": "Signalement mis à jour.",
+      "saveError": "Impossible de mettre à jour le signalement."
     }
   }
 }
